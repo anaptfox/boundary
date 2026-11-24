@@ -115,14 +115,7 @@ fn socket_from(command: &str, arguments: &[String]) -> Result<Option<PathBuf>, S
                 index += 1;
             }
             "--socket" => {
-                if socket.is_some() {
-                    return Err("--socket may only be supplied once".to_owned());
-                }
-                let value = arguments
-                    .get(index + 1)
-                    .filter(|value| !value.trim().is_empty() && !value.starts_with('-'))
-                    .ok_or_else(|| "--socket needs a path".to_owned())?;
-                socket = Some(PathBuf::from(value));
+                socket = Some(socket_flag(socket.as_ref(), arguments, index)?);
                 index += 2;
             }
             other => {
@@ -139,6 +132,44 @@ fn socket_from(command: &str, arguments: &[String]) -> Result<Option<PathBuf>, S
         || socket_from_env_or_default().map(Some),
         |path| Ok(Some(path)),
     )
+}
+
+/// Returns the value following the flag at `index`. A flag may appear once:
+/// `current` is its earlier value, if any. `accepts` rejects values such as a
+/// following flag, and `needs` completes the "`{flag}` needs …" message.
+pub(crate) fn flag_value<'a, T>(
+    current: Option<&T>,
+    flag: &str,
+    arguments: &'a [String],
+    index: usize,
+    accepts: impl Fn(&str) -> bool,
+    needs: &str,
+) -> Result<&'a str, String> {
+    if current.is_some() {
+        return Err(format!("{flag} may only be supplied once"));
+    }
+    arguments
+        .get(index + 1)
+        .map(String::as_str)
+        .filter(|value| accepts(value))
+        .ok_or_else(|| format!("{flag} needs {needs}"))
+}
+
+/// Parses `--socket PATH`: once only, not blank, and not another flag.
+pub(crate) fn socket_flag(
+    current: Option<&PathBuf>,
+    arguments: &[String],
+    index: usize,
+) -> Result<PathBuf, String> {
+    flag_value(
+        current,
+        "--socket",
+        arguments,
+        index,
+        |value| !value.trim().is_empty() && !value.starts_with('-'),
+        "a path",
+    )
+    .map(PathBuf::from)
 }
 
 /// Resolves the socket path from the environment or the per-user default,
