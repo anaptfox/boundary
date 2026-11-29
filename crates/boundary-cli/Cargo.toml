@@ -2,7 +2,7 @@
 name = "boundary-cli"
 version.workspace = true
 edition.workspace = true
-rust-version = "1.96.0"
+rust-version = "1.97.0"
 license.workspace = true
 authors.workspace = true
 publish = false

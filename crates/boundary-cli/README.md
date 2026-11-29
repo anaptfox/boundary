@@ -2,7 +2,7 @@
 
 The `boundary` command: a per-user local bus and interaction discovery.
 
-- **Tier:** binary · **Minimum Rust:** 1.96 · **Publishing:** not published (`publish = false`)
+- **Tier:** binary · **Minimum Rust:** 1.97 · **Publishing:** not published (`publish = false`)
 - **TypeScript counterpart:** none as a command. `@foxworth/boundary/bus` and `@foxworth/boundary/mcp` are the library counterparts.
 
 The binary composes `boundary-bus`, `boundary-mcp`, and `boundary-reach`. It owns no behavior of its own.

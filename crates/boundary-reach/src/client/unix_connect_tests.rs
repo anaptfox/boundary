@@ -164,10 +164,11 @@ fn connector_result(path: &str, budget: Duration) -> Result<Option<UnixTransport
         now: TransportInstant::now(),
         timeout: NextTimeout {
             after: budget.into(),
-            reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
         },
         current_time: Arc::new(TransportInstant::now),
         run_connector: Arc::new(|_| Err(ureq::Error::ConnectionFailed)),
+        register_shutdown: Arc::new(|_| Ok(())),
     };
     UnixConnector::new(path).connect(&details, None)
 }
@@ -214,7 +215,7 @@ fn successful_connect_verifies_peer_and_restores_blocking_mode() {
     transport.buffers().output()[0] = b'x';
     let timeout = NextTimeout {
         after: Duration::from_secs(1).into(),
-        reason: ureq::Timeout::Global,
+        ..NextTimeout::default()
     };
     transport
         .transmit_output(1, timeout)
@@ -230,7 +231,7 @@ fn zero_socket_error_does_not_make_an_unconnected_socket_successful() {
     assert!(socket.take_error().expect("SO_ERROR").is_none());
     let timeout = NextTimeout {
         after: Duration::from_secs(1).into(),
-        reason: ureq::Timeout::Global,
+        ..NextTimeout::default()
     };
     assert!(matches!(
         super::verify_connection(&socket, timeout),
@@ -252,7 +253,7 @@ fn transport_pair() -> (UnixTransport, UnixStream) {
 fn zero_timeout() -> NextTimeout {
     NextTimeout {
         after: Duration::ZERO.into(),
-        reason: ureq::Timeout::Global,
+        ..NextTimeout::default()
     }
 }
 
@@ -281,4 +282,25 @@ fn depleted_write_budget_rejects_before_any_bytes_leave() {
         peer.read(&mut [0]).expect_err("no bytes were sent").kind(),
         io::ErrorKind::WouldBlock
     );
+}
+
+#[test]
+fn shorter_per_io_budgets_apply_at_the_unix_transport() {
+    use ureq::unversioned::transport::Transport as _;
+    let (mut transport, mut peer) = transport_pair();
+    peer.write_all(b"already buffered").expect("peer bytes");
+    let timeout = NextTimeout {
+        after: Duration::from_secs(1).into(),
+        per_read: Some(Duration::ZERO.into()),
+        per_write: Some(Duration::ZERO.into()),
+        ..NextTimeout::default()
+    };
+    assert!(matches!(
+        transport.await_input(timeout),
+        Err(ureq::Error::Timeout(ureq::Timeout::PerRead))
+    ));
+    assert!(matches!(
+        transport.transmit_output(1, timeout),
+        Err(ureq::Error::Timeout(ureq::Timeout::PerWrite))
+    ));
 }

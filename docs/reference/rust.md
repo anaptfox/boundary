@@ -17,12 +17,12 @@ decision and acceptance gate.
 | --- | --- | --- | --- | --- |
 | [`boundary-core`](../../crates/boundary-core/README.md) | Interactions, Program contracts, Projection, Installation, Binding, Handoff, Control, observations | pure | 1.88 | `@foxworth/boundary`, `/program`, `/handoff`, `/control`, `/observations`, `/drafts` |
 | [`boundary-macros`](../../crates/boundary-macros/README.md) | `#[derive(Interaction)]` and `#[derive(Fault)]`, behind the `derive` feature of `boundary-core` | pure | 1.88 | `defineInteraction` from `@foxworth/boundary` |
-| [`boundary-cli`](../../crates/boundary-cli/README.md) | The `boundary` command: local bus and interaction discovery | binary | 1.96 | none (`/bus` and `/mcp` are the library counterparts) |
-| [`boundary-ffi`](../../crates/boundary-ffi/README.md) | Synchronous C ABI over the checked lifecycle | composition | 1.96 | none (Rust and C only) |
-| [`boundary-bus`](../../crates/boundary-bus/README.md) | Per-user local bus that resolves Reach records | composition | 1.96 | `@foxworth/boundary/bus` |
-| [`boundary-reach`](../../crates/boundary-reach/README.md) | Reach records, HTTP framing, and the blocking client (`client` feature) | composition | 1.96 | `@foxworth/boundary/reach`, `/http/protocol` |
-| [`boundary-mcp`](../../crates/boundary-mcp/README.md) | Model Context Protocol server over reachable interactions | composition | 1.96 | `@foxworth/boundary/mcp` |
-| [`boundary-plugin`](../../crates/boundary-plugin/README.md) | WASM guest realizations run by wasmtime | composition | 1.96 | `@foxworth/boundary/plugin` |
+| [`boundary-cli`](../../crates/boundary-cli/README.md) | The `boundary` command: local bus and interaction discovery | binary | 1.97 | none (`/bus` and `/mcp` are the library counterparts) |
+| [`boundary-ffi`](../../crates/boundary-ffi/README.md) | Synchronous C ABI over the checked lifecycle | composition | 1.97 | none (Rust and C only) |
+| [`boundary-bus`](../../crates/boundary-bus/README.md) | Per-user local bus that resolves Reach records | composition | 1.97 | `@foxworth/boundary/bus` |
+| [`boundary-reach`](../../crates/boundary-reach/README.md) | Reach records, HTTP framing, and the blocking client (`client` feature) | composition | 1.97 | `@foxworth/boundary/reach`, `/http/protocol` |
+| [`boundary-mcp`](../../crates/boundary-mcp/README.md) | Model Context Protocol server over reachable interactions | composition | 1.97 | `@foxworth/boundary/mcp` |
+| [`boundary-plugin`](../../crates/boundary-plugin/README.md) | WASM guest realizations run by wasmtime | composition | 1.97 | `@foxworth/boundary/plugin` |
 
 The tiers and minimum versions come from
 [`config/rust-crate-tiers.json`](../../config/rust-crate-tiers.json). Pure crates

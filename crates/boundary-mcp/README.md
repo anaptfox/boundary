@@ -2,7 +2,7 @@
 
 A Model Context Protocol server over the interactions that reachable Bindings expose.
 
-- **Tier:** composition · **Minimum Rust:** 1.96 · **Publishing:** not published (`publish = false`)
+- **Tier:** composition · **Minimum Rust:** 1.97 · **Publishing:** not published (`publish = false`)
 - **TypeScript counterpart:** `@foxworth/boundary/mcp`
 
 One server per OS user exposes every interaction that applications on the machine currently expose. An application narrows what it shows only through its own Projection. This crate holds no authority, and each application still admits every call it receives.

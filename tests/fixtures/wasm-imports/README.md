@@ -1,6 +1,6 @@
 # Import-check fixtures
 
-Nine real components, built with `wasm-tools` 1.261.0. They exist so the
+Nine real components, built with `wasm-tools` 1.263.0. They exist so the
 absence test checks a component binary rather than a mock.
 
 `wasm-tools component embed --dummy` generates a core module implementing a
@@ -194,3 +194,16 @@ remain unchanged.
 | `compliant` | `d94cea1e0090739339369056c7202b7d10a65a0ad8287a6a90c1c52ebc2f442c` | `d9df1f1f5eedb27761eead29215a17f96ca0decba94e215e29b581af48559dd9` |
 | `overreach` | `4eda22b9e323ce7a37f97b5507dd1f332377e789dd982ba084b58f2d1146da46` | `a981cbef939d57c199ab6ffb95bdf99c0b979d98fcde39b9a4531906fad99b8f` |
 | `wasi` | `a3a4ecddcca557ad4aa32e5ad007139a46010914bde4ebe0d80c05b515ee82bb` | `94d531f1466bb2404df6961d471c34f38488b9c904ac128c596e8aa11d3cd05f` |
+
+## 2026-11-28 toolchain review
+
+Rebuilt from unchanged WIT with wasm-tools 1.263.0. Both sets validate, their
+decoded WIT matches, and stripping only `producers` gives byte-identical
+binaries. The five WAT-generated fixtures are unchanged.
+
+| Fixture | wasm-tools 1.261.0 SHA-256 | wasm-tools 1.263.0 SHA-256 |
+| --- | --- | --- |
+| `compliant` | `d9df1f1f5eedb27761eead29215a17f96ca0decba94e215e29b581af48559dd9` | `75e76f69ee8793c7934b5e1915288320a1d3bcdf23a918344ec6984b3ad71713` |
+| `overreach` | `a981cbef939d57c199ab6ffb95bdf99c0b979d98fcde39b9a4531906fad99b8f` | `b386071d36b9c4dcd239f2ab6a4cf184b098ab0e8690b8a58f2f037db9e2d409` |
+| `wasi` | `94d531f1466bb2404df6961d471c34f38488b9c904ac128c596e8aa11d3cd05f` | `956499b7fc3e8d91b60bc007bbb0a1cd926e9729e082933cdb00bab9038d2b4d` |
+| `import-shapes` | `680f9579d91d75a0752e9ffcdd8905809881c3293345429c540771145eb5ed06` | `8e198540b336467a345bbf85a2f6c50d17826e4759a0753b9f255725d3b2cb02` |

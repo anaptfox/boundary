@@ -2,7 +2,7 @@
 
 A synchronous, host-owned C ABI over Boundary's checked native lifecycle.
 
-- **Tier:** composition · **Minimum Rust:** 1.96 · **Publishing:** not published (`publish = false`)
+- **Tier:** composition · **Minimum Rust:** 1.97 · **Publishing:** not published (`publish = false`)
 - **TypeScript counterpart:** none. The C ABI is Rust-only.
 
 The crate builds `cdylib`, `staticlib`, and `rlib`. It is the only crate that may use `unsafe`, for C ABI exports and pointer conversion. Each safety contract is written in the header and at each unsafe operation.

@@ -1,6 +1,6 @@
 # Todo room over WebSocket
 
-A local Node host uses AI SDK **7.0.137** `WebSocketChatTransport`, deferred
+A local Node host uses AI SDK `WebSocketChatTransport`, deferred
 `toolSearch`, and `onUIMessageStepEnd` checkpoints. The default provider is a
 deterministic local fixture. Ask **complete 1**: the guide reads the board and
 records a proposal. The visible approval button invokes the screen Binding.
@@ -18,7 +18,8 @@ and has no provider credential. No model is downloaded automatically.
 
 The host validates SDK frames, correlates requests, deduplicates accepted
 message ids, and stores complete response replays. Reconnect never reruns a
-model or approved effect. Stop aborts inference; it cannot undo a completed
+model or approved effect. The reply reports when the guide reaches its step
+limit. This status describes the reply. Stop aborts inference; it cannot undo a completed
 proposal or effect. Approval checks the exact observed todo, marks execution
 before awaiting, and preserves an uncertain outcome without allowing replay.
 

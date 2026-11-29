@@ -10,7 +10,7 @@ export function rankSelectedProjectionTools({ query, tools }: { query: string; t
 }
 
 /** A deterministic, stream-only local provider fixture; no external inference. */
-export const fixtureModel: LanguageModel = {
+export const fixtureModel = {
   specificationVersion: "v4", provider: "boundary-fixture", modelId: "todo-guide", supportedUrls: {},
   async doGenerate() { throw new Error("fixture supports streaming only"); },
   async doStream(options) {
@@ -32,7 +32,7 @@ export const fixtureModel: LanguageModel = {
       controller.close();
     } }) };
   },
-};
+} satisfies LanguageModel;
 
 export function roomAgent(host: RoomHost, model: LanguageModel = fixtureModel) {
   // The read handle comes from the Binding's selected Projection. Completion is
@@ -57,6 +57,10 @@ export function localModel(): LanguageModel {
 export async function agentStream(host: RoomHost, messages: UIMessage[], signal: AbortSignal, checkpoint: (message: UIMessage) => void, model: LanguageModel = fixtureModel) {
   return createAgentUIStream({ agent: roomAgent(host, model), uiMessages: messages, abortSignal: signal,
     onError: () => "The local reply was interrupted. No effect was retried.",
+    redactToolErrors: true,
+    messageMetadata: ({ part }) => part.type === "finish" && part.stoppedBy
+      ? { stoppedBy: part.stoppedBy }
+      : undefined,
     onUIMessageStepEnd: ({ responseMessage }) => checkpoint(structuredClone(responseMessage)),
   });
 }

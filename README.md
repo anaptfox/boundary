@@ -229,7 +229,8 @@ Boundary is not published to npm or crates.io yet (see [availability and support
 
 ### Run the README example
 
-From this checkout (Node 26.13.0, pnpm 12.11.2, Rust 1.100.0):
+From this checkout, use the Node, pnpm, and Rust versions pinned in
+`.node-version`, `package.json`, and `rust-toolchain.toml`.
 
 ```console
 pnpm exec vitest run --config config/vitest.config.ts tests/typescript/document-review-docs.test.ts

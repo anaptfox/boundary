@@ -75,7 +75,7 @@ For manual publishing and partial-release recovery, read `scripts/release/README
 MCP adapters serve protocol 2026-07-28 and reject legacy requests. The Rust
 stdio wire proof is `just rust-mcp-modern-smoke`; its synthetic invoker proves
 wire interoperability, not application execution. `serveHost().dispose()` is
-awaited. The document workspace does not enable Cache Components, so Next 16.4.3 runs
+awaited. The document workspace does not enable Cache Components, so Next runs
 unpatched; rerun its native action proof under `just e2e` after a Next change.
 
 Use the Node version in `.node-version` and pnpm version in `package.json`.

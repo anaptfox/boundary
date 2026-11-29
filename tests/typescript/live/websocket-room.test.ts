@@ -10,7 +10,14 @@ describe("native WebSocket SDK consumer", () => {
   it("streams over a real socket, replays without creating another proposal, and approves once over HTTP", async () => {
     const server = await startRoomServer({ port: 0 }); servers.push(server);
     const origin = `http://127.0.0.1:${server.port}`;
-    class LocalSocket extends WebSocket { constructor(url: string | URL, protocols?: string | string[]) { super(url, protocols, { origin }); } }
+    class LocalSocket extends WebSocket {
+      declare onopen: ((event: unknown) => void) | null;
+      declare onclose: ((event: unknown) => void) | null;
+      declare onerror: ((event: unknown) => void) | null;
+      declare onmessage: ((event: { data: unknown }) => void) | null;
+
+      constructor(url: string | URL, protocols?: string | string[]) { super(url, protocols, { origin }); }
+    }
     const transport = new WebSocketChatTransport({ url: `${origin}/chat`, webSocket: LocalSocket }); transports.push(transport);
     const messages: UIMessage[] = [{ id: "user-1", role: "user", parts: [{ type: "text", text: "complete 1" }] }];
     const stream = await transport.sendMessages({ chatId: "chat-1", messageId: "user-1", trigger: "submit-message", messages, abortSignal: undefined });

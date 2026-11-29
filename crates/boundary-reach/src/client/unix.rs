@@ -109,6 +109,7 @@ impl Transport for UnixTransport {
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
+        let timeout = timeout.for_write();
         self.stream.set_write_timeout(socket_timeout(timeout)?)?;
         self.stream
             .write_all(&self.buffers.output()[..amount])
@@ -116,6 +117,7 @@ impl Transport for UnixTransport {
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
+        let timeout = timeout.for_read();
         self.stream.set_read_timeout(socket_timeout(timeout)?)?;
         let read = self
             .stream

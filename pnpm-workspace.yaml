@@ -5,8 +5,9 @@ packages:
   - "examples/apps/typescript/persistent-bot"
   - "examples/apps/typescript/websocket-room"
 overrides:
-  decompress: "npm:@xhmikosr/decompress@11.1.4"
-  undici: "8.12.3"
+  "miniflare>sharp": "0.35.5"
+  "@bytecodealliance/jco-std>minimatch": "11.0.9"
+  undici: "8.14.0"
 allowBuilds:
   electron: true
   esbuild: true

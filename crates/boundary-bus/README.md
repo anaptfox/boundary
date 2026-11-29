@@ -2,7 +2,7 @@
 
 A per-user local bus that resolves where a Binding can be reached.
 
-- **Tier:** composition · **Minimum Rust:** 1.96 · **Publishing:** not published (`publish = false`)
+- **Tier:** composition · **Minimum Rust:** 1.97 · **Publishing:** not published (`publish = false`)
 - **TypeScript counterpart:** `@foxworth/boundary/bus`
 
 The bus is a resolver, not a broker. It holds Reach records and nothing else: no authority, no invocation context, and no record of calls. A caller reaches the Binding directly. Trust is the OS user, and there is no network listener. Registration proves possession by fetching the manifest (`prove_possession_by_manifest`, Unix only).

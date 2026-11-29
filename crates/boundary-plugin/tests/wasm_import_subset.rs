@@ -46,7 +46,7 @@ fn validated_imports(bytes: &[u8]) -> Vec<RequiredImport> {
     // WAT nor the vector's expected names participates in this extraction.
     let types = Validator::default()
         .validate_all(bytes)
-        .expect("fixture validates with wasmparser 0.258.3");
+        .expect("fixture validates with wasmparser 0.263.0");
     let mut depth = 0;
     let mut required = Vec::new();
     for payload in Parser::new(0).parse_all(bytes) {

@@ -28,7 +28,7 @@
     },
     "composition": {
       "description": "Host-side libraries that embed runtimes and transports. They compose the pure tier and are never depended on by it.",
-      "rustVersion": "1.96.0",
+      "rustVersion": "1.97.0",
       "bannedDependencies": [],
       "mayDependOn": [
         "pure",
@@ -44,7 +44,7 @@
     },
     "binary": {
       "description": "Executables that only wire composition crates together. Main function and argument parsing only.",
-      "rustVersion": "1.96.0",
+      "rustVersion": "1.97.0",
       "bannedDependencies": [],
       "mayDependOn": [
         "pure",

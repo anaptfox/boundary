@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { WebSocketRoom, type RoomSink } from "../../examples/apps/typescript/websocket-room/room";
-import { agentStream } from "../../examples/apps/typescript/websocket-room/agent";
+import { agentStream, fixtureModel } from "../../examples/apps/typescript/websocket-room/agent";
 import { createRoomHost } from "../../examples/apps/typescript/websocket-room/host";
 import type { UIMessage, WebSocketChatTransportResponse, UIMessageChunk } from "../../examples/apps/typescript/websocket-room/node_modules/ai";
 const message = (text = "complete 1"): UIMessage => ({ id: "message-1", role: "user", parts: [{ type: "text", text }] });
@@ -20,6 +20,18 @@ describe("host-owned WebSocket room", () => {
     expect(a.state).toBe("completed"); expect(["executing", "completed"]).toContain(b.state);
     expect(host.snapshot().todos[0]?.completed).toBe(true);
     expect((await host.approve(proposal.id)).state).toBe("completed");
+  });
+  it("reports the agent step limit as reply metadata without proposing an effect", async () => {
+    const host = await createRoomHost();
+    const model = {
+      ...fixtureModel,
+      doStream: (options: Parameters<typeof fixtureModel.doStream>[0]) =>
+        fixtureModel.doStream({ ...options, prompt: options.prompt.filter((entry) => entry.role !== "tool") }),
+    };
+    const chunks = [];
+    for await (const chunk of await agentStream(host, [message()], new AbortController().signal, () => {}, model)) chunks.push(chunk);
+    expect(chunks.at(-1)).toMatchObject({ type: "finish", messageMetadata: { stoppedBy: "stop-condition" } });
+    expect(host.snapshot().proposals).toHaveLength(0);
   });
   it("rejects a proposal when the exact observed todo has changed", async () => {
     const host = await createRoomHost(); const a = host.propose(1); const b = host.propose(1);

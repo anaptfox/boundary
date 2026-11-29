@@ -190,6 +190,11 @@ The browser then rejects `registerTool` with `NotAllowedError` or
 does not discover an application, receive native realizations, or acquire
 Control administration.
 
+When host code separately uses the browser discovery API, a registered tool
+can carry `source` and `outputSchema`. Both can be null. The older `window`
+field can be absent. Pass the browser's original tool descriptor to
+`executeTool()` when using that API.
+
 `sync({ binding, tools })` replaces the registered live surface after
 validating its new version 1 manifest. There is no way to register a subset of
 that surface: a page that must expose less syncs a Binding of a narrower

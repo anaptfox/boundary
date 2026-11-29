@@ -107,11 +107,11 @@
     "**/*.css"
   ],
   "devDependencies": {
-    "@bytecodealliance/jco": "1.40.0",
-    "@cloudflare/workers-types": "^5.20261031.1",
+    "@bytecodealliance/jco": "1.42.0",
+    "@cloudflare/workers-types": "^5.20261128.1",
     "@noble/hashes": "^2.4.0",
-    "electron": "^45.2.1",
-    "webmcp-types": "0.1.10"
+    "electron": "^45.5.0",
+    "webmcp-types": "0.2.0"
   },
   "publishConfig": {
     "access": "public",

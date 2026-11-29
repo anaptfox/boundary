@@ -364,7 +364,8 @@ async function main() {
       assert(outcome.result.value.title === "Updated brief", "protocol caller did not observe persisted state");
     }
     const richText = JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [
-      { type: "text", text: "A formatted draft", marks: [{ type: "bold" }] },
+      { type: "text", text: "A formatted ", marks: [{ type: "bold" }] },
+      { type: "text", text: "draft", marks: [{ type: "bold" }, { type: "italic" }] },
     ] }] });
     const richSaved = await submitRenderedAction(aliceAction, alice, {
       id: "doc-1", title: "Updated brief", body: "A formatted draft", richText, expectedRevision: "2",

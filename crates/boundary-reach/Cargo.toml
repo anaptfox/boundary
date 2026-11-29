@@ -2,7 +2,7 @@
 name = "boundary-reach"
 version.workspace = true
 edition.workspace = true
-rust-version = "1.96.0"
+rust-version = "1.97.0"
 license.workspace = true
 authors.workspace = true
 publish = false
@@ -22,7 +22,7 @@ thiserror.workspace = true
 socket2 = { version = "=0.6.5", optional = true }
 # Exact pin: the Unix connector uses ureq's explicitly unversioned transport seam.
 # Cookies and decompression are absent; Boundary owns the response byte limit.
-ureq = { version = "=3.4.2", optional = true, default-features = false, features = ["rustls"] }
+ureq = { version = "=3.5.2", optional = true, default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 rcgen = "0.14"

@@ -344,22 +344,12 @@ fn limits_are_applied_and_instantiation_itself_is_metered() {
 }
 
 #[test]
-fn store_limits_do_not_inherit_wasmtime_49_count_defaults() {
-    use wasmtime::{ResourceLimiter, StoreLimitsBuilder};
-
-    let wasmtime_default = StoreLimitsBuilder::new().build();
-    assert_eq!(
-        ResourceLimiter::memories(&wasmtime_default),
-        10_000,
-        "wasmtime 49 default memories; this test pins the version, not our policy"
-    );
-    assert_eq!(ResourceLimiter::tables(&wasmtime_default), 10_000);
-    assert_eq!(ResourceLimiter::instances(&wasmtime_default), 10_000);
+fn store_limits_apply_boundary_count_and_memory_caps() {
+    use wasmtime::ResourceLimiter;
 
     let limits = GuestLimits::default();
     let applied = limits.store_limits();
-    // Four memories at 64 MiB is a 256 MiB aggregate ceiling. wasmtime's
-    // default of 10,000 memories would make the same per-memory cap 640 GiB.
+    // Four memories at 64 MiB is a 256 MiB aggregate ceiling.
     assert_eq!(ResourceLimiter::memories(&applied), 4);
     assert_eq!(ResourceLimiter::tables(&applied), 8);
     assert_eq!(ResourceLimiter::instances(&applied), 16);
@@ -414,9 +404,8 @@ fn a_zero_call_budget_traps_without_spending_the_startup_budget() {
     )
     .expect("startup has its own nonzero fuel budget");
 
-    // Wasmtime 49 changes fuel accounting. A successful startup must never
-    // lend its remaining budget to a call, including after rebuilding a store
-    // poisoned by the previous exhausted call.
+    // A successful startup must keep its fuel separate from calls, including
+    // after rebuilding a store poisoned by the previous exhausted call.
     for _ in 0..2 {
         let outcome = instance.call("images-make-thumbnail", "{}");
         let GuestOutcome::Fault { certainty, reason } = outcome else {

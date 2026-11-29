@@ -33,6 +33,7 @@ async function consume(stream: ReadableStream<UIMessageChunk>) {
   }
   if (response) messages = [...messages.filter((message) => message.id !== response.id), response];
   await snapshot();
+  return response?.metadata;
 }
 document.querySelector<HTMLFormElement>("#composer")!.onsubmit = (event) => {
   event.preventDefault(); if (current) return;
@@ -40,7 +41,12 @@ document.querySelector<HTMLFormElement>("#composer")!.onsubmit = (event) => {
   const message: UIMessage = { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text: input.value }] };
   messages.push(message); input.value = ""; current = new AbortController(); stop.disabled = false; send.disabled = true;
   status.textContent = "Guide is replying…";
-  void transport.sendMessages({ chatId, messageId: message.id, trigger: "submit-message", messages, abortSignal: current.signal }).then(consume).then(() => { status.textContent = "Reply complete; proposals still require approval."; }).catch(() => { status.textContent = "Reply interrupted. Reconnect to inspect its replay."; }).finally(() => { current = undefined; stop.disabled = true; send.disabled = false; void snapshot().catch(() => {}); });
+  void transport.sendMessages({ chatId, messageId: message.id, trigger: "submit-message", messages, abortSignal: current.signal }).then(consume).then((metadata) => {
+    const stepLimit = metadata && typeof metadata === "object" && "stoppedBy" in metadata && metadata.stoppedBy === "stop-condition";
+    status.textContent = stepLimit
+      ? "The guide reached its step limit. Proposals still require approval."
+      : "Reply complete; proposals still require approval.";
+  }).catch(() => { status.textContent = "Reply interrupted. Reconnect to inspect its replay."; }).finally(() => { current = undefined; stop.disabled = true; send.disabled = false; void snapshot().catch(() => {}); });
 };
 stop.onclick = () => current?.abort();
 document.querySelector<HTMLButtonElement>("#resume")!.onclick = () => {

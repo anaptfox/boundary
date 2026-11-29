@@ -166,7 +166,7 @@ info alone take this from ~60KB to ~950KB.
 
 ## Verification
 
-Pinned toolchain (`config/wasm-versions.json`): Zig 0.17.0 stable, target
+Pinned toolchain (`config/wasm-versions.json`): Zig 0.17.1 stable, target
 `wasm32-freestanding`; wasm-tools 1.258.0; Component Model Preview 2
 canonical ABI, single-return lowering (`MAX_FLAT_RESULTS = 1`).
 

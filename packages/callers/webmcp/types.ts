@@ -86,10 +86,12 @@ export type ModelContextRegisteredTool = Readonly<{
   name: string;
   title: string;
   description: string;
-  inputSchema?: object;
-  window: Window;
+  inputSchema?: object | null;
+  outputSchema?: object | null;
+  source?: WindowProxy | null;
+  window?: Window;
   origin: string;
-  annotations?: ModelContextTool["annotations"];
+  annotations?: ModelContextTool["annotations"] | null;
 }>;
 
 /** Browser activity only; it does not establish execution or completion. */
