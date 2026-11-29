@@ -4,6 +4,8 @@
 //! runtime. A host installs it around a changing interaction without adding
 //! synthetic interactions to the program or changing the program digest.
 
+mod async_handler;
+mod async_stores;
 mod handler;
 mod outcome;
 mod stores;
@@ -13,6 +15,10 @@ mod validation;
 #[cfg(feature = "test-util")]
 mod test_util;
 
+pub use async_handler::AsyncControlledHandler;
+pub use async_stores::{
+    AsyncAuthorityStore, AsyncControlPolicy, AsyncControlledEffect, AsyncExecutionJournal,
+};
 pub use handler::ControlledHandler;
 pub use stores::{
     AllowAll, ApplyFailure, ApplyResult, AuthorityStore, BeginAttempt, Clock, CommitReceipt,

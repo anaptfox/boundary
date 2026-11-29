@@ -1,5 +1,10 @@
-use super::outcome::{journal_uncertain, live_uncertain, policy_error, store_error};
-use super::validation::{validate_acquired_lease, validate_attempt, validate_receipt};
+use super::outcome::{
+    journal_uncertain, live_uncertain, map_verification, policy_error, store_error,
+};
+use super::validation::{
+    validate_acquired_lease, validate_attempt, validate_existing_proposal, validate_live_lease,
+    validate_receipt, validate_reconcile_attempt,
+};
 use super::{
     Actor, ApplyFailure, ApplyPermit, ApplyResult, ApprovalDecision, ApprovalId, ApprovalRecord,
     AttemptId, AttemptRecord, AuthorityStore, BeginAttempt, ClaimId, Clock, CommitReceipt,
@@ -7,7 +12,7 @@ use super::{
     DurationMillis, ExecutionJournal, GrantId, GrantRecord, IdKind, IdSource,
     InteractionIdempotencyKey, LeaseClaim, LeaseId, LeaseRecord, LeaseRequest, NormalizedInput,
     ProposalId, ProposalRecord, ReceiptId, ReceiptOutcome, ReceiptRecord, ReconcileContext,
-    Reconciliation, StoreInsert, Timestamp, Verification,
+    Reconciliation, StoreInsert, Timestamp,
 };
 
 pub(super) struct Authorized {
@@ -93,9 +98,41 @@ where
         requested_by: Actor,
         lifetime: DurationMillis,
     ) -> Result<ProposalRecord, ControlError> {
+        let id = ProposalId::new(self.next_id(IdKind::Proposal)?)?;
+        self.insert_new_proposal(id, input, requested_by, lifetime, false)
+    }
+
+    /// Creates or idempotently returns a proposal for a caller-supplied id.
+    ///
+    /// An existing proposal with `proposal_id` is returned only when its
+    /// interaction, normalized input fingerprint, and requesting actor match
+    /// exactly; otherwise [`ControlError::Conflict`] is returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControlError`] when time, policy, validation, durable
+    /// insertion, or exact-match verification fails.
+    pub fn request_with_id(
+        &mut self,
+        proposal_id: ProposalId,
+        input: NormalizedInput,
+        requested_by: Actor,
+        lifetime: DurationMillis,
+    ) -> Result<ProposalRecord, ControlError> {
+        self.insert_new_proposal(proposal_id, input, requested_by, lifetime, true)
+    }
+
+    fn insert_new_proposal(
+        &mut self,
+        proposal_id: ProposalId,
+        input: NormalizedInput,
+        requested_by: Actor,
+        lifetime: DurationMillis,
+        allow_exact_existing: bool,
+    ) -> Result<ProposalRecord, ControlError> {
         let now = self.now()?;
         let proposal = ProposalRecord::new(
-            ProposalId::new(self.next_id(IdKind::Proposal)?)?,
+            proposal_id,
             self.interaction.clone(),
             input,
             requested_by,
@@ -109,6 +146,10 @@ where
             .map_err(store_error)?
         {
             StoreInsert::Inserted => Ok(proposal),
+            StoreInsert::Existing(existing) if allow_exact_existing => {
+                validate_existing_proposal(&proposal, &existing)?;
+                Ok(existing)
+            }
             StoreInsert::Existing(_) => Err(ControlError::Conflict("proposal id collision")),
         }
     }
@@ -292,14 +333,8 @@ where
             .attempt(attempt_id)
             .map_err(store_error)?
             .ok_or(ControlError::NotFound("attempt"))?;
-        attempt.validate()?;
-        self.validate_interaction(attempt.interaction())?;
         let proposal = self.load_proposal(attempt.proposal_id())?;
-        if proposal.input().fingerprint() != attempt.input_fingerprint()
-            || proposal.interaction() != attempt.interaction()
-        {
-            return Err(ControlError::AuthorityMismatch("attempt proposal"));
-        }
+        validate_reconcile_attempt(&self.interaction, &attempt, &proposal)?;
         self.recover(
             attempt,
             proposal.input().clone(),
@@ -383,16 +418,7 @@ where
     where
         E: ControlledEffect,
     {
-        match effect.verify(input, applied) {
-            Ok(Verification::Completed) => ReceiptOutcome::Completed {
-                output: applied.output().to_vec(),
-            },
-            Ok(Verification::NotApplied(fault)) => ReceiptOutcome::NotApplied { fault },
-            Ok(Verification::Uncertain(fault)) => ReceiptOutcome::Uncertain { fault },
-            Err(error) => ReceiptOutcome::Uncertain {
-                fault: error.into(),
-            },
-        }
+        map_verification(effect.verify(input, applied), applied)
     }
 
     fn commit(
@@ -452,13 +478,7 @@ where
                     lease,
                 })
             }
-            LeaseClaim::Live(lease) => {
-                lease.validate()?;
-                if lease.attempt_id() != attempt.id() || lease.expires_at() <= now {
-                    return Err(ControlError::Conflict("invalid live lease"));
-                }
-                Err(ControlError::Conflict("live executor"))
-            }
+            LeaseClaim::Live(lease) => Err(validate_live_lease(&lease, attempt.id(), now)),
         }
     }
 

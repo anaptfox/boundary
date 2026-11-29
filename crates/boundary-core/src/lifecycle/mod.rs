@@ -59,6 +59,7 @@ pub use rebind::{BindingSlot, RebindResult, RebindTransition, Rebound, rebind};
 mod observation;
 mod presentation;
 pub use observation::{InvocationObservation, ObservationError};
+pub(crate) use observation::{build_observation, insert_scoped_footprints};
 pub use presentation::{
     InteractionPresentationOverride, PresentationError, ProjectionPresentation, present_projection,
 };

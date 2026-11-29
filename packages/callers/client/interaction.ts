@@ -8,6 +8,7 @@ import type {
 } from "@foxworth/boundary";
 import type { ProjectionClient } from "./client";
 import { AdapterError, type RemoteInteractionError } from "@foxworth/boundary/handoff";
+import { normalizeJson, type JsonValue } from "@foxworth/boundary/program";
 import { invalidateReadsForChange, type InteractionCacheScope } from "./cache";
 import { snapshotProjectedHandle, type AnyProjectedInteractionHandle } from "@foxworth/boundary/handoff";
 
@@ -127,7 +128,11 @@ export function createInvocationState<
           : await (client.request as (...callArgs: readonly unknown[]) => Promise<unknown>)(handle, ...args)
         ) as InteractionOutput<Handle, Mode>;
         if (mode === "direct") {
-          void invalidateReadsForChange(client, handle, options.scope).catch(() => {
+          let changeInput: JsonValue | undefined;
+          if (handle.inputArity === 1 && args.length > 0) {
+            try { changeInput = normalizeJson(args[0], `${handle.interactionId}.input`); } catch { /* Unscoped fallback when input is non-portable. */ }
+          }
+          void invalidateReadsForChange(client, handle, options.scope, changeInput).catch(() => {
             // A completed invocation remains completed if a later read refresh fails.
           });
         }

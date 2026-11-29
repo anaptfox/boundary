@@ -17,6 +17,7 @@ use super::super::installation::{
 use crate::lifecycle::ProjectionHandle;
 
 mod coordinated;
+mod observed;
 mod portable;
 
 pub(crate) use portable::PortableInvocationOutcome;

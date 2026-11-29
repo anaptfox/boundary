@@ -30,6 +30,34 @@
       "run": "run-7"
     }
   },
+  "scopedObservation": {
+    "version": 1,
+    "bindingDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "projectionDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "installationId": "specs:1",
+    "installationDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "interactionId": "specs.sync",
+    "expectedContractDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "actualContractDigest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "mode": "direct",
+    "realizationId": "sync:release-1",
+    "certainty": "completed",
+    "resultKind": "returned",
+    "reads": [
+      "specs:{input.specId}"
+    ],
+    "changes": [
+      "specs:{input.specId}",
+      "specs:org:{input.orgId}"
+    ],
+    "scopedReads": [
+      "specs:spec-1"
+    ],
+    "scopedChanges": [
+      "specs:org:org-1",
+      "specs:spec-1"
+    ]
+  },
   "presentation": {
     "version": 1,
     "projectionDigest": "sha256:92a600b9966f72cb754c062eaac8de988ab65060943d8ec216bf72da72bce26f",

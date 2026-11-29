@@ -116,11 +116,14 @@ export async function rawInvoke<Context>(
     return rawInvokeUnobserved(binding, interaction, mode, input, context);
   }
   const correlation = observationCorrelation(metadata.observer, context);
-  const outcome = await rawInvokeUnobserved(binding, interaction, mode, input, context);
+  let validatedInput: JsonValue | undefined;
+  const outcome = await rawInvokeUnobserved(binding, interaction, mode, input, context, (normalized) => {
+    validatedInput = normalized;
+  });
   const descriptor = metadata?.interactions.get(outcome.interactionId)?.byMode.get(mode)?.actual.contract;
   await publishObservation(
     metadata.observer, outcome,
-    descriptor?.reads ?? [], descriptor?.changes ?? [], correlation,
+    descriptor?.reads ?? [], descriptor?.changes ?? [], correlation, validatedInput,
   );
   return outcome;
 }
@@ -131,6 +134,7 @@ async function rawInvokeUnobserved<Context>(
   mode: InteractionMode,
   rawInput: unknown,
   context: Context,
+  onValidatedInput?: (input: JsonValue) => void,
 ): Promise<RawInvocationOutcome> {
   const metadata = bindingMetadata.get(binding) as
     | BindingMetadata<Context>
@@ -160,6 +164,7 @@ async function rawInvokeUnobserved<Context>(
   let input: JsonValue;
   try {
     input = portableInput(rawInput, resolution);
+    onValidatedInput?.(input);
   } catch (error) {
     return notStartedFault(
       metadata,

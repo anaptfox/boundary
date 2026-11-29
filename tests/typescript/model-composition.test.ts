@@ -13,7 +13,7 @@ import { createProtocolHandler } from "../../packages/adapters/http/protocol";
 import { pinProjectionReferences } from "../../packages/callers/client/client";
 import { renderHostArtifacts } from "../../packages/core/host/build/index";
 import { stripTypeScriptTypes } from "node:module";
-import { createInteractionCacheScope, mountRead, invalidateReadsForObservation } from "../../packages/callers/client/cache";
+import { createInteractionCacheScope, createInvocationState, mountRead, invalidateReadsForObservation, watchInteraction } from "../../packages/callers/client/index";
 import type { InvocationObservation } from "../../packages/core/program/index";
 
 const laws = JSON.parse(readFileSync(new URL("../conformance/v1/composition.json", import.meta.url), "utf8"));
@@ -23,9 +23,133 @@ const interactions = { inspect: defineInteraction({ id: "notebook.inspect", outp
 describe("interaction composition through public callers", () => {
   it("validates shared observation evidence and rejects contradictory or payload-bearing records", () => {
     expect(validateInvocationObservation(laws.observation)).toEqual(laws.observation);
+    expect(validateInvocationObservation(laws.scopedObservation)).toEqual(laws.scopedObservation);
     expect(() => validateInvocationObservation({ ...laws.observation, certainty: "completed" })).toThrow();
     expect(() => validateInvocationObservation({ ...laws.observation, input: "secret" })).toThrow();
+    expect(() => validateInvocationObservation({ ...laws.scopedObservation, scopedChanges: [""] })).toThrow();
+    expect(() => validateInvocationObservation({ ...laws.scopedObservation, scopedReads: [123] })).toThrow();
     expect(Object.isFrozen(validateInvocationObservation(laws.observation).changes)).toBe(true);
+  });
+  it("emits scoped footprints on observations and narrows mounted read invalidation without query-shape analysis", async () => {
+    const orgInput = portableSchema<{ orgId: string }>({
+      type: "object", properties: { orgId: { type: "string" } }, required: ["orgId"], additionalProperties: false,
+    });
+    const syncInput = portableSchema<{ specId: string; orgId: string }>({
+      type: "object", properties: { specId: { type: "string" }, orgId: { type: "string" } }, required: ["specId", "orgId"], additionalProperties: false,
+    });
+    const definitions = {
+      listByOrg: defineInteraction({ id: "specs.listByOrg", input: orgInput, output, reads: ["specs:org:{input.orgId}"] }),
+      listAll: defineInteraction({ id: "specs.listAll", output, reads: ["specs"] }),
+      billing: defineInteraction({ id: "billing.summary", output, reads: ["billing"] }),
+      sync: defineInteraction({
+        id: "specs.sync", input: syncInput, output,
+        reads: ["specs:{input.specId}"], changes: ["specs:{input.specId}", "specs:org:{input.orgId}"],
+      }),
+      bulkRebuild: defineInteraction({ id: "specs.bulkRebuild", output, changes: ["specs"] }),
+    };
+    const compiled = compileInteractions(definitions);
+    const all = projectAllDirect(compiled);
+    let version = 1;
+    const counts = { org1: 0, org2: 0, all: 0, billing: 0, unscoped: 0 };
+    const installed = installInteractions(compiled, {
+      installationId: "scoped:specs:1",
+      realizationIds: directRealizationIds(compiled, "release-1"),
+      implementations: implementInteractions(definitions, {
+        listByOrg: ({ orgId }) => {
+          if (orgId === "org-1") counts.org1 += 1;
+          else counts.org2 += 1;
+          return `${orgId}:v${version}`;
+        },
+        listAll: () => { counts.all += 1; return `all:v${version}`; },
+        billing: () => { counts.billing += 1; return "pro"; },
+        sync: () => { version += 1; return "synced"; },
+        bulkRebuild: () => { version += 1; return "rebuilt"; },
+      }),
+    });
+    const scope = createInteractionCacheScope();
+    const seen: InvocationObservation[] = [];
+    const bound = bindProjection(all, installed.installation, {
+      admit: () => ({ decision: "allow" }),
+      observation: {
+        publish: async (event) => {
+          seen.push(event);
+          await invalidateReadsForObservation(event, scope);
+        },
+      },
+    });
+    if (bound.status !== "bound") throw new Error("did not bind");
+    const handler = createProtocolHandler({ binding: bound.binding, path: "/boundary", context: () => undefined });
+    const client = createProjectionClient(await compositionTransport((request) => handler(request)));
+
+    const liveOrg1 = watchInteraction(client, all.handles.listByOrg, { orgId: "org-1" }, { scope });
+    const liveOrg2 = watchInteraction(client, all.handles.listByOrg, { orgId: "org-2" }, { scope });
+    const liveAll = watchInteraction(client, all.handles.listAll, { scope });
+    const liveBilling = watchInteraction(client, all.handles.billing, { scope });
+    const stops = [
+      liveOrg1.subscribe(() => {}),
+      liveOrg2.subscribe(() => {}),
+      liveAll.subscribe(() => {}),
+      liveBilling.subscribe(() => {}),
+      mountRead(client, "specs.listByOrg", async () => { counts.unscoped += 1; }, scope),
+    ];
+    await expect.poll(() => [counts.org1, counts.org2, counts.all, counts.billing]).toEqual([1, 1, 1, 1]);
+
+    // Scoped write to org-1 refreshes org-1, coarse listAll, and unscoped mountRead,
+    // while leaving disjoint org-2 and billing untouched.
+    await client.call(all.handles.sync, { specId: "spec-1", orgId: "org-1" });
+    await expect.poll(() => counts.org1).toBe(2);
+    expect(counts.org2).toBe(1);
+    expect(counts.all).toBe(2);
+    expect(counts.billing).toBe(1);
+    expect(counts.unscoped).toBe(1);
+    expect(seen.find((event) => event.interactionId === "specs.sync")).toMatchObject({
+      scopedReads: ["specs:spec-1"],
+      scopedChanges: ["specs:org:org-1", "specs:spec-1"],
+    });
+
+    // Coarse write ("specs") subsumes scoped reads and refreshes both org-1 and org-2.
+    await client.call(all.handles.bulkRebuild);
+    await expect.poll(() => [counts.org1, counts.org2, counts.all]).toEqual([3, 2, 3]);
+    expect(counts.billing).toBe(1);
+
+    // Local direct mutation via createInvocationState also narrows invalidation by input.
+    const localSync = createInvocationState(client, all.handles.sync, "direct", { scope });
+    const boundNoObserver = bindProjection(all, installed.installation, { admit: () => ({ decision: "allow" }) });
+    if (boundNoObserver.status !== "bound") throw new Error("did not bind");
+    const quietHandler = createProtocolHandler({ binding: boundNoObserver.binding, path: "/boundary", context: () => undefined });
+    const quietClient = createProjectionClient(await compositionTransport((request) => quietHandler(request)));
+    const quietScope = createInteractionCacheScope();
+    let quietOrg1 = 0;
+    let quietOrg2 = 0;
+    const stopQuiet1 = mountRead(quietClient, "specs.listByOrg", async () => { quietOrg1 += 1; }, quietScope, { orgId: "org-1" });
+    const stopQuiet2 = mountRead(quietClient, "specs.listByOrg", async () => { quietOrg2 += 1; }, quietScope, { orgId: "org-2" });
+    const quietSync = createInvocationState(quietClient, all.handles.sync, "direct", { scope: quietScope });
+    await quietSync.invoke({ specId: "spec-2", orgId: "org-1" });
+    await expect.poll(() => quietOrg1).toBe(1);
+    expect(quietOrg2).toBe(0);
+
+    // Invalid input does not leak scoped footprints into observations.
+    const invalidOutcome = await bound.binding.invoke({
+      interaction: bound.binding.resolve("specs.sync")!,
+      mode: "direct",
+      input: { bad: true },
+    });
+    expect(invalidOutcome.certainty).toBe("not-started");
+    const invalidEvent = seen.at(-1);
+    expect(invalidEvent?.interactionId).toBe("specs.sync");
+    expect(invalidEvent?.certainty).toBe("not-started");
+    expect(invalidEvent?.scopedReads).toBeUndefined();
+    expect(invalidEvent?.scopedChanges).toBeUndefined();
+
+    localSync.dispose();
+    quietSync.dispose();
+    stopQuiet1();
+    stopQuiet2();
+    for (const stop of stops) stop();
+    liveOrg1.dispose();
+    liveOrg2.dispose();
+    liveAll.dispose();
+    liveBilling.dispose();
   });
   it("records exactly what an agent saw without changing the callable contract", async () => {
     const compiled = compileInteractions(interactions);

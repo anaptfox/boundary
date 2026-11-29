@@ -10,6 +10,11 @@ import {
   snapshotProjectedHandle,
   type AnyProjectedInteractionHandle,
 } from "@foxworth/boundary/handoff";
+import {
+  effectiveChangeResources,
+  effectiveReadResources,
+  footprintResourcesIntersect,
+} from "./footprint-match";
 
 export type InteractionFootprint = Readonly<{
   reads: readonly string[];
@@ -32,6 +37,7 @@ type MountedRead = Readonly<{
   client: ProjectionClient;
   interactionId: string;
   refresh: () => Promise<void>;
+  input?: JsonValue;
 }>;
 
 type ClientCache = {
@@ -140,7 +146,7 @@ export function readInvalidatedBy(
   const changed = footprints.get(changeInteractionId)?.changes ?? [];
   if (changed.length === 0) return false;
   const reads = footprints.get(readInteractionId)?.reads ?? [];
-  return reads.some((resource) => changed.includes(resource));
+  return footprintResourcesIntersect(reads, changed);
 }
 
 export function isReadInteraction(
@@ -172,8 +178,12 @@ export function mountRead(
   interactionId: string,
   refresh: () => Promise<void>,
   scope?: InteractionCacheScope,
+  input?: JsonValue,
 ): () => void {
-  const entry: MountedRead = { client, interactionId, refresh };
+  const normalizedInput = input === undefined ? undefined : normalizeJson(input, `${interactionId}.input`);
+  const entry: MountedRead = normalizedInput === undefined
+    ? { client, interactionId, refresh }
+    : { client, interactionId, refresh, input: normalizedInput };
   cacheFor(client);
   const mountedReads = scopeReads.get(scopeFor(client, scope))!;
   mountedReads.add(entry);
@@ -368,6 +378,7 @@ export function watchInteraction<Handle extends AnyProjectedInteractionHandle>(
         handle.interactionId,
         async () => { await refresh(); },
         options?.scope,
+        handle.inputArity === 0 ? undefined : input,
       );
       if (!refreshedSinceMount) void refresh().catch(() => {});
     }
@@ -405,11 +416,16 @@ function readInvalidatedByResources(
   readFootprints: ReadonlyMap<string, InteractionFootprint>,
   readInteractionId: string,
   changeInteractionId: string,
+  readInput?: JsonValue,
+  changeInput?: JsonValue,
 ): boolean {
   const changed = changeFootprints.get(changeInteractionId)?.changes ?? [];
   if (changed.length === 0) return false;
   const reads = readFootprints.get(readInteractionId)?.reads ?? [];
-  return reads.some((resource) => changed.includes(resource));
+  return footprintResourcesIntersect(
+    effectiveReadResources(reads, readInput),
+    effectiveReadResources(changed, changeInput),
+  );
 }
 
 /**
@@ -422,9 +438,11 @@ export async function invalidateReadsForChange(
   client: ProjectionClient,
   change: Pick<ProjectedInteractionHandle<any, any>, "interactionId">,
   scope?: InteractionCacheScope,
+  input?: JsonValue,
 ): Promise<void> {
   const changeFootprints = await footprintsFor(client);
   const changeInteractionId = change.interactionId;
+  const normalizedInput = input === undefined ? undefined : normalizeJson(input, `${changeInteractionId}.input`);
   if (!changeFootprints.has(changeInteractionId)) {
     console.warn(
       `@foxworth/boundary/client: interaction "${changeInteractionId}" is not in this client's expected Program; no reads were invalidated for it`,
@@ -432,18 +450,8 @@ export async function invalidateReadsForChange(
   }
   const jobs: Promise<void>[] = [];
   for (const read of scopeReads.get(scopeFor(client, scope))!) {
-    const readFootprints =
-      read.client === client
-        ? changeFootprints
-        : await footprintsFor(read.client);
-    if (
-      readInvalidatedByResources(
-        changeFootprints,
-        readFootprints,
-        read.interactionId,
-        changeInteractionId,
-      )
-    ) {
+    const readFootprints = read.client === client ? changeFootprints : await footprintsFor(read.client);
+    if (readInvalidatedByResources(changeFootprints, readFootprints, read.interactionId, changeInteractionId, read.input, normalizedInput)) {
       jobs.push(read.refresh());
     }
   }
@@ -456,11 +464,13 @@ export async function invalidateReadsForObservation(value: unknown, scope: Inter
   if (event.certainty === "not-started" || event.changes.length === 0) return;
   const mounted = scopeReads.get(scope);
   if (!mounted) throw new TypeError("an authentic interaction cache scope is required");
+  const changed = effectiveChangeResources(event.changes, event.scopedChanges);
   await Promise.all([...mounted].map(async (read) => {
     const manifest = await cacheFor(read.client).handshake;
     if (manifest.installationId !== event.installationId || manifest.installationDigest !== event.installationDigest) return;
     const footprints = await footprintsFor(read.client);
-    if (footprints.get(read.interactionId)?.reads.some((resource) => event.changes.includes(resource))) await read.refresh();
+    const reads = footprints.get(read.interactionId)?.reads ?? [];
+    if (footprintResourcesIntersect(effectiveReadResources(reads, read.input), changed)) await read.refresh();
   }));
 }
 

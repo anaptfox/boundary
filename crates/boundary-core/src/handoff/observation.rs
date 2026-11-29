@@ -1,7 +1,10 @@
-use super::{CheckedHandoff, HandoffError, HandoffInvocation, HandoffOutcome};
+use super::{
+    CheckedHandoff, HandoffError, HandoffFaultCause, HandoffInvocation, HandoffOutcome,
+    HandoffResult,
+};
 use crate::{
     canonical_json,
-    lifecycle::{Admission, InvocationObservation},
+    lifecycle::{Admission, InvocationObservation, insert_scoped_footprints},
 };
 use serde_json::{Value, json};
 use std::future::Future;
@@ -29,8 +32,16 @@ where
         Published: Future<Output = Result<(), DeliveryError>>,
     {
         let interaction_id = invocation.interaction_id().clone();
+        let input = invocation.input().clone();
         let correlation = correlation.filter(|value| canonical_json(value).is_ok());
         let outcome = self.invoke(invocation, context).await?;
+        let valid_input = !matches!(
+            outcome.result(),
+            HandoffResult::Fault {
+                cause: HandoffFaultCause::InvalidInput,
+                ..
+            }
+        );
         if let Some(descriptor) = self
             .manifest()
             .actual_program()
@@ -48,8 +59,11 @@ where
                 "installationDigest".to_owned(),
                 json!(self.manifest().installation_digest()),
             );
-            event.insert("reads".to_owned(), json!(descriptor.contract().reads()));
-            event.insert("changes".to_owned(), json!(descriptor.contract().changes()));
+            let reads = descriptor.contract().reads();
+            let changes = descriptor.contract().changes();
+            event.insert("reads".to_owned(), json!(reads));
+            event.insert("changes".to_owned(), json!(changes));
+            insert_scoped_footprints(&mut event, reads, changes, valid_input.then_some(&input));
             if let Some(correlation) = correlation {
                 event.insert("correlation".to_owned(), correlation);
             }

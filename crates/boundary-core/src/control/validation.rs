@@ -20,9 +20,7 @@ where
         proposal: &ProposalRecord,
         now: Timestamp,
     ) -> Result<(), ControlError> {
-        proposal.validate()?;
-        self.validate_interaction(proposal.interaction())?;
-        validate_live(now, proposal.requested_at(), proposal.expires_at())
+        validate_proposal_record(self.interaction(), proposal, now)
     }
 
     pub(super) fn validate_approval(
@@ -31,25 +29,7 @@ where
         approval: &ApprovalRecord,
         now: Timestamp,
     ) -> Result<(), ControlError> {
-        self.validate_proposal(proposal, now)?;
-        approval.validate()?;
-        if approval.proposal_id() != proposal.id()
-            || approval.interaction() != proposal.interaction()
-            || approval.input_fingerprint() != proposal.input().fingerprint()
-        {
-            return Err(ControlError::AuthorityMismatch("approval chain"));
-        }
-        validate_live(now, approval.decided_at(), approval.expires_at())
-    }
-
-    pub(super) fn validate_interaction(
-        &self,
-        interaction: &ControlInteractionRef,
-    ) -> Result<(), ControlError> {
-        if interaction != self.interaction() {
-            return Err(ControlError::AuthorityMismatch("controlled interaction"));
-        }
-        Ok(())
+        validate_approval_chain(self.interaction(), proposal, approval, now)
     }
 
     pub(super) fn load_proposal(&self, id: &ProposalId) -> Result<ProposalRecord, ControlError> {
@@ -81,22 +61,101 @@ where
         let grant = self.load_grant(grant_id)?;
         let approval = self.load_approval(grant.approval_id())?;
         let proposal = self.load_proposal(grant.proposal_id())?;
-        self.validate_approval(&proposal, &approval, now)?;
-        if approval.decision() != ApprovalDecision::Approved {
-            return Err(ControlError::Denied);
-        }
-        if grant.approval_id() != approval.id()
-            || grant.proposal_id() != proposal.id()
-            || grant.interaction() != proposal.interaction()
-            || grant.input_fingerprint() != proposal.input().fingerprint()
-        {
-            return Err(ControlError::AuthorityMismatch("grant chain"));
-        }
-        grant.validate()?;
-        self.validate_interaction(grant.interaction())?;
-        validate_live(now, grant.valid_from(), grant.expires_at())?;
+        validate_grant_chain(self.interaction(), &proposal, &approval, &grant, now)?;
         Ok(Authorized { proposal, grant })
     }
+}
+
+pub(super) fn validate_interaction_ref(
+    expected: &ControlInteractionRef,
+    actual: &ControlInteractionRef,
+) -> Result<(), ControlError> {
+    if actual != expected {
+        return Err(ControlError::AuthorityMismatch("controlled interaction"));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_proposal_record(
+    expected: &ControlInteractionRef,
+    proposal: &ProposalRecord,
+    now: Timestamp,
+) -> Result<(), ControlError> {
+    proposal.validate()?;
+    validate_interaction_ref(expected, proposal.interaction())?;
+    validate_live(now, proposal.requested_at(), proposal.expires_at())
+}
+
+pub(super) fn validate_existing_proposal(
+    expected: &ProposalRecord,
+    existing: &ProposalRecord,
+) -> Result<(), ControlError> {
+    existing.validate()?;
+    if existing.id() != expected.id()
+        || existing.interaction() != expected.interaction()
+        || existing.input().fingerprint() != expected.input().fingerprint()
+        || existing.requested_by() != expected.requested_by()
+    {
+        return Err(ControlError::Conflict(
+            "proposal id reused with different authority",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_approval_chain(
+    expected: &ControlInteractionRef,
+    proposal: &ProposalRecord,
+    approval: &ApprovalRecord,
+    now: Timestamp,
+) -> Result<(), ControlError> {
+    validate_proposal_record(expected, proposal, now)?;
+    approval.validate()?;
+    if approval.proposal_id() != proposal.id()
+        || approval.interaction() != proposal.interaction()
+        || approval.input_fingerprint() != proposal.input().fingerprint()
+    {
+        return Err(ControlError::AuthorityMismatch("approval chain"));
+    }
+    validate_live(now, approval.decided_at(), approval.expires_at())
+}
+
+pub(super) fn validate_grant_chain(
+    expected: &ControlInteractionRef,
+    proposal: &ProposalRecord,
+    approval: &ApprovalRecord,
+    grant: &GrantRecord,
+    now: Timestamp,
+) -> Result<(), ControlError> {
+    validate_approval_chain(expected, proposal, approval, now)?;
+    if approval.decision() != ApprovalDecision::Approved {
+        return Err(ControlError::Denied);
+    }
+    if grant.approval_id() != approval.id()
+        || grant.proposal_id() != proposal.id()
+        || grant.interaction() != proposal.interaction()
+        || grant.input_fingerprint() != proposal.input().fingerprint()
+    {
+        return Err(ControlError::AuthorityMismatch("grant chain"));
+    }
+    grant.validate()?;
+    validate_interaction_ref(expected, grant.interaction())?;
+    validate_live(now, grant.valid_from(), grant.expires_at())
+}
+
+pub(super) fn validate_reconcile_attempt(
+    expected: &ControlInteractionRef,
+    attempt: &AttemptRecord,
+    proposal: &ProposalRecord,
+) -> Result<(), ControlError> {
+    attempt.validate()?;
+    validate_interaction_ref(expected, attempt.interaction())?;
+    if proposal.input().fingerprint() != attempt.input_fingerprint()
+        || proposal.interaction() != attempt.interaction()
+    {
+        return Err(ControlError::AuthorityMismatch("attempt proposal"));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_attempt(
@@ -162,6 +221,17 @@ pub(super) fn validate_acquired_lease(
         return Err(ControlError::Conflict("journal returned mismatched lease"));
     }
     Ok(())
+}
+
+pub(super) fn validate_live_lease(
+    lease: &LeaseRecord,
+    attempt_id: &super::AttemptId,
+    now: Timestamp,
+) -> ControlError {
+    if lease.validate().is_err() || lease.attempt_id() != attempt_id || lease.expires_at() <= now {
+        return ControlError::Conflict("invalid live lease");
+    }
+    ControlError::Conflict("live executor")
 }
 
 fn store_error(error: impl Display) -> ControlError {

@@ -8,6 +8,7 @@ use std::{
     convert::Infallible,
     error::Error,
     fmt,
+    future::Future,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -15,11 +16,11 @@ use std::{
 };
 
 use super::{
-    Actor, ApprovalId, ApprovalRecord, AttemptId, AttemptRecord, AuthorityStore, BeginAttempt,
-    Clock, CommitReceipt, ControlError, ControlInteractionRef, DurationMillis, ExecutionJournal,
-    FenceToken, GrantId, GrantRecord, IdKind, IdSource, InteractionIdempotencyKey, LeaseClaim,
-    LeaseRecord, LeaseRequest, ProposalId, ProposalRecord, ReceiptId, ReceiptOutcome,
-    ReceiptRecord, StoreInsert, Timestamp,
+    Actor, ApprovalId, ApprovalRecord, AsyncAuthorityStore, AsyncExecutionJournal, AttemptId,
+    AttemptRecord, AuthorityStore, BeginAttempt, Clock, CommitReceipt, ControlError,
+    ControlInteractionRef, DurationMillis, ExecutionJournal, FenceToken, GrantId, GrantRecord,
+    IdKind, IdSource, InteractionIdempotencyKey, LeaseClaim, LeaseRecord, LeaseRequest, ProposalId,
+    ProposalRecord, ReceiptId, ReceiptOutcome, ReceiptRecord, StoreInsert, Timestamp,
 };
 
 /// Error raised by deterministic test adapters.
@@ -215,6 +216,95 @@ impl ExecutionJournal for InMemoryControlStore {
             Some(current) => Ok(CommitReceipt::Existing(current.clone())),
             None => Ok(CommitReceipt::LeaseLost),
         }
+    }
+}
+
+impl AsyncAuthorityStore for InMemoryControlStore {
+    type Error = TestUtilError;
+
+    fn insert_proposal(
+        &mut self,
+        record: ProposalRecord,
+    ) -> impl Future<Output = Result<StoreInsert<ProposalRecord>, Self::Error>> + Send {
+        std::future::ready(AuthorityStore::insert_proposal(self, record))
+    }
+
+    fn proposal<'a>(
+        &'a self,
+        id: &'a ProposalId,
+    ) -> impl Future<Output = Result<Option<ProposalRecord>, Self::Error>> + Send + 'a {
+        std::future::ready(AuthorityStore::proposal(self, id))
+    }
+
+    fn insert_approval(
+        &mut self,
+        record: ApprovalRecord,
+    ) -> impl Future<Output = Result<StoreInsert<ApprovalRecord>, Self::Error>> + Send {
+        std::future::ready(AuthorityStore::insert_approval(self, record))
+    }
+
+    fn approval<'a>(
+        &'a self,
+        id: &'a ApprovalId,
+    ) -> impl Future<Output = Result<Option<ApprovalRecord>, Self::Error>> + Send + 'a {
+        std::future::ready(AuthorityStore::approval(self, id))
+    }
+
+    fn insert_grant(
+        &mut self,
+        record: GrantRecord,
+    ) -> impl Future<Output = Result<StoreInsert<GrantRecord>, Self::Error>> + Send {
+        std::future::ready(AuthorityStore::insert_grant(self, record))
+    }
+
+    fn grant<'a>(
+        &'a self,
+        id: &'a GrantId,
+    ) -> impl Future<Output = Result<Option<GrantRecord>, Self::Error>> + Send + 'a {
+        std::future::ready(AuthorityStore::grant(self, id))
+    }
+}
+
+impl AsyncExecutionJournal for InMemoryControlStore {
+    type Error = TestUtilError;
+
+    fn begin_attempt(
+        &mut self,
+        attempt: AttemptRecord,
+    ) -> impl Future<Output = Result<BeginAttempt, Self::Error>> + Send {
+        std::future::ready(ExecutionJournal::begin_attempt(self, attempt))
+    }
+
+    fn attempt<'a>(
+        &'a self,
+        attempt_id: &'a AttemptId,
+    ) -> impl Future<Output = Result<Option<AttemptRecord>, Self::Error>> + Send + 'a {
+        std::future::ready(ExecutionJournal::attempt(self, attempt_id))
+    }
+
+    fn claim_lease(
+        &mut self,
+        request: LeaseRequest,
+    ) -> impl Future<Output = Result<LeaseClaim, Self::Error>> + Send {
+        std::future::ready(ExecutionJournal::claim_lease(self, request))
+    }
+
+    fn receipt<'a>(
+        &'a self,
+        attempt_id: &'a AttemptId,
+    ) -> impl Future<Output = Result<Option<ReceiptRecord>, Self::Error>> + Send + 'a {
+        std::future::ready(ExecutionJournal::receipt(self, attempt_id))
+    }
+
+    fn commit_receipt<'a>(
+        &'a mut self,
+        expected: Option<&'a ReceiptId>,
+        lease: &'a LeaseRecord,
+        receipt: ReceiptRecord,
+    ) -> impl Future<Output = Result<CommitReceipt, Self::Error>> + Send + 'a {
+        std::future::ready(ExecutionJournal::commit_receipt(
+            self, expected, lease, receipt,
+        ))
     }
 }
 

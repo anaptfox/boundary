@@ -1,6 +1,25 @@
 use std::fmt::Display;
 
-use super::{AttemptId, ControlError, ControlFault, ControlOutcome, ReceiptRecord};
+use super::{
+    ApplyResult, AttemptId, ControlError, ControlFault, ControlOutcome, ReceiptOutcome,
+    ReceiptRecord, Verification,
+};
+
+pub(super) fn map_verification<E: Into<ControlFault>>(
+    result: Result<Verification, E>,
+    applied: &ApplyResult,
+) -> ReceiptOutcome {
+    match result {
+        Ok(Verification::Completed) => ReceiptOutcome::Completed {
+            output: applied.output().to_vec(),
+        },
+        Ok(Verification::NotApplied(fault)) => ReceiptOutcome::NotApplied { fault },
+        Ok(Verification::Uncertain(fault)) => ReceiptOutcome::Uncertain { fault },
+        Err(error) => ReceiptOutcome::Uncertain {
+            fault: error.into(),
+        },
+    }
+}
 
 pub(super) fn live_uncertain(
     attempt_id: AttemptId,

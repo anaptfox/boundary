@@ -1,9 +1,12 @@
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use thiserror::Error;
 
-use super::{BindingDigest, InstallationDigest, InstallationId, ProjectionDigest, RealizationId};
-use crate::{ContractDigest, InteractionId, canonical_json};
+use super::{
+    BindingDigest, BindingManifest, BoundInteraction, InstallationDigest, InstallationId,
+    InvocationCertainty, InvocationResultKind, ProjectionDigest, RealizationId,
+};
+use crate::{ContractDigest, InteractionId, canonical_json, resolve_footprints};
 
 /// Validated invocation evidence; neither authority nor a retry instruction.
 /// Hosts choose a delivery channel and explicitly redact correlation data.
@@ -41,10 +44,11 @@ impl InvocationObservation {
             "reads",
             "changes",
         ];
+        let optional = ["correlation", "scopedReads", "scopedChanges"];
         if required.iter().any(|key| !object.contains_key(*key))
             || object
                 .keys()
-                .any(|key| !required.contains(&key.as_str()) && key != "correlation")
+                .any(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
         {
             return Err(invalid());
         }
@@ -64,6 +68,17 @@ impl InvocationObservation {
                 .any(|resource| resource.as_str().is_none_or(str::is_empty))
             {
                 return Err(invalid());
+            }
+        }
+        for key in ["scopedReads", "scopedChanges"] {
+            if let Some(scoped) = object.get(key) {
+                let resources = scoped.as_array().ok_or_else(invalid)?;
+                if resources
+                    .iter()
+                    .any(|resource| resource.as_str().is_none_or(str::is_empty))
+                {
+                    return Err(invalid());
+                }
             }
         }
         let mode = text("mode")?;
@@ -92,4 +107,77 @@ impl<'de> Deserialize<'de> for InvocationObservation {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Self::from_value(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
+}
+
+pub(crate) fn insert_scoped_footprints(
+    event: &mut Map<String, Value>,
+    reads: &[String],
+    changes: &[String],
+    input: Option<&Value>,
+) {
+    let Some(input) = input else {
+        return;
+    };
+    if reads.iter().any(|value| value.contains('{')) {
+        event.insert(
+            "scopedReads".to_owned(),
+            json!(resolve_footprints(reads, input)),
+        );
+    }
+    if changes.iter().any(|value| value.contains('{')) {
+        event.insert(
+            "scopedChanges".to_owned(),
+            json!(resolve_footprints(changes, input)),
+        );
+    }
+}
+
+pub(crate) fn build_observation(
+    manifest: &BindingManifest,
+    bound: &BoundInteraction,
+    certainty: InvocationCertainty,
+    result_kind: InvocationResultKind,
+    input: Option<&Value>,
+    correlation: Option<Value>,
+) -> Option<InvocationObservation> {
+    let descriptor = manifest
+        .actual_program()
+        .interaction(bound.interaction_id())?;
+    let reads = descriptor.contract().reads();
+    let changes = descriptor.contract().changes();
+    let mut event = Map::new();
+    event.insert("version".to_owned(), json!(1));
+    event.insert("bindingDigest".to_owned(), json!(manifest.binding_digest()));
+    event.insert(
+        "projectionDigest".to_owned(),
+        json!(manifest.projection_digest()),
+    );
+    event.insert(
+        "installationId".to_owned(),
+        json!(manifest.installation_id()),
+    );
+    event.insert(
+        "installationDigest".to_owned(),
+        json!(manifest.installation_digest()),
+    );
+    event.insert("interactionId".to_owned(), json!(bound.interaction_id()));
+    event.insert(
+        "expectedContractDigest".to_owned(),
+        json!(bound.expected_contract_digest()),
+    );
+    event.insert(
+        "actualContractDigest".to_owned(),
+        json!(bound.actual_contract_digest()),
+    );
+    event.insert("mode".to_owned(), json!(bound.mode()));
+    event.insert("realizationId".to_owned(), json!(bound.realization_id()));
+    event.insert("certainty".to_owned(), json!(certainty));
+    event.insert("resultKind".to_owned(), json!(result_kind));
+    event.insert("reads".to_owned(), json!(reads));
+    event.insert("changes".to_owned(), json!(changes));
+    insert_scoped_footprints(&mut event, reads, changes, input);
+    if let Some(correlation) = correlation.filter(|value| canonical_json(value).is_ok()) {
+        event.insert("correlation".to_owned(), correlation);
+    }
+    InvocationObservation::from_value(Value::Object(event)).ok()
 }

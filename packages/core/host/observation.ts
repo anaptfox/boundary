@@ -1,5 +1,6 @@
 import {
   normalizeJson,
+  scopedObservationFootprints,
   validateInvocationObservation,
   type InvocationObservation,
   type JsonValue,
@@ -49,9 +50,11 @@ export async function publishObservation<Context>(
   reads: readonly string[],
   changes: readonly string[],
   correlation: JsonValue | undefined,
+  input?: JsonValue,
 ): Promise<void> {
   if (observer === undefined) return;
   const { result, ...identity } = outcome;
+  const scoped = input === undefined ? {} : scopedObservationFootprints(reads, changes, input);
   try {
     await observer.publish(validateInvocationObservation({
       version: 1,
@@ -59,6 +62,7 @@ export async function publishObservation<Context>(
       resultKind: result.kind,
       reads,
       changes,
+      ...scoped,
       ...(correlation === undefined ? {} : { correlation }),
     }));
   } catch {
