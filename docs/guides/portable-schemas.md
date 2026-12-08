@@ -46,7 +46,7 @@ export const interactions = {
 const compiled = compileInteractions(interactions);
 ```
 
-`b.*` supports `string`, `number`, `integer`, `boolean`, `null`, `literal`, `enum`, `array`, `tuple`, `object`, `optional`, `nullable`, `record`, `union`, `discriminatedUnion`, and `json`. Compilation makes the assertion-bearing contract canonical; documentation annotations (`summary`, `description`) never change contract identity.
+`b.*` supports `string`, `number`, `integer`, `boolean`, `null`, `literal`, `enum`, `array`, `tuple`, `object`, `openObject`, `optional`, `nullable`, `record`, `union`, `discriminatedUnion`, and `json`. `b.object(...)` emits closed objects (`additionalProperties: false`) by default; use `b.openObject(...)` when an event or forward-compatible input intentionally admits extra portable JSON properties (`additionalProperties: true`). Compilation makes the assertion-bearing contract canonical; documentation annotations (`summary`, `description`) never change contract identity.
 
 ## 2. Use Zod directly (optional peer)
 
@@ -78,9 +78,7 @@ const compiled = compileInteractions(interactions, {
 });
 ```
 
-The explicit option makes adapter selection visible; omitting it uses the
-built-in portable and Zod adapters. A framework lowering Adapter may compile
-its native schema declarations through the same Host seam.
+Pass `{ schemas: [zodSchemaAdapter] }` to `compileInteractions` (or `schemas: [zodSchemaAdapter]` to `createHost`). The root `@foxworth/boundary` entrypoint never imports `zod`, so packages using `b.*` or `portableSchema` do not need `zod` installed. A framework lowering Adapter may compile its native schema declarations through the same Host seam.
 
 Nullable primitives work through the built-in adapter. Zod's generated
 `{ type: ["string", "null"] }` is lowered to
@@ -203,7 +201,7 @@ const unsafeInteraction = defineInteraction({
   input: unsafe,
   output: z.string(),
 });
-// compileInteractions({ unsafe: unsafeInteraction }) rejects at compile
+// compileInteractions({ unsafe: unsafeInteraction }, { schemas: [zodSchemaAdapter] }) rejects at compile
 ```
 
 Runtime values must be portable JSON: null, booleans, finite numbers, strings,

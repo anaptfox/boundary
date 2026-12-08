@@ -1,6 +1,5 @@
 import { isPortableSchema, type PortableSchema, type SchemaCompilation } from "@foxworth/boundary/program";
 import { compileSchema } from "#program/internal";
-import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import { failHost } from "./errors";
 import type { CompileInteractionsOptions, SchemaAdapter } from "./types";
 
@@ -14,7 +13,6 @@ const portableAuthoringSchemaAdapter: SchemaAdapter<PortableSchema> =
 
 const builtinSchemaAdapters: readonly SchemaAdapter<any>[] = Object.freeze([
   portableAuthoringSchemaAdapter,
-  zodSchemaAdapter,
 ]);
 
 export function schemaAdapters(
@@ -99,6 +97,13 @@ export function compileAuthoringSchema(
     }
   }
   if (!adapter) {
+    if (schema !== null && typeof schema === "object" && "_zod" in schema) {
+      return failHost(
+        "INVALID_DECLARATION",
+        path,
+        'Zod schemas require passing { schemas: [zodSchemaAdapter] } from "@foxworth/boundary/program/zod"',
+      );
+    }
     return failHost(
       "INVALID_DECLARATION",
       path,

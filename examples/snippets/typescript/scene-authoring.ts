@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import {
   createHost,
   defineInteraction,
@@ -64,6 +65,7 @@ export async function createSceneAuthoringExample() {
 
   // #region binding-call
   const boundary = createHost(sceneInteractions, {
+    schemas: [zodSchemaAdapter],
     installationId: "scene:local:v1",
     realizationVersion: "scene-handlers:v1",
     handlers: {

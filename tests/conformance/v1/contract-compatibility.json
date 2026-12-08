@@ -643,6 +643,18 @@
       "compatible": false,
       "expected": { "outputSchema": {"type": "object", "propertyNames": {"type": "string", "pattern": "^[a-z]+$"}, "additionalProperties": {"type": "string"}} },
       "offered": { "outputSchema": {"type": "object", "properties": {"ID": {"type": "string"}}, "required": ["ID"], "additionalProperties": false} }
+    },
+    {
+      "name": "open-object-input-accepts-newer-caller-extra-fields",
+      "compatible": true,
+      "expected": { "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "source": {"type": "string"}}, "required": ["id", "source"], "additionalProperties": true} },
+      "offered": { "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": true} }
+    },
+    {
+      "name": "open-object-input-cannot-require-field-caller-omits",
+      "compatible": false,
+      "expected": { "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": true} },
+      "offered": { "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "source": {"type": "string"}}, "required": ["id", "source"], "additionalProperties": true} }
     }
   ]
 }

@@ -620,6 +620,61 @@ console.log("Packed observed reads validate point evidence, refresh authorizatio
   if (!existsSync(stylesheet)) {
     throw new Error("packed react-ui stylesheet is missing");
   }
+
+  // Zero-peer proof: @foxworth/boundary root must load and execute b.* without
+  // zod or any other optional peer installed.
+  const rootEntry = readFileSync(
+    path.join(temporaryRoot, "node_modules/@foxworth/boundary/dist/index.js"),
+    "utf8",
+  );
+  if (/\b(?:import|export)\b[^;\n]*["']@foxworth\/boundary\/program\/zod["']/u.test(rootEntry)) {
+    throw new Error("packed @foxworth/boundary root eagerly imports @foxworth/boundary/program/zod");
+  }
+  const zeroPeerRoot = mkdtempSync(path.join(tmpdir(), "boundary-zero-peer-consumer-"));
+  try {
+    writeFileSync(
+      path.join(zeroPeerRoot, "package.json"),
+      `${JSON.stringify({
+        name: "boundary-zero-peer-consumer",
+        private: true,
+        type: "module",
+        dependencies: { "@foxworth/boundary": `file:${tarballs.boundary}` },
+      }, null, 2)}\n`,
+    );
+    writeFileSync(path.join(zeroPeerRoot, "pnpm-workspace.yaml"), "autoInstallPeers: false\n");
+    run(
+      "pnpm",
+      ["install", "--offline", "--ignore-scripts", "--no-lockfile", "--store-dir", pnpmStore],
+      { cwd: zeroPeerRoot },
+    );
+    if (existsSync(path.join(zeroPeerRoot, "node_modules/zod"))) {
+      throw new Error("zero-peer consumer unexpectedly installed zod");
+    }
+    writeFileSync(
+      path.join(zeroPeerRoot, "zero-peer.mjs"),
+      `import assert from "node:assert/strict";
+import { b, createHost, defineInteraction } from "@foxworth/boundary";
+const interactions = {
+  ping: defineInteraction({
+    id: "zero.ping",
+    input: b.object({ name: b.string({ minLength: 1 }) }),
+    output: b.object({ greeting: b.string() }),
+  }),
+};
+const host = createHost(interactions, {
+  installationId: "zero-peer:v1",
+  realizationVersion: "v1",
+  handlers: { ping: ({ name }) => ({ greeting: \`hi \${name}\` }) },
+  callers: { app: { direct: ["ping"], admit: () => true } },
+});
+assert.deepEqual(await host.callers.app.ping({ name: "sigil" }), { greeting: "hi sigil" });
+console.log("Packed @foxworth/boundary root runs b.* with zero optional peers.");
+`,
+    );
+    run(process.execPath, [path.join(zeroPeerRoot, "zero-peer.mjs")], { cwd: zeroPeerRoot });
+  } finally {
+    rmSync(zeroPeerRoot, { recursive: true, force: true });
+  }
 } finally {
   rmSync(temporaryRoot, { recursive: true, force: true });
 }

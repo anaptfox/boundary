@@ -4,6 +4,7 @@
  */
 // #region setup
 import { z } from "zod";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import {
   admitWhen,
   bindProjection,
@@ -31,7 +32,7 @@ export async function runWalkthroughExample() {
   ]);
 
   // #region project
-  const compiled = compileInteractions(interactions);
+  const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
 
   const screen = projectAllDirect(compiled);
   const agent = pickProjection(screen, "complete");
@@ -116,7 +117,7 @@ export async function runWalkthroughExample() {
 
   // #region unrealized
   const partialInteractions = { complete: interactions.complete } as const;
-  const partial = compileInteractions(partialInteractions);
+  const partial = compileInteractions(partialInteractions, { schemas: [zodSchemaAdapter] });
   const { installation: partialInstallation } = installInteractions<
     typeof partialInteractions,
     Actor
@@ -145,7 +146,7 @@ export async function runWalkthroughExample() {
       changes: ["todos"],
     }),
   } as const;
-  const staleCompiled = compileInteractions(staleInteractions);
+  const staleCompiled = compileInteractions(staleInteractions, { schemas: [zodSchemaAdapter] });
   const staleAgent = projectAllDirect(staleCompiled);
 
   const stale = bindProjection(staleAgent, installation, {

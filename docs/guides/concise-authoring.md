@@ -16,6 +16,7 @@ This in-memory scene lets an editor move an orb, and lets both the editor and an
 ```ts
 import { z } from "zod";
 import { createHost, defineInteraction } from "@foxworth/boundary";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 
 type Actor = Readonly<{ role: "editor" | "assistant" }>;
 const Position = z.strictObject({
@@ -55,6 +56,7 @@ Schema types flow automatically into both `handlers` and every caller method. No
 
 ```ts
 const api = createHost(scene, {
+  schemas: [zodSchemaAdapter],
   installationId: "scene:local:v1",
   realizationVersion: "scene-handlers:v1",
   handlers: {

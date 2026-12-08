@@ -7,13 +7,14 @@ import {
   installInteractions,
   projectAllDirect,
 } from "@foxworth/boundary";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import { interactions } from "./interactions";
 import type { BotStore } from "./storage";
 
 type Actor = Readonly<{ id: "bot-planner"; jobId: string }>;
 
 export async function createBotHost(store: BotStore) {
-  const compiled = compileInteractions(interactions);
+  const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
   const projection = projectAllDirect(compiled);
   const implementations = implementInteractions<typeof interactions, Actor>(interactions, {
     listTasks: () => store.listDrafts(),

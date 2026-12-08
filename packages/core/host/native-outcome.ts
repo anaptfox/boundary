@@ -28,19 +28,20 @@ export interface NativeDispatchOutcomes<
     code: Code,
     details: ErrorValues<DefinitionErrors<Definition>>[Code],
   ): NativeDispatchOutcome<Definition>;
-  denied(code: string): NativeDispatchOutcome<Definition>;
-  notStarted(): NativeDispatchOutcome<Definition>;
-  notCompleted(): NativeDispatchOutcome<Definition>;
-  unknown(): NativeDispatchOutcome<Definition>;
+  denied(code: string, reason?: string): NativeDispatchOutcome<Definition>;
+  notStarted(diagnostic?: unknown): NativeDispatchOutcome<Definition>;
+  notCompleted(diagnostic?: unknown): NativeDispatchOutcome<Definition>;
+  unknown(diagnostic?: unknown): NativeDispatchOutcome<Definition>;
 }
 
 type NativeDispatchOutcomeRecord =
   | Readonly<{ kind: "returned"; value: unknown }>
   | Readonly<{ kind: "declared-error"; code: string; details: JsonValue }>
-  | Readonly<{ kind: "denied"; code: string }>
+  | Readonly<{ kind: "denied"; code: string; reason?: string }>
   | Readonly<{
       kind: "fault";
       certainty: Exclude<InvocationCertainty, "completed">;
+      diagnostic?: unknown;
     }>;
 
 declare const nativeDispatchOutcomeType: unique symbol;
@@ -76,25 +77,44 @@ export function createNativeDispatchOutcomes<
         Object.freeze({ kind: "declared-error", code, details }),
       );
     },
-    denied(code: string) {
-      return issue<Definition>(outcomes, Object.freeze({ kind: "denied", code }));
-    },
-    notStarted() {
+    denied(code: string, reason?: string) {
       return issue<Definition>(
         outcomes,
-        Object.freeze({ kind: "fault", certainty: "not-started" }),
+        Object.freeze({
+          kind: "denied",
+          code,
+          ...(typeof reason === "string" ? { reason } : {}),
+        }),
       );
     },
-    notCompleted() {
+    notStarted(diagnostic?: unknown) {
       return issue<Definition>(
         outcomes,
-        Object.freeze({ kind: "fault", certainty: "not-completed" }),
+        Object.freeze({
+          kind: "fault",
+          certainty: "not-started",
+          ...(diagnostic === undefined ? {} : { diagnostic }),
+        }),
       );
     },
-    unknown() {
+    notCompleted(diagnostic?: unknown) {
       return issue<Definition>(
         outcomes,
-        Object.freeze({ kind: "fault", certainty: "unknown" }),
+        Object.freeze({
+          kind: "fault",
+          certainty: "not-completed",
+          ...(diagnostic === undefined ? {} : { diagnostic }),
+        }),
+      );
+    },
+    unknown(diagnostic?: unknown) {
+      return issue<Definition>(
+        outcomes,
+        Object.freeze({
+          kind: "fault",
+          certainty: "unknown",
+          ...(diagnostic === undefined ? {} : { diagnostic }),
+        }),
       );
     },
   };

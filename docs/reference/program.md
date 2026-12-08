@@ -186,7 +186,9 @@ from a live Installation, never from build configuration alone.
 `@foxworth/boundary/program` exports:
 
 - the JSON primitives below;
-- `portableSchema<Value>()` and bounded JSON Schema value validation
+- `b.*` zero-dependency portable schema builder (`b.object` for closed objects,
+  `b.openObject` for forward-compatible open objects, primitives, unions, records),
+  `portableSchema<Value>()`, and bounded JSON Schema value validation
   (`validateSchemaValue`);
 - the `SchemaAdapter` interface and its compilation result types;
 - interaction descriptor and contract/Program digest functions;

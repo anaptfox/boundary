@@ -79,6 +79,7 @@ export type {
   InteractionInstallation,
   InteractionLowering,
   InteractionMode,
+  InvokeArguments,
   ProjectedHandles,
   ProjectedInteractionHandle,
   Projection,
@@ -119,7 +120,12 @@ export type { DirectRealizationIds } from "./direct";
 export type { DirectProjectionSelections } from "./projection";
 export type { AliasProjectionSelections } from "./projection";
 
-export type { InvocationObserver } from "./observation";
+export type {
+  InvocationDenialDetail,
+  InvocationFaultDetail,
+  InvocationObservationDetail,
+  InvocationObserver,
+} from "./observation";
 
 export {
   publishExecutionEvidence,

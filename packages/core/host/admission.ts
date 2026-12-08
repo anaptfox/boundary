@@ -7,6 +7,7 @@ export async function admitted<Context>(
   resolution: ModeResolution<Context>,
   input: JsonValue,
   context: Context,
+  onError?: (error: unknown) => void,
 ): Promise<AdmissionDecision | undefined> {
   const lineage: BindingMetadata<Context>[] = [];
   let authorizedContext: unknown = context;
@@ -21,7 +22,7 @@ export async function admitted<Context>(
     const stageResolution = stage.interactions
       .get(resolution.manifest.interactionId)?.byMode.get(resolution.manifest.mode);
     if (stageResolution === undefined) return undefined;
-    const decision = await admitOne(stage, stageResolution, input, context);
+    const decision = await admitOne(stage, stageResolution, input, context, onError);
     if (decision?.decision !== "allow") return decision;
     if ("context" in decision) authorizedContext = decision.context;
   }
@@ -35,6 +36,7 @@ async function admitOne<Context>(
   resolution: ModeResolution<Context>,
   input: JsonValue,
   context: Context,
+  onError?: (error: unknown) => void,
 ): Promise<AdmissionDecision | undefined> {
   try {
     const decision = await metadata.admission(
@@ -64,7 +66,8 @@ async function admitOne<Context>(
       return undefined;
     }
     return decision;
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return undefined;
   }
 }

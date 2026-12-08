@@ -36,8 +36,9 @@ try {
     path.join(root, "proof.mjs"),
     `import { z } from "zod";
 import { compileInteractions, defineInteraction } from "@foxworth/boundary";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 const ping = defineInteraction({ id: "peer.ping", output: z.strictObject({ ok: z.literal(true) }) });
-const compiled = compileInteractions({ ping });
+const compiled = compileInteractions({ ping }, { schemas: [zodSchemaAdapter] });
 if (compiled.program.interactions[0]?.contract.id !== "peer.ping") throw new Error("Zod peer did not compile");
 console.log(JSON.stringify({ zod: zodVersion(), digest: compiled.program.programDigest }));
 function zodVersion() { return z.core.version; }

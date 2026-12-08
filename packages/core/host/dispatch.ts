@@ -1,5 +1,9 @@
 import { checkedCoordinatedOutcome } from "./coordination";
-import { observationCorrelation, publishObservation } from "./observation";
+import {
+  observationCorrelation,
+  publishObservation,
+  type HostObservationContext,
+} from "./observation";
 import { bindingDescriptions, normalizeJson, validateSchemaValue, type JsonValue } from "@foxworth/boundary/program";
 import { definitionForDeclaredError, isAuthenticDeclaredError } from "./definitions";
 import { failHost, InteractionFault } from "./errors";
@@ -117,15 +121,32 @@ export async function rawInvoke<Context>(
   }
   const correlation = observationCorrelation(metadata.observer, context);
   let validatedInput: JsonValue | undefined;
-  const outcome = await rawInvokeUnobserved(binding, interaction, mode, input, context, (normalized) => {
-    validatedInput = normalized;
-  });
+  let hostDetail: HostObservationContext | undefined;
+  const outcome = await rawInvokeUnobserved(
+    binding,
+    interaction,
+    mode,
+    input,
+    context,
+    (normalized) => {
+      validatedInput = normalized;
+    },
+    (detail) => {
+      hostDetail = detail;
+    },
+  );
   const descriptor = metadata?.interactions.get(outcome.interactionId)?.byMode.get(mode)?.actual.contract;
   await publishObservation(
     metadata.observer, outcome,
-    descriptor?.reads ?? [], descriptor?.changes ?? [], correlation, validatedInput,
+    descriptor?.reads ?? [], descriptor?.changes ?? [], correlation, validatedInput, hostDetail,
   );
   return outcome;
+}
+
+function admissionDenialCode(code: unknown): string {
+  return typeof code === "string" && code.trim().length > 0
+    ? code
+    : "CALL_NOT_ADMITTED";
 }
 
 async function rawInvokeUnobserved<Context>(
@@ -135,6 +156,7 @@ async function rawInvokeUnobserved<Context>(
   rawInput: unknown,
   context: Context,
   onValidatedInput?: (input: JsonValue) => void,
+  onHostDetail?: (detail: HostObservationContext) => void,
 ): Promise<RawInvocationOutcome> {
   const metadata = bindingMetadata.get(binding) as
     | BindingMetadata<Context>
@@ -172,8 +194,22 @@ async function rawInvokeUnobserved<Context>(
       error instanceof InteractionFault ? error.cause : "invalid-input",
     );
   }
-  const decision = await admitted(metadata, resolution, input, context);
+  let admissionError: unknown;
+  const decision = await admitted(
+    metadata,
+    resolution,
+    input,
+    context,
+    onHostDetail === undefined
+      ? undefined
+      : (error) => {
+          admissionError = error;
+        },
+  );
   if (!decision) {
+    if (admissionError !== undefined) {
+      onHostDetail?.({ faultDiagnostic: admissionError });
+    }
     return notStartedFault(
       metadata,
       resolution.manifest,
@@ -181,10 +217,14 @@ async function rawInvokeUnobserved<Context>(
     );
   }
   if (decision.decision === "deny") {
+    const code = admissionDenialCode(decision.code);
+    if (typeof decision.reason === "string") {
+      onHostDetail?.({ denialReason: decision.reason });
+    }
     return Object.freeze({
       ...outcomeBase(metadata, resolution.manifest),
       certainty: "not-started",
-      result: Object.freeze({ kind: "denied", code: "CALL_NOT_ADMITTED" }),
+      result: Object.freeze({ kind: "denied", code }),
     });
   }
   const authorizedContext = "context" in decision ? decision.context as Context : context;
@@ -205,12 +245,31 @@ async function rawInvokeUnobserved<Context>(
     });
     let closed = false;
     let execution: Promise<RawInvocationOutcome> | undefined;
+    let dispatchedOutcome: RawInvocationOutcome | undefined;
+    let dispatchedDetail: HostObservationContext | undefined;
     const proceed = () => {
       if (closed) return Promise.reject(new TypeError("coordination continuation has expired"));
       // Assign before entering native code: a synchronous dispatcher can re-enter proceed.
-      execution ??= Promise.resolve().then(() => bindingRevoked(metadata)
-        ? notStartedFault(metadata, resolution.manifest, "revoked")
-        : dispatchInvocation(metadata, resolution, mode, input, authorizedContext));
+      execution ??= Promise.resolve().then(async () => {
+        if (bindingRevoked(metadata)) {
+          dispatchedOutcome = notStartedFault(metadata, resolution.manifest, "revoked");
+          dispatchedDetail = undefined;
+          return dispatchedOutcome;
+        }
+        dispatchedOutcome = await dispatchInvocation(
+          metadata,
+          resolution,
+          mode,
+          input,
+          authorizedContext,
+          onHostDetail === undefined
+            ? undefined
+            : (detail) => {
+                dispatchedDetail = detail;
+              },
+        );
+        return dispatchedOutcome;
+      });
       return execution;
     };
     try {
@@ -222,18 +281,25 @@ async function rawInvokeUnobserved<Context>(
       if (execution === undefined && bindingRevoked(metadata)) {
         return notStartedFault(metadata, resolution.manifest, "revoked");
       }
-      return checkedCoordinatedOutcome(coordinated, request);
-    } catch {
+      const passedThrough = dispatchedOutcome !== undefined && coordinated === dispatchedOutcome;
+      const checked = checkedCoordinatedOutcome(coordinated, request);
+      if (passedThrough && dispatchedDetail !== undefined) {
+        onHostDetail?.(dispatchedDetail);
+      }
+      return checked;
+    } catch (error) {
       closed = true;
+      if (error !== undefined) onHostDetail?.({ faultDiagnostic: error });
       return Object.freeze({ ...request.policy, certainty: "unknown", result: Object.freeze({ kind: "fault", cause: "realization-failed" }) });
     }
   }
-  return dispatchInvocation(metadata, resolution, mode, input, authorizedContext);
+  return dispatchInvocation(metadata, resolution, mode, input, authorizedContext, onHostDetail);
 }
 
 async function dispatchInvocation<Context>(
   metadata: BindingMetadata<Context>, resolution: ModeResolution<Context>,
   mode: InteractionMode, input: JsonValue, context: Context,
+  onHostDetail?: (detail: HostObservationContext) => void,
 ): Promise<RawInvocationOutcome> {
   if (mode === "request") {
     try {
@@ -263,7 +329,8 @@ async function dispatchInvocation<Context>(
         certainty: "not-started",
         result: Object.freeze({ kind: "proposed", proposal }),
       });
-    } catch {
+    } catch (error) {
+      if (error !== undefined) onHostDetail?.({ faultDiagnostic: error });
       return notStartedFault(
         metadata,
         resolution.manifest,
@@ -276,6 +343,9 @@ async function dispatchInvocation<Context>(
     const raw = await resolution.actual.direct!.execute(input, context);
     const native = nativeDispatchOutcomeRecord(raw);
     if (native?.kind === "denied") {
+      if (native.reason !== undefined) {
+        onHostDetail?.({ denialReason: native.reason });
+      }
       return Object.freeze({
         ...outcomeBase(metadata, resolution.manifest),
         certainty: "not-started",
@@ -283,6 +353,9 @@ async function dispatchInvocation<Context>(
       });
     }
     if (native?.kind === "fault") {
+      if (native.diagnostic !== undefined) {
+        onHostDetail?.({ faultDiagnostic: native.diagnostic });
+      }
       return Object.freeze({
         ...outcomeBase(metadata, resolution.manifest),
         certainty: native.certainty,
@@ -392,6 +465,7 @@ async function dispatchInvocation<Context>(
         }),
       });
     }
+    if (error !== undefined) onHostDetail?.({ faultDiagnostic: error });
     return Object.freeze({
       ...outcomeBase(metadata, resolution.manifest),
       certainty: "unknown",

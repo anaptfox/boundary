@@ -31,6 +31,66 @@ describe("portable schema builder (b.*)", () => {
     expect(validateSchemaValue(schema, { kind: "ready", count: 1.5 })).not.toEqual([]);
   });
 
+  it("creates forward-compatible open objects with additionalProperties: true", () => {
+    const event = b.openObject({
+      kind: b.literal("tick"),
+      seq: b.integer({ minimum: 0 }),
+      note: b.optional(b.string()),
+    });
+
+    type Event = InferSchema<typeof event>;
+    const minimal: Event = { kind: "tick", seq: 1 };
+    const withOptional: Event = { kind: "tick", seq: 1, note: "ok" };
+    const withExtra: Event = { kind: "tick", seq: 1, futureFlag: true, nested: { v: 2 } };
+    const closedTyped: { readonly kind: "tick"; readonly seq: number; readonly note?: string } = minimal;
+    const assignedFromClosed: Event = closedTyped;
+    expectTypeOf(minimal.kind).toEqualTypeOf<"tick">();
+    expectTypeOf(minimal.seq).toEqualTypeOf<number>();
+    expectTypeOf(minimal.note).toEqualTypeOf<string | undefined>();
+    expect([withOptional, withExtra, assignedFromClosed]).toHaveLength(3);
+
+    validatePortableSchema(event);
+    expect(Object.isFrozen(event)).toBe(true);
+    expect(event.additionalProperties).toBe(true);
+    expect(event.required).toEqual(["kind", "seq"]);
+    expect(validateSchemaValue(event, { kind: "tick", seq: 0 })).toEqual([]);
+    expect(validateSchemaValue(event, { kind: "tick", seq: 1, note: "ok", extra: [1, 2] })).toEqual([]);
+    expect(validateSchemaValue(event, { kind: "tick", seq: 1, note: 123 })).not.toEqual([]);
+    expect(validateSchemaValue(event, { kind: "tick" })).not.toEqual([]);
+
+    expect(() =>
+      b.discriminatedUnion("kind", [event]),
+    ).toThrow(/strict object/u);
+
+    const oldMod = {
+      version: 1 as const,
+      id: "events.tick",
+      reads: [],
+      changes: [],
+      inputSchema: event,
+      outputSchema: b.null(),
+    } as const;
+    const newerHost = {
+      ...oldMod,
+      inputSchema: b.openObject({
+        kind: b.literal("tick"),
+        seq: b.integer({ minimum: 0 }),
+        note: b.optional(b.string()),
+        source: b.string(),
+      }),
+    } as const;
+    expect(contractCompatibility(newerHost, oldMod).compatible).toBe(true);
+    expect(contractCompatibility(oldMod, newerHost).compatible).toBe(false);
+
+    const onTick = defineInteraction({
+      id: "events.tick",
+      input: event,
+      output: b.object({ ack: b.boolean() }),
+    });
+    const compiled = compileInteractions({ onTick });
+    expect(compiled.program.interactions[0]?.contract.inputSchema.additionalProperties).toBe(true);
+  });
+
   it("supports discriminated unions with exact type inference and duplicate tag rejection", () => {
     const created = b.object({ kind: b.literal("created"), id: b.string() });
     const deleted = b.object({ kind: b.literal("deleted"), id: b.string(), hard: b.boolean() });

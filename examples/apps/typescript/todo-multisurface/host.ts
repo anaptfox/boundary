@@ -9,6 +9,7 @@ import {
   pickProjection,
   projectAllDirect,
 } from "@foxworth/boundary";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import { interactions } from "./interactions";
 import { createTodoStore, type TodoStore } from "./store";
 import { observedRead } from "@foxworth/boundary/observations";
@@ -20,7 +21,7 @@ const screenContext: TodoCaller = { kind: "screen", actorId: "ada" };
 const agentContext: TodoCaller = { kind: "agent", actorId: "agent-7" };
 
 export async function createTodoHost(store: TodoStore = createTodoStore()) {
-  const compiled = compileInteractions(interactions);
+  const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
   const screen = projectAllDirect(compiled);
   const agent = pickProjection(screen, "list", "complete", "reopen");
   const readStats = { evaluations: 0, reuses: 0, validations: 0 };

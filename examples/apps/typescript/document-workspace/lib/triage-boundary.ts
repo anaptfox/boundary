@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import {
   bindProjection,
   compileInteractions,
@@ -140,7 +141,7 @@ const interactions = {
     description: "Resolve only from an exact stored app-owned review.",
   }),
 } as const;
-const compiled = compileInteractions(interactions);
+const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
 const implementations = implementInteractions<typeof interactions, TriageContext>(
   interactions,
   {

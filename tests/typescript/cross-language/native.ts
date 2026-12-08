@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import {
   bindProjection, compileInteractions, declaredInteractionError, defineInteraction,
   direct, directRealizationIds, implementInteractions, installInteractions, projectInteractions,
@@ -29,7 +30,7 @@ export async function nativeTodo() {
     if (index < 0) throw declaredInteractionError(interaction, "todo_not_found", { id });
     return index;
   }
-  const compiled = compileInteractions(interactions);
+  const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
   const implementations = implementInteractions(interactions, {
     list: ({ filter }) => ({ items: rows.filter((row) => filter === "all" || row.completed === (filter === "completed")) }),
     create({ title }) { const row = { completed: false, id: `todo-${next++}`, title }; rows.push(row); return row; },

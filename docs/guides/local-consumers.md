@@ -24,24 +24,24 @@ invocation active per checkout.
 
 Copy the tarball and receipt into the consuming project's own vendor directory.
 Replace `<VERSION>` and `<SHA256_HEX>` below with the reported package version
-and the full tarball SHA-256 without its `sha256:` prefix, and `<ZOD_PEER_RANGE>`
-with `peerDependencies.zod` from the generated package manifest. Run these commands
+and the full tarball SHA-256 without its `sha256:` prefix. Run these commands
 from the consumer, substituting the actual Boundary checkout path:
 
 ```console
 mkdir -p vendor/boundary/<SHA256_HEX>
 cp /path/to/boundary/dist/boundary/foxworth-boundary-<VERSION>.tgz vendor/boundary/<SHA256_HEX>/
 cp /path/to/boundary/dist/boundary/foxworth-boundary-<VERSION>.tgz.receipt.json vendor/boundary/<SHA256_HEX>/
-pnpm add "file:vendor/boundary/<SHA256_HEX>/foxworth-boundary-<VERSION>.tgz" "zod@<ZOD_PEER_RANGE>"
+pnpm add "file:vendor/boundary/<SHA256_HEX>/foxworth-boundary-<VERSION>.tgz"
 ```
 
 Use the consumer's existing package manager (`npm install` accepts the same
-file specifier). Install the Zod peer range from the generated package manifest
-for host/root imports; `/program` can be used without Zod. Install other peers
-only for the selected integrations, using that manifest's ranges:
+file specifier). Contracts authored with `b.*` or `portableSchema` need zero
+optional peers. Install optional peers only for the subpaths you import, using
+the ranges in the generated package manifest:
 
 | Import | Runtime peer |
 | --- | --- |
+| `/program/zod` | `zod` |
 | `/react` | `react` |
 | `/mcp` | `@modelcontextprotocol/server` |
 | `/frameworks/hono`, `/frameworks/trpc`, `/frameworks/vite` | `hono`, `@trpc/server`, `vite`, respectively |
@@ -110,7 +110,7 @@ version, update the consumer lockfile, and repeat its checks. Imports and public
 subpaths stay the same. The initial registry installation will be:
 
 ```console
-pnpm add "@foxworth/boundary@<PUBLISHED_VERSION>" "zod@<ZOD_PEER_RANGE>"
+pnpm add "@foxworth/boundary@<PUBLISHED_VERSION>"
 ```
 
 Publication follows the [maintainer release runbook](../../scripts/release/README.md):

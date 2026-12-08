@@ -4,6 +4,7 @@
  */
 // #region define
 import { z } from "zod";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import {
   admitWhen,
   bindProjection,
@@ -39,7 +40,7 @@ export const interactions = {
 
 export async function runReadmeExample() {
   // #region project
-  const compiled = compileInteractions(interactions);
+  const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
 
   // The screen may complete and clear. The agent may only complete.
   const screen = projectAllDirect(compiled);

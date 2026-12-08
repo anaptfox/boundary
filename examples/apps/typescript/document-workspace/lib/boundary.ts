@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import { join } from "node:path";
 import { contributeControlRequests } from "@foxworth/boundary/control/host";
 import {
@@ -63,7 +64,7 @@ const interactions = {
   }),
 } as const;
 
-const compiled = compileInteractions(interactions);
+const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
 let currentInstallation: InteractionInstallation<DemoContext>;
 export const publications = await createPublicationControl({ interaction: compiled.handles.publish,
   installation: () => currentInstallation,

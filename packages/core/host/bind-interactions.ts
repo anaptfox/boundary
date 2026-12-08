@@ -67,9 +67,12 @@ function exactKeys(
   record: OwnDataRecord,
   expected: readonly string[],
   path: string,
+  optional: readonly string[] = [],
 ): void {
   const keys = Object.keys(record);
-  if (keys.length !== expected.length || expected.some((key) => !keys.includes(key))) {
+  const missing = expected.some((key) => !keys.includes(key));
+  const extra = keys.some((key) => !expected.includes(key) && !optional.includes(key));
+  if (missing || extra) {
     throw new TypeError(`${path} must contain exactly: ${expected.join(", ")}`);
   }
 }
@@ -159,7 +162,7 @@ export function createHost<
   options: unknown,
 ): CreateHostResult<Definitions, Context, Callers> {
   const copiedOptions = ownDataRecord(options, "options");
-  exactKeys(copiedOptions, ["installationId", "realizationVersion", "handlers", "callers"], "options");
+  exactKeys(copiedOptions, ["installationId", "realizationVersion", "handlers", "callers"], "options", ["schemas"]);
   const installationId = copiedOptions.installationId;
   const realizationVersion = copiedOptions.realizationVersion;
   if (typeof installationId !== "string" || typeof realizationVersion !== "string") {
@@ -190,7 +193,12 @@ export function createHost<
     }))];
   if (issues.length > 0) throw new CreateHostError(issues);
 
-  const compiled = compileInteractions(definitionSnapshot);
+  const compiled = compileInteractions(
+    definitionSnapshot,
+    copiedOptions.schemas === undefined
+      ? undefined
+      : { schemas: copiedOptions.schemas as never },
+  );
   const implementations = implementInteractions(
     definitionSnapshot as Definitions,
     handlers as never,

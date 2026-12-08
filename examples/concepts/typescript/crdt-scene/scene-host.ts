@@ -8,6 +8,7 @@ import {
   declaredInteractionError,
   defineInteraction,
 } from "@foxworth/boundary";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import {
   AcceptedSchema,
   CandidateRefSchema,
@@ -152,6 +153,7 @@ export async function runSceneHostProof(engine: SceneEngineDriver) {
   try {
     storage = await mkdtemp(join(tmpdir(), `boundary-${engine.engine}-scene-`));
     const boundary = createHost(interactions, {
+      schemas: [zodSchemaAdapter],
       installationId: `example:crdt:${engine.engine}:one`,
       realizationVersion: `${engine.engine}-scene:v1`,
       handlers: {

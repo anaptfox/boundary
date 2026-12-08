@@ -14,7 +14,7 @@ import {
   contractChanges, contractCompatibility, digestInteractionContract,
   validateExecutionEvidence, validateSchemaValue,
 } from "@foxworth/boundary/program";
-import { compileZodSchema } from "@foxworth/boundary/program/zod";
+import { compileZodSchema, zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 
 const before = { version: 1, id: "labels.write", inputSchema: compileZodSchema(z.string(), "input", "before").contract, outputSchema: {}, reads: [], changes: ["labels"] };
 const after = { ...before, inputSchema: compileZodSchema(z.string().nullable(), "input", "after").contract };
@@ -36,7 +36,7 @@ const interactions = {
   start: defineInteraction({ id: "runs.start", input: z.strictObject({}), output: z.strictObject({ runId: z.string() }), changes: ["runs"] }),
   status: defineInteraction({ id: "runs.status", input: z.strictObject({}), output: z.strictObject({ runId: z.string(), state: z.literal("uncertain") }), reads: ["runs"] }),
 };
-const compiled = compileInteractions(interactions);
+const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
 const installed = installInteractions(compiled, {
   installationId: "evidence-fixture-owner",
   realizationIds: directRealizationIds(compiled, "evidence-fixture-v1"),

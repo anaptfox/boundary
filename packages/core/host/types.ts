@@ -344,7 +344,7 @@ export interface Projection<
 
 export type AdmissionDecision =
   | Readonly<{ decision: "allow" }>
-  | Readonly<{ decision: "deny"; reason: string }>;
+  | Readonly<{ decision: "deny"; reason: string; code?: string }>;
 
 export interface AdmissionInteractionView {
   readonly interactionId: string;
@@ -508,7 +508,7 @@ export interface BindingInvocation {
   readonly input: unknown;
 }
 
-type InvokeArguments<Context> = [Context] extends [void]
+export type InvokeArguments<Context> = [Context] extends [void]
   ? readonly [invocation: BindingInvocation]
   : readonly [invocation: BindingInvocation, context: Context];
 

@@ -1,5 +1,6 @@
 /** In-process Fetch/SSE teaching fixture, with test identity and app-owned state. */
 import { z } from "zod";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import { bindProjection, compileInteractions, defineInteraction, direct, directRealizationIds,
   implementInteractions, installInteractions, projectInteractions } from "@foxworth/boundary";
 import type { InvocationObservation } from "@foxworth/boundary/program";
@@ -26,7 +27,7 @@ export async function createScopedObservationExample(
   render: (snapshot: Readonly<{ data: readonly Todo[] | undefined }>) => void,
 ) {
   const rows: Todo[] = [];
-  const compiled = compileInteractions(interactions);
+  const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
   const projection = projectInteractions(compiled, {
     list: direct(compiled.handles.list), create: direct(compiled.handles.create),
   });

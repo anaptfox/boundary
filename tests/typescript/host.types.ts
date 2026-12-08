@@ -15,6 +15,7 @@ import {
   projectInteractions,
   type InteractionHandle,
   type InteractionInstallation,
+  type InvokeArguments,
   type ProjectionBinding,
   type ProjectedInteractionHandle,
   type RequestInteractionCaller,
@@ -215,3 +216,12 @@ function narrowsDeclaredErrors(
 }
 
 void narrowsDeclaredErrors;
+
+function forwardInvoke<Context>(
+  binding: ProjectionBinding<any, Context>,
+  ...args: InvokeArguments<Context>
+) {
+  return binding.invoke(...args);
+}
+
+void forwardInvoke;

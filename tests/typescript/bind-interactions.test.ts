@@ -403,4 +403,27 @@ describe("createHost", () => {
       callers: { editor: { direct: ["capture"], admit: () => true, extra: true } },
     } as never)).toThrow();
   });
+
+  it("forwards explicit schema adapters via options.schemas", async () => {
+    type CustomSchema<T> = Readonly<{ kind: "custom-text"; "~standard": { types?: { output: T } } }>;
+    const customText = Object.freeze({ kind: "custom-text", "~standard": {} }) as CustomSchema<string>;
+    const customAdapter = {
+      supports: (value: unknown): value is CustomSchema<string> =>
+        typeof value === "object" && value !== null && (value as { kind?: unknown }).kind === "custom-text",
+      compile: () => ({ contract: { type: "string" } }),
+    };
+    const customDefs = { echo: defineInteraction({ id: "custom.echo", input: customText, output: customText }) } as const;
+    expect(() => createHost(customDefs, {
+      installationId: "custom:missing:1", realizationVersion: "v1",
+      handlers: { echo: (value) => value },
+      callers: { app: { direct: ["echo"], admit: () => true } },
+    })).toThrow();
+    const host = createHost(customDefs, {
+      installationId: "custom:ok:1", realizationVersion: "v1",
+      schemas: [customAdapter],
+      handlers: { echo: (value) => value },
+      callers: { app: { direct: ["echo"], admit: () => true } },
+    });
+    await expect(host.callers.app.echo("ok")).resolves.toBe("ok");
+  });
 });

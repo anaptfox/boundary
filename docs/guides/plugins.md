@@ -18,6 +18,7 @@ Use the ordinary handler-free declaration:
 ```ts
 import { z } from "zod";
 import { compileInteractions, defineInteraction } from "@foxworth/boundary";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 
 const makeThumbnail = defineInteraction({
   id: "images.makeThumbnail",
@@ -28,7 +29,7 @@ const makeThumbnail = defineInteraction({
   reads: ["images"],
   changes: ["images"],
 });
-const compiled = compileInteractions({ makeThumbnail });
+const compiled = compileInteractions({ makeThumbnail }, { schemas: [zodSchemaAdapter] });
 ```
 
 `compiled.program` contains the contract and its identity. It contains no
@@ -165,8 +166,9 @@ const { installation } = installInteractions(compiled, {
         return outcomes.returned(JSON.parse(reply.payload));
       }
       if (reply.status === "fault") {
-        if (reply.certainty === "not-started") return outcomes.notStarted();
-        if (reply.certainty === "not-completed") return outcomes.notCompleted();
+        if (reply.certainty === "not-started") return outcomes.notStarted(reply.reason);
+        if (reply.certainty === "not-completed") return outcomes.notCompleted(reply.reason);
+        return outcomes.unknown(reply.reason);
       }
       // This declaration has no domain errors. An unexpected error or an
       // uncertain execution cannot become a successful thumbnail.

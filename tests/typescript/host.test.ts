@@ -217,7 +217,10 @@ describe("@foxworth/boundary lifecycle", () => {
       { create: zodInteraction },
       { schemas: [zodSchemaAdapter] },
     );
-    const other = compileInteractions({ create: differentlyDescribed });
+    const other = compileInteractions(
+      { create: differentlyDescribed },
+      { schemas: [zodSchemaAdapter] },
+    );
     const descriptor = compiled.program.interactions[0]!;
     expect(descriptor.docs).toEqual({
       summary: "Create a todo",
@@ -236,12 +239,17 @@ describe("@foxworth/boundary lifecycle", () => {
     );
     expect(other.program.programDigest).toBe(compiled.program.programDigest);
 
+    expect(() => compileInteractions({ create: differentlyDescribed })).toThrow(expect.objectContaining({
+      code: "INVALID_DECLARATION",
+      path: "todos.annotated-create.input",
+      message: expect.stringContaining("zodSchemaAdapter"),
+    }));
     const transform = defineInteraction({
         id: "todos.transform",
         input: z.string().transform((value) => value.length),
         output: z.number(),
       });
-    expect(() => compileInteractions({ transform })).toThrow(expect.objectContaining({
+    expect(() => compileInteractions({ transform }, { schemas: [zodSchemaAdapter] })).toThrow(expect.objectContaining({
       code: "SCHEMA_RUNTIME_TRANSFORM",
       path: "todos.transform.input",
     }));

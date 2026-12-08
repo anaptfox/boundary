@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import { normalizePublicProposal } from "@foxworth/boundary/control";
 import { contributeControlRequests } from "@foxworth/boundary/control/host";
 import {
@@ -79,7 +80,7 @@ export async function createPublicationFixture(options: {
     : mkdtempSync(join(tmpdir(), "boundary-next-publication-"));
   const database = options.database ?? join(directory!, "publication.sqlite");
   let document = options.document ?? initialDocument;
-  const compiled = compileInteractions(definitions);
+  const compiled = compileInteractions(definitions, { schemas: [zodSchemaAdapter] });
   let installation: InteractionInstallation<DemoContext>;
   const publication = await createPublicationControl({
     interaction: compiled.handles.publish,

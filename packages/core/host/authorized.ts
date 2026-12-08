@@ -4,7 +4,7 @@ import { bindProjection } from "./binding";
 import type { AdmissionRequest, BindResult, InteractionInstallation, Projection, ProjectionSelections } from "./types";
 import type { MaybePromise } from "./types";
 
-export type AuthorizedAdmissionDecision<AuthContext> = Readonly<{ decision: "allow"; context: AuthContext }> | Readonly<{ decision: "deny"; reason: string }>;
+export type AuthorizedAdmissionDecision<AuthContext> = Readonly<{ decision: "allow"; context: AuthContext }> | Readonly<{ decision: "deny"; reason: string; code?: string }>;
 export type AuthorizedAdmission<CallerContext, AuthContext> = (request: AdmissionRequest<CallerContext>) => MaybePromise<AuthorizedAdmissionDecision<AuthContext>>;
 
 export function bindAuthorizedProjection<const Selections extends ProjectionSelections, CallerContext, AuthContext>(

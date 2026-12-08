@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { compileInteractions, defineInteraction } from "@foxworth/boundary";
 import { canonicalJson, type JsonSchema } from "@foxworth/boundary/program";
-import { compileZodSchema } from "@foxworth/boundary/program/zod";
+import { compileZodSchema, zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import { z } from "zod";
 
 const vectors = JSON.parse(readFileSync(new URL("../conformance/v1/rust-authoring.json", import.meta.url), "utf8")) as {
@@ -56,7 +56,7 @@ describe("Zod and Rust author the same contracts", () => {
     const errors = zodErrors[name];
     expect(errors, name).toBeDefined();
     const definitions = { probe: defineInteraction({ id: "errors.probe", input: z.string(), output: z.string(), reads: ["p"], changes: [], errors: errors! }) };
-    const compiled = compileInteractions(definitions);
+    const compiled = compileInteractions(definitions, { schemas: [zodSchemaAdapter] });
     const built = compiled.program.interactions[0]!.contract.errorSchema;
     expect(built).toEqual(errorSchema);
     const hash = createHash("sha256").update(canonicalJson(built as never)).digest("hex");

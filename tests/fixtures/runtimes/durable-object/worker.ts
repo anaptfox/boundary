@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import * as workers from "cloudflare:workers";
 import { z } from "zod";
-import { compileZodSchema } from "@foxworth/boundary/program/zod";
+import { compileZodSchema, zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import { type Sha256Digest } from "@foxworth/boundary/program";
 import {
   admitWhen,
@@ -68,7 +68,7 @@ const interactions = {
     changes: ["workspace"],
   }),
 } as const;
-const compiled = compileInteractions(interactions);
+const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
 const projection = projectInteractions(compiled, {
   read: { interaction: compiled.handles.read, modes: ["direct"] },
   increment: {

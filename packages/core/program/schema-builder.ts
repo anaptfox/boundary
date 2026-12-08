@@ -33,6 +33,7 @@ type ObjectValue<P> = Expand<
     readonly [K in OptionalKeys<P>]?: PropertyValue<P[K]>;
   }
 >;
+type OpenObjectValue<P> = ObjectValue<P> & Readonly<Record<string, JsonValue>>;
 type TupleValue<T extends readonly AnySchema[]> = {
   readonly [K in keyof T]: T[K] extends Schema<infer V> ? V : never;
 };
@@ -152,9 +153,10 @@ function optional<S extends AnySchema>(
   });
 }
 
-function object<const P extends Readonly<Record<string, PropertySchema>>>(
-  properties: P,
-): PortableSchema<ObjectValue<P>> {
+function buildObject(
+  properties: Readonly<Record<string, PropertySchema>>,
+  additionalProperties: boolean,
+): Record<string, unknown> {
   const entries = Object.entries(properties);
   const props: Record<string, unknown> = {};
   const required: string[] = [];
@@ -166,12 +168,24 @@ function object<const P extends Readonly<Record<string, PropertySchema>>>(
       required.push(key);
     }
   }
-  return make<ObjectValue<P>>({
+  return {
     type: "object",
     properties: props,
     ...(required.length > 0 ? { required } : {}),
-    additionalProperties: false,
-  });
+    additionalProperties,
+  };
+}
+
+function object<const P extends Readonly<Record<string, PropertySchema>>>(
+  properties: P,
+): PortableSchema<ObjectValue<P>> {
+  return make<ObjectValue<P>>(buildObject(properties, false));
+}
+
+function openObject<const P extends Readonly<Record<string, PropertySchema>>>(
+  properties: P,
+): PortableSchema<OpenObjectValue<P>> {
+  return make<OpenObjectValue<P>>(buildObject(properties, true));
 }
 
 function nullable<S extends AnySchema>(
@@ -243,8 +257,9 @@ function json(): PortableSchema<JsonValue> {
  * Zero-dependency, strictly portable JSON Schema builder for Boundary contracts.
  *
  * Every schema emitted by `b.*` conforms to Boundary's portable JSON Schema
- * profile by construction (strict objects with `additionalProperties: false`,
- * no unportable transforms or keywords).
+ * profile by construction (`b.object` emits strict objects with
+ * `additionalProperties: false`; `b.openObject` opts into forward-compatible
+ * objects with `additionalProperties: true`).
  */
 export const b = Object.freeze({
   string,
@@ -257,6 +272,7 @@ export const b = Object.freeze({
   array,
   tuple,
   object,
+  openObject,
   optional,
   nullable,
   record,

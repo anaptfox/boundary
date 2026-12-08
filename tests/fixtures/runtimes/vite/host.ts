@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { z } from "zod";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import {
   admitAll,
   bindProjection,
@@ -51,7 +52,7 @@ export async function createViteTodoHost(statePath: string) {
   const todos = await loadTodos(statePath);
   let nextId = Math.max(0, ...todos.map((item) => item.id)) + 1;
   const persist = () => writeFile(statePath, JSON.stringify(todos), "utf8");
-  const compiled = compileInteractions(interactions);
+  const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
   const projection = projectInteractions(compiled, {
     list: { interaction: compiled.handles.list, modes: ["direct"] },
     create: { interaction: compiled.handles.create, modes: ["direct"] },

@@ -10,6 +10,7 @@ import type {
   ProjectedHandles,
   ProjectionBinding,
   MaybePromise,
+  SchemaAdapter,
 } from "./types";
 import type { DirectOutcome } from "./caller-outcomes";
 
@@ -111,6 +112,7 @@ export interface CreateHostOptions<
   readonly realizationVersion: string;
   readonly handlers: ImplementationMap<Definitions, Context>;
   readonly callers: Callers;
+  readonly schemas?: readonly SchemaAdapter<any>[];
 }
 
 export type ExactCallerAliases<

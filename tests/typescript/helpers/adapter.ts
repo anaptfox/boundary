@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { portableSchema } from "@foxworth/boundary/program";
+import { zodSchemaAdapter } from "@foxworth/boundary/program/zod";
 import {
   bindProjection,
   compileInteractions,
@@ -84,7 +85,7 @@ export async function createAdapterFixture() {
       description: "Read the versioned todo representation.",
     }),
   } as const;
-  const compiled = compileInteractions(interactions);
+  const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
   const implementations = implementInteractions<typeof interactions, AdapterContext>(
     interactions,
     {

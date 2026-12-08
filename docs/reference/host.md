@@ -269,12 +269,12 @@ by that factory:
 ```ts
 dispatch(request) {
   if (!hostPolicyAllows(request)) {
-    return request.outcomes.denied("host.policy.denied");
+    return request.outcomes.denied("host.policy.denied", "policy reason for host observer");
   }
   try {
     return request.outcomes.returned(nativeHandler(request.target, request.input));
   } catch (error) {
-    return request.outcomes.unknown();
+    return request.outcomes.unknown(error);
   }
 }
 ```
@@ -284,7 +284,11 @@ outcome remain ordinary output and cannot claim denial, declared-error, or
 fault certainty. `declared(code, details)` is checked against the exact
 interaction's declared error schema. `denied` and `notStarted` preserve
 `not-started`; `notCompleted` preserves `not-completed`; `unknown`, thrown
-dispatch, and invalid returned data preserve `unknown`. The binding runs its
+dispatch, and invalid returned data preserve `unknown`. Optional host-local
+arguments on `denied(code, reason?)` and `notStarted(diagnostic?)` /
+`notCompleted(diagnostic?)` / `unknown(diagnostic?)` are delivered only to the
+host's `InvocationObserver` and never leak into caller outcomes or portable
+observations. The binding runs its
 admission once and dispatches once; adapters must never retry a possibly
 started interaction.
 
@@ -502,7 +506,7 @@ const bound = bindProjection(agentProjection, installation, {
   admit,
   observation: {
     correlate: (context) => ({ run: context.runId }),
-    publish: (event) => hostEvents.publish(event),
+    publish: (event, detail) => hostEvents.publish(event, detail),
   },
 });
 ```
@@ -511,7 +515,18 @@ Publication is awaited. Publication failure cannot change the invocation result,
 and a failed correlation function omits correlation. The observer receives exact
 binding, projection, installation, contract, and realization pins, mode, certainty,
 result kind, and actual contract footprints. Inputs, outputs, and context are
-excluded; correlation is explicitly host-selected portable JSON. The host owns
+excluded; correlation is explicitly host-selected portable JSON. When an
+invocation is denied or faults, `publish` also receives an optional host-local
+`InvocationObservationDetail` second argument carrying `{ denial: { code, reason? } }`
+or `{ fault: { cause, diagnostic? } }` (including denials from restricted child
+bindings, optional host-local diagnostics passed to `outcomes.notStarted(diagnostic)` /
+`outcomes.notCompleted(diagnostic)` / `outcomes.unknown(diagnostic)` /
+`outcomes.denied(code, reason)`, and uncaught throws inside handlers, admission,
+request execution, or coordination) without adding those fields to the portable
+`InvocationObservation` v1 envelope, `RawInvocationOutcome`, or
+`InteractionFault`. Admission denials default their caller-visible `code` to
+`"CALL_NOT_ADMITTED"` unless the `AdmissionDecision` explicitly supplies a
+non-empty `code`. The host owns
 timeouts, delivery, persistence, access control, ordering, and replay. This is
 neither a durable event bus nor an exactly-once delivery guarantee.
 

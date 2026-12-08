@@ -29,13 +29,16 @@ describe("Folio assistant tools use the real Binding", () => {
     expect(recordObservation).toHaveBeenCalledWith(expect.objectContaining({ interactionId: "documents.save", resultKind: "returned", certainty: "completed" }));
   });
   it.each([
-    ["Alice without turn consent", { ...alice, assistantMaySave: false }],
-    ["Bob even with turn consent", { ...demoContextFromCookie("boundary_demo_session=bob"), assistantMaySave: true }],
-  ])("denies %s at host admission", async (_, context) => {
+    ["Alice without turn consent", { ...alice, assistantMaySave: false }, "this assistant turn is read-only"],
+    ["Bob even with turn consent", { ...demoContextFromCookie("boundary_demo_session=bob"), assistantMaySave: true }, "this demo session is read-only"],
+  ])("denies %s at host admission", async (_, context, reason) => {
     const refresh = vi.fn(); const selected = createDocumentTools(() => context, refresh);
     expect(await selected.tools.save_document.execute!(input, options)).toEqual({ status: "rejected" });
     expect(saveDocument).not.toHaveBeenCalled(); expect(refresh).not.toHaveBeenCalled();
-    expect(recordObservation).toHaveBeenCalledWith(expect.objectContaining({ resultKind: "denied", certainty: "not-started" }));
+    expect(recordObservation).toHaveBeenCalledWith(
+      expect.objectContaining({ resultKind: "denied", certainty: "not-started" }),
+      { denial: { code: "CALL_NOT_ADMITTED", reason } },
+    );
   });
   it("returns a typed conflict and does not retry it", async () => {
     vi.mocked(saveDocument).mockRejectedValue(new DocumentConflictError(8));
