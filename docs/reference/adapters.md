@@ -333,6 +333,26 @@ before interpreting a transport/build smoke test as a complete native workflow.
 context resolver. `createTrpcHandler` exposes that router at an explicit Fetch
 endpoint.
 
+Keep static procedure declarations in a literal tuple (`as const` if it is
+declared separately). The router infers the exposed names, inputs, and outcome
+variants from those handles. A request-mode mutation returns a checked proposal
+outcome. The host uses Control to approve and execute the effect. Dynamic
+procedure lists use runtime exposure checks.
+
+```ts
+const router = await createTrpcRouter({
+  binding,
+  context: resolveHostContext,
+  procedures: [
+    procedure(handles.propose, {
+      name: "shortlist.propose", kind: "mutation", mode: "request",
+    }),
+  ],
+});
+const outcome = await router.createCaller(trpcContext).shortlist.propose(input);
+if (outcome.result.kind === "proposed") showReview(outcome.result.proposal);
+```
+
 ## Conservation law
 
 Every execution adapter preserves the version 1 Binding pins byte-for-byte:

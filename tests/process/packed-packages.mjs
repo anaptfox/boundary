@@ -163,6 +163,21 @@ try {
   proveCausalEvidenceConsumer(temporaryRoot);
   proveConciseAuthoringConsumer(temporaryRoot);
   await proveModuleCompositionConsumer(temporaryRoot, `${tarballs.boundary}.receipt.json`);
+  const examples = path.join(workspaceRoot, "examples/concepts/typescript");
+  cpSync(path.join(examples, "checked-review"), path.join(temporaryRoot, "checked-review"), { recursive: true });
+  mkdirSync(path.join(temporaryRoot, "control-durable"));
+  cpSync(path.join(examples, "control-durable/sqliteJournal.ts"), path.join(temporaryRoot, "control-durable/sqliteJournal.ts"));
+  const review = JSON.parse(run(
+    process.execPath,
+    ["--import", import.meta.resolve("tsx"), "checked-review/run.ts"],
+    { cwd: temporaryRoot, capture: true },
+  ));
+  if (review.writesBeforeApproval !== 0 || review.delivery?.status !== "unknown" ||
+      review.receiptLookup !== "matched" || review.finalStatus !== "saved" ||
+      review.writes !== 1 || review.approvalSends !== 1) {
+    throw new Error(`packed checked review did not recover exactly one write: ${JSON.stringify(review)}`);
+  }
+  console.log("Packed checked review recovered the original receipt after one write and a lost reply.");
   writeFileSync(path.join(temporaryRoot, "plugin-proof.mjs"), `
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -569,6 +584,7 @@ console.log("Packed observed reads validate point evidence, refresh authorizatio
     `${specifiers.map((specifier, index) => `import * as m${index} from "${specifier}";`).join("\n")}\nexport const modules = [${specifiers.map((_value, index) => `m${index}`).join(", ")}];\n`,
   );
   cpSync(path.join(workspaceRoot, "tests/typescript/native-dispatch.types.ts"), path.join(temporaryRoot, "integration.types.ts"));
+  cpSync(path.join(workspaceRoot, "tests/typescript/trpc-adapter.types.ts"), path.join(temporaryRoot, "trpc-adapter.types.ts"));
   writeFileSync(
     path.join(temporaryRoot, "tsconfig.json"),
     `${JSON.stringify(
@@ -582,7 +598,7 @@ console.log("Packed observed reads validate point evidence, refresh authorizatio
           noEmit: true,
           skipLibCheck: true,
         },
-        include: ["types.ts", "integration.types.ts"],
+        include: ["types.ts", "integration.types.ts", "trpc-adapter.types.ts"],
       },
       null,
       2,

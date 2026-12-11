@@ -25,6 +25,7 @@ Want to check fit or release posture first? Read [Who Boundary is for](./concept
 - [Portable schemas](./guides/portable-schemas.md) — zero-dependency `b.*` schemas, Zod, and fail-closed validation
 - [Compose native modules](./guides/module-composition.md) — combine declarations from multiple modules into one Program
 - [Humans and agents in the same application](./guides/humans-and-agents.md) — shared updates, SSE observation streams, and least-privilege delegation
+- [Run a checked review](./guides/humans-and-agents.md#run-a-checked-review) — discover a request-only tool, approve its preview, and find the receipt after a lost reply
 - [Native dispatch](./guides/native-dispatch.md) — connect an existing framework or library dispatcher directly
 - [Inspect and invoke a Binding in the browser](./guides/interaction-inspector.md) — browser inspector UI over a selected Binding
 - [Embed Boundary in a native C or C++ host](./guides/native-embedding.md) — C ABI via `boundary-ffi`

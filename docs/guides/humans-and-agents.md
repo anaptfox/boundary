@@ -43,6 +43,26 @@ Your host can admit reads and ordinary draft edits inside a delegated workspace 
 
 Record the agent executor and human delegator separately from trusted server authentication—never trust an actor ID supplied in untrusted input. And if a network drop leaves a publication `uncertain`, reconcile against reality rather than retrying (stopping an agent does not roll back an in-flight side effect). See [Controlled effects](./controlled-effects.md).
 
+## Run a checked review
+
+Run the [checked shortlist example](../../examples/concepts/typescript/checked-review/README.md) from this checkout with its pinned Node version:
+
+```console
+pnpm exec tsx examples/concepts/typescript/checked-review/run.ts
+```
+
+The agent discovers a request-only tool. Its request produces a preview and leaves the shortlist unchanged. The reviewer approves the exact proposal. The example drops the reply after the host writes once, then uses a read-only lookup to confirm the original receipt. If the receipt is unavailable, the caller still reports an unknown outcome. The default run injects response loss in process.
+
+Use the entry point that fits the caller:
+
+| Caller | Start here |
+| --- | --- |
+| Trusted code in one process | [Named local callers](./concise-authoring.md#3-call-with-throwing-methods-or-exhaustive-typed-outcomes) expose the actions assigned to that caller. |
+| An agent or remote client | Inspect its live Binding, then [hydrate projected handles](../reference/adapters.md#remote-client-and-explicit-rehandshake). Call a request-only tool in `request` mode. |
+| The host handling a missing reply | Look up the original proposal or attempt with [a scoped Control reader](./controlled-effects.md#3-keep-observation-and-administration-separate). Present completion when matching evidence is available. |
+
+Keep the proposal identity across review and lookup. The host authenticates callers and owns the write and its evidence. A proposal is ready for review. A receipt confirms the effect.
+
 ## Make shared updates truthful
 
 Because interactions declare `reads` and `changes`—either globally (`"documents"`) or scoped per record (`"document:{input.id}"`)—Boundary knows which live views are invalidated by a change. Mounted reads sharing an explicit invalidation scope refresh together.

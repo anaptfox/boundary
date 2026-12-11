@@ -88,6 +88,14 @@ Tests that spawn a real build or runtime live in `tests/process/` and are
 invoked by just recipes, not by `pnpm test`. `tests/fixtures/` holds inputs
 those tests consume.
 
+For a controlled action, follow the [checked review example](./humans-and-agents.md#run-a-checked-review) and run its focused test:
+
+```console
+pnpm test tests/typescript/checked-review.test.ts
+```
+
+Keep separate assertions for the proposal, the world write, and the receipt. Exercise local and injected Handoff callers, including a pre-dispatch refusal and a reply lost after the write. An unavailable receipt leaves the caller uncertain. Test real process or transport failure separately when you need that evidence.
+
 `pnpm test:transports` uses `config/vitest.live.config.ts` for real loopback
 sockets. It adds the Electron HTTP and Todo MCP tests, observation delivery,
 the bus client, the native AI SDK WebSocket consumer, Control capability checks over TCP, and repeats composition

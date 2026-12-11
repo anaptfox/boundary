@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { cloneJson, jsonEquals, type JsonValue, type Sha256Digest } from "@foxworth/boundary/program";
 import { ControlError, type ControlJournal, type ControlRecordKind, type CreateRecordResult,
   type ProposalRecord, type Approval, type Grant, type AttemptRecord, type ReceiptRecord,
-  type ControlJournalQuery, type ControlStatusChain } from "../../../../packages/core/control/index";
+  type ControlJournalQuery, type ControlStatusChain } from "@foxworth/boundary/control";
 
 const snapshot = <T>(value: T): T => cloneJson(value as JsonValue) as T;
 const conflict = (message: string): never => {

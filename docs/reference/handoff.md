@@ -262,6 +262,23 @@ sanitized fault. If dispatch may have started, certainty remains `unknown`.
 `HandoffError` carries stable public diagnostic code and path data; a local
 diagnostic hook may retain the private cause without serializing it.
 
+## Reuse a checked Handoff
+
+Create a checked Handoff once for each binding that a long-lived adapter
+serves. Supply fresh invocation data and host context on every call:
+
+```ts
+const handoff = await createCheckedHandoff(binding);
+await handoff.invoke(invocation, context);
+```
+
+The checked Handoff can reuse a validated immutable manifest. A mutable seam
+revalidates its current manifest per call. Both paths check the invocation
+and run live admission. When the host replaces the binding, create a new
+checked Handoff for that binding. Use the
+[Handoff benchmark](../guides/testing.md#run-the-repository-checks) to measure
+setup and warm dispatch separately.
+
 ## Rehandshake and revocation
 
 A remote client pins one `bindingDigest`. Deployment replacement, a new

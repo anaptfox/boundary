@@ -785,11 +785,11 @@ describe("version 1 projectors", () => {
       ],
     });
     const caller = router.createCaller({ actor: requestContext });
-    await expect((caller as any).todos.list()).resolves.toMatchObject({
+    await expect(caller.todos.list()).resolves.toMatchObject({
       version: 1,
       result: { kind: "returned", value: [] },
     });
-    await expect((caller as any).todos.propose({ title: "tRPC" })).resolves.toMatchObject({
+    await expect(caller.todos.propose({ title: "tRPC" })).resolves.toMatchObject({
       mode: "request",
       result: { kind: "proposed", proposal: { title: "tRPC" } },
     });
@@ -811,7 +811,7 @@ describe("version 1 projectors", () => {
     });
     const beforeContextFailure = app.directCreates;
     await expect(
-      (contextFailure.createCaller({ actor: requestContext }) as any).todos.create({
+      contextFailure.createCaller({ actor: requestContext }).todos.create({
         title: "Never dispatched",
       }),
     ).resolves.toMatchObject({

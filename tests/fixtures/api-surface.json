@@ -465,12 +465,12 @@
   },
   "./frameworks/trpc": {
     "CreateTrpcHandlerOptions": "type CreateTrpcHandlerOptions<ProjectionContext>=Readonly<{binding:ProjectionBinding<any,ProjectionContext>;context(request:Request):ProjectionContext|Promise<ProjectionContext>;procedures:readonly TrpcProcedure[];endpoint?:string;}>;",
-    "CreateTrpcRouterOptions": "type CreateTrpcRouterOptions<ProjectionContext,TrpcContext extends object>=Readonly<{binding:ProjectionBinding<any,ProjectionContext>;context(context:TrpcContext):ProjectionContext|Promise<ProjectionContext>;procedures:readonly TrpcProcedure[];}>;",
-    "TrpcProcedure": "type TrpcProcedure<Handle extends AnyProjectedInteractionHandle=AnyProjectedInteractionHandle>=Readonly<{handle:Handle;mode:InteractionMode;name:string;kind:TrpcProcedureKind;}>;",
+    "CreateTrpcRouterOptions": "type CreateTrpcRouterOptions<ProjectionContext,TrpcContext extends object,Procedures extends readonly TrpcProcedure[]=readonly TrpcProcedure[]>=Readonly<{binding:ProjectionBinding<any,ProjectionContext>;context(context:TrpcContext):ProjectionContext|Promise<ProjectionContext>;procedures:Procedures;}>;",
+    "TrpcProcedure": "type TrpcProcedure<Handle extends AnyProjectedInteractionHandle=AnyProjectedInteractionHandle,Name extends string=string,Kind extends TrpcProcedureKind=TrpcProcedureKind,Mode extends InteractionMode=InteractionMode>=Readonly<{handle:Handle;mode:Mode;name:Name;kind:Kind;}>;",
     "TrpcProcedureKind": "type TrpcProcedureKind=\"query\"|\"mutation\";",
     "createTrpcHandler": "function createTrpcHandler<ProjectionContext>(options:CreateTrpcHandlerOptions<ProjectionContext>):HttpHandler;",
-    "createTrpcRouter": "function createTrpcRouter<ProjectionContext,TrpcContext extends object>(options:CreateTrpcRouterOptions<ProjectionContext,TrpcContext>):Promise<AnyRouter>;",
-    "procedure": "function procedure<Handle extends AnyProjectedInteractionHandle>(handleValue:Handle,options:Readonly<{name?:string;kind:TrpcProcedureKind;mode?:InteractionMode;}>):TrpcProcedure<Handle>;"
+    "createTrpcRouter": "function createTrpcRouter<ProjectionContext,TrpcContext extends object,const Procedures extends readonly TrpcProcedure[]=readonly TrpcProcedure[]>(options:CreateTrpcRouterOptions<ProjectionContext,TrpcContext,Procedures>):Promise<TrpcRouter<TrpcContext,Procedures>>;",
+    "procedure": "function procedure<Handle extends AnyProjectedInteractionHandle,const Options extends ProcedureOptions=ProcedureOptions>(handleValue:Handle,options:Options&CompatibleMode<Handle,Options>):TrpcProcedure<Handle,ProcedureName<Handle,Options>,Options[\"kind\"],ProcedureMode<Handle,Options>>;"
   },
   "./frameworks/vite": {
     "ProjectionViteCandidate": "type ProjectionViteCandidate=Readonly<{readonly generation:string;readonly handler:HttpHandler;readonly dispose?:()=>void|Promise<void>;}>;",

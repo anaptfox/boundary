@@ -1,9 +1,18 @@
 import type {
   InteractionMode,
+  ProjectedInteractionHandle,
   ProjectionBinding,
 } from "@foxworth/boundary";
 import { createCheckedHandoff } from "@foxworth/boundary/handoff";
-import { initTRPC, type AnyRouter } from "@trpc/server";
+import {
+  initTRPC,
+  type AnyRouter,
+  type TRPCBuiltRouter,
+  type TRPCDefaultErrorShape,
+  type TRPCMutationProcedure,
+  type TRPCQueryProcedure,
+  type TRPCRouterRecord,
+} from "@trpc/server";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { AdapterError } from "@foxworth/boundary/handoff";
 import type { HttpHandler } from "@foxworth/boundary/http";
@@ -13,7 +22,9 @@ import {
   invokePreparedInteraction,
   prepareExposedInteraction,
   sanitizedInternalResult,
+  type HandoffResult,
   type InteractionInput,
+  type InteractionOutput,
   type RemoteCallResult,
 } from "@foxworth/boundary/handoff";
 import {
@@ -27,24 +38,123 @@ export type TrpcProcedureKind = "query" | "mutation";
 
 export type TrpcProcedure<
   Handle extends AnyProjectedInteractionHandle = AnyProjectedInteractionHandle,
+  Name extends string = string,
+  Kind extends TrpcProcedureKind = TrpcProcedureKind,
+  Mode extends InteractionMode = InteractionMode,
 > = Readonly<{
   handle: Handle;
-  mode: InteractionMode;
-  name: string;
-  kind: TrpcProcedureKind;
+  mode: Mode;
+  name: Name;
+  kind: Kind;
 }>;
+
+type ProcedureOptions = Readonly<{
+  name?: string;
+  kind: TrpcProcedureKind;
+  mode?: InteractionMode;
+}>;
+
+type ProcedureName<Handle extends AnyProjectedInteractionHandle, Options extends ProcedureOptions> =
+  Options extends { readonly name: infer Name extends string }
+    ? Name
+    : Handle["interactionId"] | Extract<Options["name"], string>;
+
+type ProcedureMode<Handle extends AnyProjectedInteractionHandle, Options extends ProcedureOptions> =
+  Options extends { readonly mode: infer Mode extends InteractionMode }
+    ? Mode
+    : Handle["modes"][number] | Extract<Options["mode"], InteractionMode>;
+
+type CompatibleMode<Handle extends AnyProjectedInteractionHandle, Options extends ProcedureOptions> =
+  Options extends { readonly mode: infer Mode extends InteractionMode }
+    ? [Mode & Handle["modes"][number]] extends [never]
+      ? never
+      : unknown
+    : unknown;
+
+type TrpcRoot<Context extends object> = {
+  ctx: Context;
+  meta: object;
+  errorShape: TRPCDefaultErrorShape;
+  transformer: false;
+};
+
+type ProcedureFailure = Extract<HandoffResult, { kind: "denied" | "fault" }>;
+type ProcedureProposal<Handle> = Handle extends ProjectedInteractionHandle<any, any, infer Preview>
+  ? Preview
+  : never;
+
+type ProcedureOutcome<Handle extends AnyProjectedInteractionHandle, Mode extends InteractionMode> =
+  Mode extends "direct"
+    ? Omit<RemoteCallResult, "result" | "mode"> & Readonly<{
+        mode: Mode;
+        result: ProcedureFailure | Extract<HandoffResult, { kind: "declared-error" }> |
+          Readonly<{ kind: "returned"; value: InteractionOutput<Handle> }>;
+      }>
+    : Omit<RemoteCallResult, "result" | "mode"> & Readonly<{
+        mode: Mode;
+        result: ProcedureFailure | Readonly<{ kind: "proposed"; proposal: ProcedureProposal<Handle> }>;
+      }>;
+
+type ProcedureDefinition<Entry extends TrpcProcedure> = {
+  input: Entry["handle"]["inputArity"] extends 0 ? void | null : InteractionInput<Entry["handle"]>;
+  output: ProcedureOutcome<Entry["handle"], Entry["mode"]>;
+  meta: unknown;
+};
+
+type RouterProcedure<Kind extends TrpcProcedureKind, Entry extends TrpcProcedure> =
+  Kind extends "query" ? TRPCQueryProcedure<ProcedureDefinition<Entry>>
+    : TRPCMutationProcedure<ProcedureDefinition<Entry>>;
+
+type ProcedurePath<Name extends string, Leaf> =
+  Name extends `${infer Namespace}.${infer Rest}`
+    ? { [Key in Namespace]: ProcedurePath<Rest, Leaf> }
+    : { [Key in Name]: Leaf };
+
+type ProcedureBranch<Entry extends TrpcProcedure> = Entry extends unknown
+  ? ProcedurePath<Entry["name"], RouterProcedure<Entry["kind"], Entry>>
+  : never;
+
+type UnionToIntersection<Value> =
+  (Value extends unknown ? (value: Value) => void : never) extends
+    (value: infer Intersection) => void ? Intersection : never;
+
+type IsUnion<Value, Whole = Value> = Value extends unknown
+  ? [Whole] extends [Value] ? false : true
+  : never;
+
+// Dynamic arrays and names (including template patterns and unions) cannot
+// promise that every name visible to TypeScript will exist on the router.
+type IsStaticName<Name extends string> = Record<never, never> extends Record<Name, never>
+  ? false
+  : true extends IsUnion<Name> ? false : true;
+
+type ProcedureRecord<Entries extends readonly TrpcProcedure[]> = Entries extends readonly []
+  ? Record<never, never>
+  : Extract<UnionToIntersection<ProcedureBranch<Entries[number]>>, TRPCRouterRecord>;
+
+type IsStaticProcedure<Entry extends TrpcProcedure> =
+  true extends IsUnion<Entry> | IsUnion<Entry["handle"]> ? false : IsStaticName<Entry["name"]>;
+
+type TrpcRouter<Context extends object, Entries extends readonly TrpcProcedure[]> =
+  number extends Entries["length"] ? AnyRouter
+    : true extends IsUnion<Entries> ? AnyRouter
+    : false extends { [Index in keyof Entries]: IsStaticProcedure<Entries[Index]> }[number] ? AnyRouter
+    : TRPCBuiltRouter<TrpcRoot<Context>, ProcedureRecord<Entries>>;
 
 const procedureDeclarations = new WeakSet<object>();
 const PROCEDURE_NAME = /^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)*$/u;
 
-export function procedure<Handle extends AnyProjectedInteractionHandle>(
+export function procedure<
+  Handle extends AnyProjectedInteractionHandle,
+  const Options extends ProcedureOptions = ProcedureOptions,
+>(
   handleValue: Handle,
-  options: Readonly<{
-    name?: string;
-    kind: TrpcProcedureKind;
-    mode?: InteractionMode;
-  }>,
-): TrpcProcedure<Handle> {
+  options: Options & CompatibleMode<Handle, Options>,
+): TrpcProcedure<Handle, ProcedureName<Handle, Options>, Options["kind"], ProcedureMode<Handle, Options>>;
+export function procedure(
+  handleValue: AnyProjectedInteractionHandle,
+  options: ProcedureOptions,
+): TrpcProcedure {
   const handle = snapshotProjectedHandle(handleValue, "procedure.handle");
   const mode = modeForHandle(handle, options.mode, "procedure.mode");
   const name = options.name ?? handle.interactionId;
@@ -94,13 +204,19 @@ function setLeaf(tree: RouterTree, path: string, leaf: unknown): void {
 export type CreateTrpcRouterOptions<
   ProjectionContext,
   TrpcContext extends object,
+  Procedures extends readonly TrpcProcedure[] = readonly TrpcProcedure[],
 > = Readonly<{
   binding: ProjectionBinding<any, ProjectionContext>;
   context(context: TrpcContext): ProjectionContext | Promise<ProjectionContext>;
-  procedures: readonly TrpcProcedure[];
+  procedures: Procedures;
 }>;
 
 /** Create a router containing only explicitly declared Binding procedures. */
+export async function createTrpcRouter<
+  ProjectionContext,
+  TrpcContext extends object,
+  const Procedures extends readonly TrpcProcedure[] = readonly TrpcProcedure[],
+>(options: CreateTrpcRouterOptions<ProjectionContext, TrpcContext, Procedures>): Promise<TrpcRouter<TrpcContext, Procedures>>;
 export async function createTrpcRouter<
   ProjectionContext,
   TrpcContext extends object,
