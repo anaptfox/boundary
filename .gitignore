@@ -75,7 +75,6 @@ npm-debug.log*
 .DS_Store
 
 # Helm handoff (local)
-.private/
 
 # Agent rule files that `next dev` writes into the example app
 examples/apps/typescript/document-workspace/AGENTS.md

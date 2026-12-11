@@ -423,10 +423,9 @@ e2e: ci wasm-guest-smoke framework-native-smoke framework-demo-smoke portable-sm
     @echo "✓ e2e — real runtimes proved"
 
 # =============================================================================
-# Pack / publish workflows
+# Local packaging and release tooling
 # =============================================================================
-# release.yml stages releases through npm trusted publishing; a maintainer
-# releases each one with npm stage approve and 2FA. No npm token exists.
+# Registry release commands below are retained for historical release runs.
 
 # Pack the built package into a tarball and receipt
 pack: build

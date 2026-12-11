@@ -1,10 +1,12 @@
-# Maintainer release runbook
+# Inactive maintainer release runbook
 
-Boundary publishes one npm package, `@foxworth/boundary`. CI stages each release
-through npm trusted publishing. A staged version cannot be installed until a
-maintainer approves it with 2FA. No npm token exists in CI, the repository, or
-its secrets. npm's trust config for the package allows `release.yml` in
-environment `npm` to stage, and nothing else. Rust crates are not published.
+Boundary currently ships through local Git checkouts and `just pack`. GitHub
+Actions workflows and registry publishing are deferred. Use
+[Use Boundary locally](../../docs/guides/local-consumers.md) to install a
+verified package snapshot.
+
+The procedure below records the former trusted-publishing design for future
+review.
 
 ## Release
 

@@ -177,7 +177,7 @@
     "node": ">=24.21"
   },
   "scripts": {
-    "prepublishOnly": "node -e \"console.error('Boundary is staged by the release workflow (.github/workflows/release.yml), not published from packages/.');process.exit(1)\""
+    "prepublishOnly": "node -e \"console.error('Boundary publishing is disabled. Use just pack for a local package.');process.exit(1)\""
   },
   "inlinedDependencies": {
     "@noble/hashes": "2.4.0"

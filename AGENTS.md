@@ -100,8 +100,7 @@ The SDK has one manifest at `packages/package.json`. Its `exports` point at
 source for the workspace; tsdown (`packages/tsdown.config.ts`) builds
 `packages/dist` and keeps `publishConfig.exports` pointing at the built files,
 and `pnpm pack` applies `publishConfig`. `just build` stages the packed result
-in `dist/boundary`. Publishing straight from `packages/` is refused; releases
-are staged from verified candidates by `.github/workflows/release.yml`. Applications and proofs remain in
+in `dist/boundary`. Publishing straight from `packages/` is refused. Applications and proofs remain in
 example and test roots. Source modules own capabilities; directory grouping
 and optional SDK subpaths do not imply separate publication or maturity.
 
@@ -119,12 +118,9 @@ Boundary. Report the installed path, archive/content digests, source commit and
 dirty state, and consumer checks separately. Use Boundary in code, proof names,
 and workflow prose; `ops` remains only the checkout folder name.
 
-Releases are staged by `.github/workflows/release.yml` through npm trusted
-publishing and become installable only when a maintainer runs `npm stage approve`
-with 2FA. Never add an npm token to CI, the repo, or a secret; never grant the
-trust config direct publish or dist-tag rights; never run a real `npm publish`.
-The workflow starts only from a manual dispatch, restores no caches, and gives
-`id-token: write` to the stage job alone. Runbook: `scripts/release/README.md`.
+Boundary uses local build and pack recipes. GitHub Actions workflows and
+registry publishing are deferred. Never add an npm token or run a real
+`npm publish`. See `scripts/release/README.md` for the inactive release runbook.
 
 ## Native C ABI exception
 

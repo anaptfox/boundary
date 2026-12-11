@@ -11,10 +11,10 @@ describe("SDK ownership boundaries", () => {
     const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
     expect(manifest.name).toBe("@foxworth/boundary");
     // The source manifest is packed with publishConfig applied; publishing
-    // straight from packages/ is refused; release.yml stages verified candidates.
+    // straight from packages/ is refused.
     expect(manifest.private).toBeUndefined();
     expect(manifest.publishConfig.access).toBe("public");
-    expect(manifest.scripts.prepublishOnly).toContain("release.yml");
+    expect(manifest.scripts.prepublishOnly).toContain("publishing is disabled");
     for (const subpath of ["program", "handoff", "control", "reach", "bus", "plugin", "client", "http", "react", "mcp", "webmcp"]) {
       expect(manifest.exports).toHaveProperty(`./${subpath}`);
     }

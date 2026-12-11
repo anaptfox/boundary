@@ -230,9 +230,11 @@ Boundary is not published to npm or crates.io yet (see [availability and support
 ### Run the README example
 
 From this checkout, use the Node, pnpm, and Rust versions pinned in
-`.node-version`, `package.json`, and `rust-toolchain.toml`.
+`.node-version`, `package.json`, and `rust-toolchain.toml`. Install `just`
+for the build and pack recipes.
 
 ```console
+pnpm install --frozen-lockfile
 pnpm exec vitest run --config config/vitest.config.ts tests/typescript/document-review-docs.test.ts
 ```
 
@@ -240,16 +242,24 @@ The [complete example](./examples/snippets/typescript/document-review.ts) and [i
 
 ### Use Boundary in another project
 
-Until publication, pack a verified snapshot from this checkout and install it into your project:
+Clone Boundary, check out the full commit SHA your project pins, and build a
+package snapshot locally. You can keep the clone in a gitignored `.vendor/`
+directory in your project.
 
 ```console
-# 1. In this checkout:
-just pack
+# 1. From your project root (replace <BOUNDARY_COMMIT>):
+git clone https://github.com/anaptfox/boundary.git .vendor/boundary
+git -C .vendor/boundary checkout --detach <BOUNDARY_COMMIT>
+(
+  cd -P .vendor/boundary &&
+  pnpm install --frozen-lockfile &&
+  just pack
+)
 
 # 2. In your project (substitute <VERSION>, <SHA256_HEX>, and optional zod peer if used):
 mkdir -p vendor/boundary/<SHA256_HEX>
-cp /path/to/boundary/dist/boundary/foxworth-boundary-<VERSION>.tgz vendor/boundary/<SHA256_HEX>/
-cp /path/to/boundary/dist/boundary/foxworth-boundary-<VERSION>.tgz.receipt.json vendor/boundary/<SHA256_HEX>/
+cp .vendor/boundary/dist/boundary/foxworth-boundary-<VERSION>.tgz vendor/boundary/<SHA256_HEX>/
+cp .vendor/boundary/dist/boundary/foxworth-boundary-<VERSION>.tgz.receipt.json vendor/boundary/<SHA256_HEX>/
 pnpm add "file:vendor/boundary/<SHA256_HEX>/foxworth-boundary-<VERSION>.tgz"
 ```
 
