@@ -28,7 +28,20 @@ export type SchemaValidationRule =
   | "json" | "type" | "const" | "enum" | "anyOf" | "oneOf" | "allOf" | "not"
   | "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum"
   | "minLength" | "maxLength" | "pattern" | "minItems" | "maxItems" | "items"
-  | "uniqueItems" | "required" | "propertyNames" | "additionalProperties";
+  | "uniqueItems" | "required" | "propertyNames" | "additionalProperties"
+  | "payloadTooLarge" | "payloadTooDeep" | "payloadContainerTooWide"
+  | "payloadStringTooLong" | "payloadTooManyNodes";
+
+const HANDOFF_BOUNDS_RULES: Readonly<Record<string, SchemaValidationRule>> = Object.freeze({
+  PAYLOAD_TOO_LARGE: "payloadTooLarge", PAYLOAD_TOO_DEEP: "payloadTooDeep",
+  PAYLOAD_CONTAINER_TOO_WIDE: "payloadContainerTooWide", PAYLOAD_STRING_TOO_LONG: "payloadStringTooLong",
+  PAYLOAD_TOO_MANY_NODES: "payloadTooManyNodes",
+});
+
+/** Map a Handoff structural bounds error code to its closed SchemaValidationRule token. */
+export function handoffBoundsRule(code: string): SchemaValidationRule | undefined {
+  return Object.hasOwn(HANDOFF_BOUNDS_RULES, code) ? HANDOFF_BOUNDS_RULES[code] : undefined;
+}
 
 export type SanitizedSchemaIssue = Readonly<{ schemaPath: string; rule: SchemaValidationRule }>;
 
@@ -286,19 +299,25 @@ export function buildInvokedSeamFact(
   });
 }
 
-export async function emitSeamFact<Context>(
-  tap: SeamTap | undefined,
+/** Synchronous, fault-isolated delivery to a zero-context SeamTap (safe inside pure sync kernels). */
+export function emitSeamTap(tap: SeamTap | undefined, fact: SeamFact): void {
+  if (tap === undefined) return;
+  try {
+    tap(fact);
+  } catch {
+    // SeamTap errors are isolated so telemetry never alters invocation truth.
+  }
+}
+
+/**
+ * Sync-fast-path AuditSink dispatch: returns `void` synchronously when the sink
+ * is skipped or synchronous, or a `Promise<void>` only when `audit.record` returns a thenable.
+ */
+export function dispatchAuditSink<Context>(
   audit: SnapshottedAuditSink<Context> | undefined,
   fact: SeamFact,
   context: Context,
-): Promise<void> {
-  if (tap !== undefined) {
-    try {
-      tap(fact);
-    } catch {
-      // SeamTap errors are isolated so telemetry never alters invocation truth.
-    }
-  }
+): void | Promise<void> {
   if (audit === undefined) return;
   let shouldRecord = true;
   if (audit.when === "consequential") {
@@ -313,10 +332,33 @@ export async function emitSeamFact<Context>(
   }
   if (!shouldRecord) return;
   try {
-    await audit.record(fact, context);
+    const result = audit.record(fact, context);
+    if (result !== null && result !== undefined && typeof (result as PromiseLike<void>).then === "function") {
+      return Promise.resolve(result).catch((error) => {
+        reportAuditError(audit, error, fact);
+      });
+    }
   } catch (error) {
     reportAuditError(audit, error, fact);
   }
+}
+
+export function emitSeamFact<Context>(
+  tap: SeamTap | undefined,
+  audit: SnapshottedAuditSink<Context> | undefined,
+  fact: SeamFact,
+  context: Context,
+): void | Promise<void> {
+  emitSeamTap(tap, fact);
+  return dispatchAuditSink(audit, fact, context);
+}
+
+/** Non-throwing converter from an InvokedSeamFact to v1 InvocationObservation; returns undefined for SeamMiss. */
+export function tryToInvocationObservation(
+  fact: SeamFact,
+  correlation?: JsonValue,
+): InvocationObservation | undefined {
+  return fact.kind === "invoked" ? toInvocationObservation(fact, correlation) : undefined;
 }
 
 function reportAuditError<Context>(

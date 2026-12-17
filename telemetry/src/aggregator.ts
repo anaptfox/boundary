@@ -52,7 +52,7 @@ export interface TelemetryAggregator {
   ): void;
   registerOffer(offer: SurfaceOffer): void;
   recordAuthorityDiff(input: AuthorityDiffInput): void;
-  recordDropped(count: number): void;
+  recordDropped(count: number, trustTier?: string): void;
   snapshot(): TelemetrySnapshot;
   reset(): void;
 }
@@ -148,6 +148,7 @@ export function createTelemetryAggregator(
 
   let observed = 0;
   let dropped = 0;
+  let unattributedDropped = 0;
   let authorityWideningCount = 0;
   let contractChurnCount = 0;
   let verdictCounts = createEmptyVerdictCounts();
@@ -268,6 +269,24 @@ export function createTelemetryAggregator(
     }
   };
 
+  const recordDropped = (count: number, trustTier?: string): void => {
+    if (!Number.isSafeInteger(count) || count < 0) {
+      throw new RangeError(`dropped count must be a non-negative safe integer, received ${String(count)}`);
+    }
+    if (count === 0) return;
+    dropped += count;
+    if (trustTier !== undefined) {
+      const holder = tiers.getOrCreate(normalizeTrustTier(trustTier));
+      if (holder !== undefined) {
+        holder.tier.dropped += count;
+      } else {
+        unattributedDropped += count;
+      }
+    } else {
+      unattributedDropped += count;
+    }
+  };
+
   const ingestBatch = (
     batch: RingDrainBatch,
     sessionId?: string | ((fact: InvokedSeamFact) => string | undefined),
@@ -275,7 +294,23 @@ export function createTelemetryAggregator(
     if (!Number.isSafeInteger(batch.dropped) || batch.dropped < 0) {
       throw new RangeError(`batch.dropped must be a non-negative safe integer, received ${String(batch.dropped)}`);
     }
-    dropped += batch.dropped;
+    if (batch.droppedByTier !== undefined) {
+      let attributed = 0;
+      for (const [tier, count] of Object.entries(batch.droppedByTier)) {
+        if (!Number.isSafeInteger(count) || count < 0) {
+          throw new RangeError(`batch.droppedByTier[${tier}] must be a non-negative safe integer`);
+        }
+        if (count > 0) {
+          recordDropped(count, tier);
+          attributed += count;
+        }
+      }
+      if (batch.dropped > attributed) {
+        recordDropped(batch.dropped - attributed);
+      }
+    } else if (batch.dropped > 0) {
+      recordDropped(batch.dropped);
+    }
     for (const fact of batch.facts) {
       const resolved =
         fact.kind === "invoked"
@@ -308,13 +343,6 @@ export function createTelemetryAggregator(
     if (WIDENING_VERDICTS.has(verdict)) authorityWideningCount += 1;
   };
 
-  const recordDropped = (count: number): void => {
-    if (!Number.isSafeInteger(count) || count < 0) {
-      throw new RangeError(`dropped count must be a non-negative safe integer, received ${String(count)}`);
-    }
-    dropped += count;
-  };
-
   const snapshot = (): TelemetrySnapshot => {
     const tierSnapshots = [...tiers.values()]
       .map((holder) => snapshotTier(holder.tier))
@@ -332,6 +360,7 @@ export function createTelemetryAggregator(
       caps,
       observed,
       dropped,
+      unattributedDropped,
       tierOverflow: tiers.overflow,
       authorityDiffs,
       tiers: Object.freeze(tierSnapshots),
@@ -341,6 +370,7 @@ export function createTelemetryAggregator(
   const reset = (): void => {
     observed = 0;
     dropped = 0;
+    unattributedDropped = 0;
     authorityWideningCount = 0;
     contractChurnCount = 0;
     verdictCounts = createEmptyVerdictCounts();

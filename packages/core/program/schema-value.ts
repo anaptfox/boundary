@@ -31,7 +31,12 @@ export type SchemaValidationRule =
   | "uniqueItems"
   | "required"
   | "propertyNames"
-  | "additionalProperties";
+  | "additionalProperties"
+  | "payloadTooLarge"
+  | "payloadTooDeep"
+  | "payloadContainerTooWide"
+  | "payloadStringTooLong"
+  | "payloadTooManyNodes";
 
 /**
  * Host-facing validation diagnostic carrying the unredacted path and closed rule token.

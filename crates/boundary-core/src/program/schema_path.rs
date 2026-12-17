@@ -67,6 +67,16 @@ pub enum SchemaValidationRule {
     AllOf,
     /// Value matched a negated `not` schema.
     Not,
+    /// Wire payload exceeded `HandoffLimits::max_payload_bytes`.
+    PayloadTooLarge,
+    /// JSON nesting depth exceeded `HandoffLimits::max_json_depth`.
+    PayloadTooDeep,
+    /// Array or object container width exceeded `HandoffLimits::max_container_entries`.
+    PayloadContainerTooWide,
+    /// String length exceeded `HandoffLimits::max_string_length`.
+    PayloadStringTooLong,
+    /// Total JSON node count exceeded `HandoffLimits::max_total_nodes`.
+    PayloadTooManyNodes,
 }
 
 impl SchemaValidationRule {
@@ -96,6 +106,11 @@ impl SchemaValidationRule {
             Self::OneOf => "oneOf",
             Self::AllOf => "allOf",
             Self::Not => "not",
+            Self::PayloadTooLarge => "payloadTooLarge",
+            Self::PayloadTooDeep => "payloadTooDeep",
+            Self::PayloadContainerTooWide => "payloadContainerTooWide",
+            Self::PayloadStringTooLong => "payloadStringTooLong",
+            Self::PayloadTooManyNodes => "payloadTooManyNodes",
         }
     }
 }

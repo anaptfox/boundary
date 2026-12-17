@@ -23,6 +23,8 @@ export type HandoffDiagnosticCode =
 export class HandoffError extends BoundaryErrorBase {
   declare readonly code: HandoffDiagnosticCode;
   readonly issues?: readonly HandoffValidationIssue[];
+  /** Zero-payload redacted path (`$.<additional>` / `[*]`) safe for telemetry facts. */
+  readonly sanitizedPath?: string;
 
   constructor(
     code: HandoffDiagnosticCode,
@@ -31,10 +33,14 @@ export class HandoffError extends BoundaryErrorBase {
     options: Readonly<{
       cause?: unknown;
       issues?: readonly HandoffValidationIssue[];
+      sanitizedPath?: string;
     }> = {},
   ) {
     super(code, path, message, options);
     this.name = "HandoffError";
+    if (options.sanitizedPath !== undefined) {
+      this.sanitizedPath = options.sanitizedPath;
+    }
     if (options.issues !== undefined) {
       this.issues = Object.freeze(
         options.issues.map((issue) =>

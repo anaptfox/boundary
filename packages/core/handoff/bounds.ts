@@ -170,60 +170,75 @@ export function guardRawWireBytes(
   if (typeof raw === "string") {
     // Sound fast reject: every UTF-16 code unit encodes to at least one UTF-8 byte.
     if (raw.length > resolved.maxPayloadBytes) {
-      throw new HandoffError("PAYLOAD_TOO_LARGE", path, `wire payload exceeds maxPayloadBytes (${resolved.maxPayloadBytes})`);
+      throw new HandoffError("PAYLOAD_TOO_LARGE", path, `wire payload exceeds maxPayloadBytes (${resolved.maxPayloadBytes})`, { sanitizedPath: "$" });
     }
     const bytes = utf8ByteLength(raw);
     if (bytes > resolved.maxPayloadBytes) {
-      throw new HandoffError("PAYLOAD_TOO_LARGE", path, `wire payload exceeds maxPayloadBytes (${resolved.maxPayloadBytes})`);
+      throw new HandoffError("PAYLOAD_TOO_LARGE", path, `wire payload exceeds maxPayloadBytes (${resolved.maxPayloadBytes})`, { sanitizedPath: "$" });
     }
     return bytes;
   }
   if (raw instanceof Uint8Array) {
     if (raw.byteLength > resolved.maxPayloadBytes) {
-      throw new HandoffError("PAYLOAD_TOO_LARGE", path, `wire payload exceeds maxPayloadBytes (${resolved.maxPayloadBytes})`);
+      throw new HandoffError("PAYLOAD_TOO_LARGE", path, `wire payload exceeds maxPayloadBytes (${resolved.maxPayloadBytes})`, { sanitizedPath: "$" });
     }
     return raw.byteLength;
   }
-  throw new HandoffError("INVALID_INVOCATION", path, "raw wire payload must be a string or Uint8Array");
+  throw new HandoffError("INVALID_INVOCATION", path, "raw wire payload must be a string or Uint8Array", { sanitizedPath: "$" });
 }
 
 function propertyPath(path: string, key: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
 }
 
-type GuardOptions = Readonly<{ path?: string; invalidCode?: HandoffDiagnosticCode }>;
+function sanitizedPropertyPath(
+  sanitizedPath: string,
+  key: string,
+  declaredKeys?: ReadonlySet<string>,
+): string {
+  if (declaredKeys !== undefined && declaredKeys.has(key)) {
+    return `${sanitizedPath}.${key}`;
+  }
+  return `${sanitizedPath}.<additional>`;
+}
+
+type GuardOptions = Readonly<{
+  path?: string;
+  invalidCode?: HandoffDiagnosticCode;
+  declaredKeys?: ReadonlySet<string>;
+}>;
 type StackFrame =
-  | Readonly<{ kind: "visit"; value: unknown; path: string; depth: number }>
+  | Readonly<{ kind: "visit"; value: unknown; path: string; sanitizedPath: string; depth: number }>
   | Readonly<{ kind: "exit"; container: object }>;
 
-function inspectPrototype(value: object, path: string, invalidCode: HandoffDiagnosticCode): object | null {
+function inspectPrototype(value: object, path: string, sanitizedPath: string, invalidCode: HandoffDiagnosticCode): object | null {
   try {
     return Object.getPrototypeOf(value) as object | null;
   } catch {
-    throw new HandoffError(invalidCode, path, "object prototype could not be inspected");
+    throw new HandoffError(invalidCode, path, "object prototype could not be inspected", { sanitizedPath });
   }
 }
 
-function inspectOwnKeys(value: object, path: string, invalidCode: HandoffDiagnosticCode): readonly (string | symbol)[] {
+function inspectOwnKeys(value: object, path: string, sanitizedPath: string, invalidCode: HandoffDiagnosticCode): readonly (string | symbol)[] {
   try {
     return Reflect.ownKeys(value);
   } catch {
-    throw new HandoffError(invalidCode, path, "object properties could not be inspected");
+    throw new HandoffError(invalidCode, path, "object properties could not be inspected", { sanitizedPath });
   }
 }
 
-function inspectDataValue(value: object, key: string, path: string, invalidCode: HandoffDiagnosticCode): unknown {
+function inspectDataValue(value: object, key: string, path: string, sanitizedPath: string, invalidCode: HandoffDiagnosticCode): unknown {
   let descriptor: PropertyDescriptor | undefined;
   try {
     descriptor = Reflect.getOwnPropertyDescriptor(value, key);
   } catch {
     // Missing and throwing descriptors report the same inspection error.
   }
-  if (!descriptor) throw new HandoffError(invalidCode, path, "object property could not be inspected");
+  if (!descriptor) throw new HandoffError(invalidCode, path, "object property could not be inspected", { sanitizedPath });
   if (!("value" in descriptor)) {
-    throw new HandoffError(invalidCode, path, "JSON properties must be data properties, not getters or setters");
+    throw new HandoffError(invalidCode, path, "JSON properties must be data properties, not getters or setters", { sanitizedPath });
   }
-  if (!descriptor.enumerable) throw new HandoffError(invalidCode, path, "JSON properties must be enumerable");
+  if (!descriptor.enumerable) throw new HandoffError(invalidCode, path, "JSON properties must be enumerable", { sanitizedPath });
   return descriptor.value;
 }
 
@@ -243,16 +258,17 @@ export function guardUntrustedPayload(
     typeof pathOrOptions === "object" && pathOrOptions?.invalidCode !== undefined
       ? pathOrOptions.invalidCode
       : "INVALID_INVOCATION";
+  const declaredKeys = typeof pathOrOptions === "object" ? pathOrOptions.declaredKeys : undefined;
 
   const active = new WeakSet<object>();
-  const stack: StackFrame[] = [{ kind: "visit", value, path: rootPath, depth: 0 }];
+  const stack: StackFrame[] = [{ kind: "visit", value, path: rootPath, sanitizedPath: "$", depth: 0 }];
   let totalNodes = 0;
   let totalBytes = 0;
 
-  const addBytes = (delta: number, path: string): void => {
+  const addBytes = (delta: number, path: string, sanitizedPath: string): void => {
     totalBytes += delta;
     if (totalBytes > resolved.maxPayloadBytes) {
-      throw new HandoffError("PAYLOAD_TOO_LARGE", path, `payload exceeds maxPayloadBytes (${resolved.maxPayloadBytes})`);
+      throw new HandoffError("PAYLOAD_TOO_LARGE", path, `payload exceeds maxPayloadBytes (${resolved.maxPayloadBytes})`, { sanitizedPath });
     }
   };
 
@@ -263,100 +279,104 @@ export function guardUntrustedPayload(
       continue;
     }
 
-    const { value: current, path, depth } = frame;
+    const { value: current, path, sanitizedPath, depth } = frame;
     totalNodes += 1;
     if (totalNodes > resolved.maxTotalNodes) {
-      throw new HandoffError("PAYLOAD_TOO_MANY_NODES", path, `payload exceeds maxTotalNodes (${resolved.maxTotalNodes})`);
+      throw new HandoffError("PAYLOAD_TOO_MANY_NODES", path, `payload exceeds maxTotalNodes (${resolved.maxTotalNodes})`, { sanitizedPath });
     }
     if (current === null) {
-      addBytes(4, path);
+      addBytes(4, path, sanitizedPath);
       continue;
     }
     if (typeof current === "boolean") {
-      addBytes(current ? 4 : 5, path);
+      addBytes(current ? 4 : 5, path, sanitizedPath);
       continue;
     }
     if (typeof current === "string") {
       if (current.length > resolved.maxStringLength) {
-        throw new HandoffError("PAYLOAD_STRING_TOO_LONG", path, `string exceeds maxStringLength (${resolved.maxStringLength})`);
+        throw new HandoffError("PAYLOAD_STRING_TOO_LONG", path, `string exceeds maxStringLength (${resolved.maxStringLength})`, { sanitizedPath });
       }
       if (unpairedSurrogate.test(current)) {
-        throw new HandoffError(invalidCode, path, "strings must not contain an unpaired UTF-16 surrogate");
+        throw new HandoffError(invalidCode, path, "strings must not contain an unpaired UTF-16 surrogate", { sanitizedPath });
       }
-      addBytes(jsonStringUtf8Bytes(current), path);
+      addBytes(jsonStringUtf8Bytes(current), path, sanitizedPath);
       continue;
     }
     if (typeof current === "number") {
-      if (!Number.isFinite(current)) throw new HandoffError(invalidCode, path, "JSON numbers must be finite");
-      addBytes(String(current === 0 ? 0 : current).length, path);
+      if (!Number.isFinite(current)) throw new HandoffError(invalidCode, path, "JSON numbers must be finite", { sanitizedPath });
+      addBytes(String(current === 0 ? 0 : current).length, path, sanitizedPath);
       continue;
     }
-    if (current === undefined) throw new HandoffError(invalidCode, path, "undefined is not a JSON value");
-    if (typeof current !== "object") throw new HandoffError(invalidCode, path, `${typeof current} is not a JSON value`);
-    if (active.has(current)) throw new HandoffError(invalidCode, path, "cyclic references are not JSON values");
+    if (current === undefined) throw new HandoffError(invalidCode, path, "undefined is not a JSON value", { sanitizedPath });
+    if (typeof current !== "object") throw new HandoffError(invalidCode, path, `${typeof current} is not a JSON value`, { sanitizedPath });
+    if (active.has(current)) throw new HandoffError(invalidCode, path, "cyclic references are not JSON values", { sanitizedPath });
 
     const nextDepth = depth + 1;
     if (nextDepth > resolved.maxJsonDepth) {
-      throw new HandoffError("PAYLOAD_TOO_DEEP", path, `payload exceeds maxJsonDepth (${resolved.maxJsonDepth})`);
+      throw new HandoffError("PAYLOAD_TOO_DEEP", path, `payload exceeds maxJsonDepth (${resolved.maxJsonDepth})`, { sanitizedPath });
     }
 
     if (Array.isArray(current)) {
-      if (inspectPrototype(current, path, invalidCode) !== Array.prototype) {
-        throw new HandoffError(invalidCode, path, "JSON arrays must use the built-in Array prototype");
+      if (inspectPrototype(current, path, sanitizedPath, invalidCode) !== Array.prototype) {
+        throw new HandoffError(invalidCode, path, "JSON arrays must use the built-in Array prototype", { sanitizedPath });
       }
       if (current.length > resolved.maxContainerEntries) {
-        throw new HandoffError("PAYLOAD_CONTAINER_TOO_WIDE", path, `array exceeds maxContainerEntries (${resolved.maxContainerEntries})`);
+        throw new HandoffError("PAYLOAD_CONTAINER_TOO_WIDE", path, `array exceeds maxContainerEntries (${resolved.maxContainerEntries})`, { sanitizedPath });
       }
       const elementKeys = new Set<string>();
-      for (const key of inspectOwnKeys(current, path, invalidCode)) {
-        if (typeof key === "symbol") throw new HandoffError(invalidCode, path, "JSON arrays must not have symbol-keyed properties");
+      for (const key of inspectOwnKeys(current, path, sanitizedPath, invalidCode)) {
+        if (typeof key === "symbol") throw new HandoffError(invalidCode, path, "JSON arrays must not have symbol-keyed properties", { sanitizedPath });
         if (key === "length") continue;
         if (!arrayIndexPattern.test(key) || Number(key) >= current.length) {
-          throw new HandoffError(invalidCode, propertyPath(path, key), "JSON arrays must not have properties other than their elements");
+          throw new HandoffError(invalidCode, propertyPath(path, key), "JSON arrays must not have properties other than their elements", {
+            sanitizedPath: `${sanitizedPath}.<additional>`,
+          });
         }
         elementKeys.add(key);
       }
+      const itemSanitizedPath = `${sanitizedPath}[*]`;
       const items: Array<Readonly<{ value: unknown; path: string }>> = [];
       for (let index = 0; index < current.length; index += 1) {
         const itemPath = `${path}[${index}]`;
-        if (!elementKeys.has(String(index))) throw new HandoffError(invalidCode, itemPath, "JSON arrays must not contain holes");
-        items.push({ value: inspectDataValue(current, String(index), itemPath, invalidCode), path: itemPath });
+        if (!elementKeys.has(String(index))) throw new HandoffError(invalidCode, itemPath, "JSON arrays must not contain holes", { sanitizedPath: itemSanitizedPath });
+        items.push({ value: inspectDataValue(current, String(index), itemPath, itemSanitizedPath, invalidCode), path: itemPath });
       }
-      addBytes(2 + (current.length > 1 ? current.length - 1 : 0), path);
+      addBytes(2 + (current.length > 1 ? current.length - 1 : 0), path, sanitizedPath);
       active.add(current);
       stack.push({ kind: "exit", container: current });
       for (let index = items.length - 1; index >= 0; index -= 1) {
-        stack.push({ kind: "visit", value: items[index]!.value, path: items[index]!.path, depth: nextDepth });
+        stack.push({ kind: "visit", value: items[index]!.value, path: items[index]!.path, sanitizedPath: itemSanitizedPath, depth: nextDepth });
       }
       continue;
     }
 
-    const prototype = inspectPrototype(current, path, invalidCode);
+    const prototype = inspectPrototype(current, path, sanitizedPath, invalidCode);
     if (prototype !== Object.prototype && prototype !== null) {
-      throw new HandoffError(invalidCode, path, "JSON objects must be plain objects");
+      throw new HandoffError(invalidCode, path, "JSON objects must be plain objects", { sanitizedPath });
     }
-    const ownKeys = inspectOwnKeys(current, path, invalidCode);
+    const ownKeys = inspectOwnKeys(current, path, sanitizedPath, invalidCode);
     if (ownKeys.length > resolved.maxContainerEntries) {
-      throw new HandoffError("PAYLOAD_CONTAINER_TOO_WIDE", path, `object exceeds maxContainerEntries (${resolved.maxContainerEntries})`);
+      throw new HandoffError("PAYLOAD_CONTAINER_TOO_WIDE", path, `object exceeds maxContainerEntries (${resolved.maxContainerEntries})`, { sanitizedPath });
     }
-    const entries: Array<Readonly<{ value: unknown; path: string }>> = [];
+    const entries: Array<Readonly<{ value: unknown; path: string; sanitizedPath: string }>> = [];
     for (const key of ownKeys) {
-      if (typeof key === "symbol") throw new HandoffError(invalidCode, path, "JSON objects must not have symbol-keyed properties");
+      if (typeof key === "symbol") throw new HandoffError(invalidCode, path, "JSON objects must not have symbol-keyed properties", { sanitizedPath });
       const itemPath = propertyPath(path, key);
+      const itemSanitizedPath = sanitizedPropertyPath(sanitizedPath, key, declaredKeys);
       if (key.length > resolved.maxStringLength) {
-        throw new HandoffError("PAYLOAD_STRING_TOO_LONG", itemPath, `object key exceeds maxStringLength (${resolved.maxStringLength})`);
+        throw new HandoffError("PAYLOAD_STRING_TOO_LONG", itemPath, `object key exceeds maxStringLength (${resolved.maxStringLength})`, { sanitizedPath: itemSanitizedPath });
       }
       if (unpairedSurrogate.test(key)) {
-        throw new HandoffError(invalidCode, itemPath, "strings must not contain an unpaired UTF-16 surrogate");
+        throw new HandoffError(invalidCode, itemPath, "strings must not contain an unpaired UTF-16 surrogate", { sanitizedPath: itemSanitizedPath });
       }
-      entries.push({ value: inspectDataValue(current, key, itemPath, invalidCode), path: itemPath });
-      addBytes(jsonStringUtf8Bytes(key) + 1, itemPath);
+      entries.push({ value: inspectDataValue(current, key, itemPath, itemSanitizedPath, invalidCode), path: itemPath, sanitizedPath: itemSanitizedPath });
+      addBytes(jsonStringUtf8Bytes(key) + 1, itemPath, itemSanitizedPath);
     }
-    addBytes(2 + (entries.length > 1 ? entries.length - 1 : 0), path);
+    addBytes(2 + (entries.length > 1 ? entries.length - 1 : 0), path, sanitizedPath);
     active.add(current);
     stack.push({ kind: "exit", container: current });
     for (let index = entries.length - 1; index >= 0; index -= 1) {
-      stack.push({ kind: "visit", value: entries[index]!.value, path: entries[index]!.path, depth: nextDepth });
+      stack.push({ kind: "visit", value: entries[index]!.value, path: entries[index]!.path, sanitizedPath: entries[index]!.sanitizedPath, depth: nextDepth });
     }
   }
   return totalBytes;

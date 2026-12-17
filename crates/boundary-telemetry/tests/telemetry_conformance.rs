@@ -976,3 +976,56 @@ fn end_to_end_real_boundary_core_bound_binding() -> TestResult {
 
     Ok(())
 }
+
+#[test]
+fn untrusted_ring_overflow_does_not_poison_trusted_completeness() -> TestResult {
+    let fixture = build_fixture()?;
+    let ring = RingBufferTap::new(2);
+    let mut agg = TelemetryAggregator::new();
+    agg.register_binding_offers(fixture.bound.binding.manifest());
+
+    let trusted_fact = SeamFact::Invoked {
+        header: &fixture.read_internal,
+        certainty: InvocationCertainty::Completed,
+        outcome: SeamOutcome::Returned,
+        elapsed: None,
+        wire_input_bytes: None,
+        wire_output_bytes: None,
+    };
+    ring.on_fact(&trusted_fact);
+    ring.on_fact(&trusted_fact);
+
+    let untrusted_fact = SeamFact::Invoked {
+        header: &fixture.read_untrusted,
+        certainty: InvocationCertainty::Completed,
+        outcome: SeamOutcome::Returned,
+        elapsed: None,
+        wire_input_bytes: None,
+        wire_output_bytes: None,
+    };
+    for _ in 0..20 {
+        ring.on_fact(&untrusted_fact);
+    }
+
+    let batch = ring.drain();
+    assert_eq!(batch.dropped, 20);
+    assert_eq!(batch.dropped_by_tier.get(&TrustTier::Untrusted), Some(&20));
+    assert!(!batch.dropped_by_tier.contains_key(&TrustTier::Internal));
+
+    agg.ingest_batch(&batch);
+    let report = analyze_boundary_debt(&agg.snapshot());
+    assert!(report.completeness.complete);
+    assert_eq!(report.completeness.dropped, 0);
+    assert_eq!(report.completeness.quarantined_dropped, 20);
+    assert!(report.findings.iter().any(|finding| {
+        matches!(
+            finding,
+            DebtFinding::OverbroadProjection {
+                disposition: OverbroadDisposition::CandidateNarrowing,
+                narrowing_candidate: Some(_),
+                ..
+            }
+        )
+    }));
+    Ok(())
+}

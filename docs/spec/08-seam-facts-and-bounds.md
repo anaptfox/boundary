@@ -33,11 +33,15 @@ Wire adapters SHOULD apply raw byte-length rejection (`guardRawWireBytes`)
 before `JSON.parse`: for JavaScript strings, `raw.length > maxPayloadBytes` is
 a sound fast reject because every UTF-16 code unit encodes to at least one
 UTF-8 byte; strings at or below that length are checked for exact UTF-8 byte
-length.
+length. Negative zero (`-0`) normalizes to `0` during portable JSON accounting
+and canonicalization.
 
 ## Fail-closed scoped footprints
 
-Every `{input.path}` placeholder in a declared `reads` or `changes` footprint
+Footprints use `:` as the hierarchy delimiter: a coarser prefix (such as
+`"document"` or `"planet"`) subsumes scoped descendants (`"document:1"`,
+`"planet:cell:alpha"`), while sibling scopes remain disjoint. Every
+`{input.path}` placeholder in a declared `reads` or `changes` footprint
 template MUST reference a required scalar (`string`, `integer`, `number`, or
 `boolean`) property in the interaction's `inputSchema`. Compilation MUST reject
 templates whose placeholders point to missing, optional, nullable, or
@@ -56,7 +60,13 @@ extra required or optional properties that the expected schema forbids.
 
 Static evolution classification (`classifyContractDiff` and
 `classifyProjectionDiff`) is an exhaustive, per-dimension evidence report over
-`modes`, `input`, `output`, `error`, `reads`, `changes`, and `traits`. It MUST:
+`modes`, `input`, `output`, `error`, `reads`, `changes`, and `traits`. It
+covers **declared resource and contract authority** only (not host-internal
+epistemic or guard side channels). Adding a brand-new interaction to a
+Projection (`[] -> ["direct"]`) classifies as `"widened"`, while adding
+`"direct"` mode to an already-projected controlled interaction
+(`["request"] -> ["request", "direct"]` or `["request"] -> ["direct"]`)
+classifies as `"mode-escalated"`. It MUST:
 
 1. keep `verdict` (`"unchanged"`, `"narrowed"`, `"breaking"`, `"indeterminate"`, `"widened"`, `"footprint-expanded"`, `"mode-escalated"`) orthogonal to `callerBreaking: boolean`;
 2. classify every dimension independently without short-circuiting mixed edits;
@@ -109,5 +119,9 @@ portable `BoundaryDebtReport` (version 1) MUST carry explicit completeness
 counts (`observed`, `dropped`, `evicted`, `overflowed`) and raw guardrail
 counts (`unknownCertaintyCount`, `realizationFaultCount`,
 `authorityWideningCount`, `contractChurnCount`) rather than a composite health
-score. Whenever `dropped > 0` or `evicted > 0`, unused-surface findings MUST
-downgrade to `"indeterminate-under-lag"` and withhold narrowing candidates.
+score. Ring-buffer and aggregator drops MUST be isolated per trust tier so
+untrusted overflows cannot poison trusted cohort completeness (`quarantinedDropped`
+is tracked separately from included-tier `dropped`). Whenever `dropped > 0`,
+`evicted > 0`, or `overflowed > 0` for the included tiers, unused-surface
+findings MUST downgrade to `"indeterminate-under-lag"` and withhold narrowing
+candidates.

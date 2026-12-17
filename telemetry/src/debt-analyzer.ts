@@ -144,6 +144,7 @@ export function analyzeBoundaryDebt(
   );
 
   let observed = 0;
+  let dropped = snapshot.unattributedDropped ?? 0;
   let evicted = 0;
   let overflowed = snapshot.tierOverflow;
   let unknownCertaintyCount = 0;
@@ -151,19 +152,37 @@ export function analyzeBoundaryDebt(
 
   for (const tier of included) {
     observed += tier.observed;
+    dropped += tier.dropped ?? 0;
     evicted += tier.evicted;
     overflowed += tier.overflow.total;
     unknownCertaintyCount += tier.unknownCertaintyCount;
     realizationFaultCount += tier.realizationFaultCount;
   }
 
-  const dropped = snapshot.dropped;
+  let quarantinedDropped = 0;
+  const includedSet = new Set(includedTrustTiers);
+  for (const tier of snapshot.tiers) {
+    if (!includedSet.has(tier.trustTier)) {
+      quarantinedDropped += tier.dropped ?? 0;
+    }
+  }
+  // Backwards-safe fallback for manually constructed snapshots without per-tier drop attribution.
+  if (
+    snapshot.unattributedDropped === undefined &&
+    dropped === 0 &&
+    quarantinedDropped === 0 &&
+    snapshot.dropped > 0
+  ) {
+    dropped = snapshot.dropped;
+  }
+
   const complete = dropped === 0 && evicted === 0 && overflowed === 0;
 
   const completeness: DebtCompleteness = Object.freeze({
     complete,
     observed,
     dropped,
+    ...(quarantinedDropped > 0 ? { quarantinedDropped } : {}),
     evicted,
     overflowed,
     includedTrustTiers,
@@ -175,6 +194,7 @@ export function analyzeBoundaryDebt(
     realizationFaultCount,
     authorityWideningCount: snapshot.authorityDiffs.authorityWideningCount,
     contractChurnCount: snapshot.authorityDiffs.contractChurnCount,
+    authorityByVerdict: Object.freeze({ ...snapshot.authorityDiffs.byVerdict }),
   });
 
   const findings: DebtFinding[] = [];
@@ -325,4 +345,54 @@ export function analyzeBoundaryDebt(
     guardrails,
     findings: Object.freeze(findings),
   });
+}
+
+function isNonNegSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Pure-JS runtime type guard validating the version 1 `BoundaryDebtReport` shape. */
+export function isBoundaryDebtReport(value: unknown): value is BoundaryDebtReport {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (record.version !== TELEMETRY_SCHEMA_VERSION) return false;
+  if (!Array.isArray(record.findings)) return false;
+
+  const comp = record.completeness;
+  if (comp === null || typeof comp !== "object" || Array.isArray(comp)) return false;
+  const c = comp as Record<string, unknown>;
+  if (
+    typeof c.complete !== "boolean" ||
+    !isNonNegSafeInt(c.observed) ||
+    !isNonNegSafeInt(c.dropped) ||
+    !isNonNegSafeInt(c.evicted) ||
+    !isNonNegSafeInt(c.overflowed) ||
+    !isNonNegSafeInt(c.excludedUntrustedCount) ||
+    !Array.isArray(c.includedTrustTiers) ||
+    c.includedTrustTiers.some((t) => typeof t !== "string")
+  ) {
+    return false;
+  }
+  if (c.quarantinedDropped !== undefined && !isNonNegSafeInt(c.quarantinedDropped)) {
+    return false;
+  }
+
+  const guard = record.guardrails;
+  if (guard === null || typeof guard !== "object" || Array.isArray(guard)) return false;
+  const g = guard as Record<string, unknown>;
+  if (
+    !isNonNegSafeInt(g.unknownCertaintyCount) ||
+    !isNonNegSafeInt(g.realizationFaultCount) ||
+    !isNonNegSafeInt(g.authorityWideningCount) ||
+    !isNonNegSafeInt(g.contractChurnCount)
+  ) {
+    return false;
+  }
+
+  for (const finding of record.findings) {
+    if (finding === null || typeof finding !== "object" || Array.isArray(finding)) return false;
+    const kind = (finding as Record<string, unknown>).kind;
+    if (typeof kind !== "string" || !Object.hasOwn(FINDING_KIND_RANK, kind)) return false;
+  }
+  return true;
 }

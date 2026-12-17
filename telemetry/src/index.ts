@@ -27,6 +27,7 @@ export {
 
 export {
   analyzeBoundaryDebt,
+  isBoundaryDebtReport,
   type DebtAnalysisOptions,
 } from "./debt-analyzer";
 

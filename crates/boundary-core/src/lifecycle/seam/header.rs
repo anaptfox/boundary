@@ -122,6 +122,16 @@ pub enum InvalidInputRule {
     AllOf,
     /// Negated schema failure (`not`).
     Not,
+    /// Wire payload exceeded `HandoffLimits::max_payload_bytes`.
+    PayloadTooLarge,
+    /// JSON nesting depth exceeded `HandoffLimits::max_json_depth`.
+    PayloadTooDeep,
+    /// Array or object width exceeded `HandoffLimits::max_container_entries`.
+    PayloadContainerTooWide,
+    /// String length exceeded `HandoffLimits::max_string_length`.
+    PayloadStringTooLong,
+    /// Total JSON node count exceeded `HandoffLimits::max_total_nodes`.
+    PayloadTooManyNodes,
     /// Codec or structural boundary rejection without a finer schema keyword.
     Codec,
 }

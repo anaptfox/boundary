@@ -180,6 +180,11 @@ pub(super) fn invalid_input_rule_token(rule: InvalidInputRule) -> String {
         InvalidInputRule::OneOf => Some("oneOf"),
         InvalidInputRule::AllOf => Some("allOf"),
         InvalidInputRule::Not => Some("not"),
+        InvalidInputRule::PayloadTooLarge => Some("payloadTooLarge"),
+        InvalidInputRule::PayloadTooDeep => Some("payloadTooDeep"),
+        InvalidInputRule::PayloadContainerTooWide => Some("payloadContainerTooWide"),
+        InvalidInputRule::PayloadStringTooLong => Some("payloadStringTooLong"),
+        InvalidInputRule::PayloadTooManyNodes => Some("payloadTooManyNodes"),
         InvalidInputRule::Codec => Some("codec"),
         _ => None,
     };

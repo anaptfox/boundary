@@ -131,9 +131,14 @@ export type {
 
 export {
   computeDeclaredEffectClass,
+  dispatchAuditSink,
+  emitSeamTap,
+  handoffBoundsRule,
   isConsequentialSeamFact,
   projectSanitizedSchemaFailure,
+  snapshotAuditSink,
   toInvocationObservation,
+  tryToInvocationObservation,
   type AuditFilter,
   type AuditSink,
   type DeclaredEffectClass,

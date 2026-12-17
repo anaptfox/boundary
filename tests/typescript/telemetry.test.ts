@@ -192,6 +192,7 @@ describe("RingBufferTap", () => {
         buffered: 0,
         dropped: 0,
         droppedSinceLastDrain: 0,
+        droppedByTier: {},
         lagged: false,
       });
     }
@@ -635,6 +636,15 @@ describe("Conformance vector: tests/conformance/v1/debt-report.json", () => {
       realizationFaultCount: 1,
       authorityWideningCount: 1,
       contractChurnCount: 2,
+      authorityByVerdict: {
+        unchanged: 1,
+        narrowed: 1,
+        breaking: 0,
+        indeterminate: 0,
+        widened: 0,
+        "footprint-expanded": 1,
+        "mode-escalated": 0,
+      },
     });
 
     const emittedKinds = new Set(report.findings.map((f) => f.kind));

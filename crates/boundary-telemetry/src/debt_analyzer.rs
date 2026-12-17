@@ -52,8 +52,11 @@ pub struct ReportCompleteness {
     pub complete: bool,
     /// Total seam facts observed across `included_trust_tiers`.
     pub observed: u64,
-    /// Total seam facts dropped upstream before aggregation.
+    /// Total seam facts dropped upstream before aggregation (included tiers + unattributed).
     pub dropped: u64,
+    /// Upstream drops attributed exclusively to quarantined/excluded trust tiers.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub quarantined_dropped: u64,
     /// Total LRU session entries evicted across `included_trust_tiers`.
     pub evicted: u64,
     /// Total bounded map insertions routed to overflow across `included_trust_tiers` and offers.
@@ -212,9 +215,10 @@ pub fn analyze_boundary_debt_with_config(
     let included_trust_tiers: Vec<TrustTier> = included_set.iter().copied().collect();
 
     let mut observed: u64 = 0;
+    let mut dropped: u64 = snapshot.unattributed_dropped;
+    let mut quarantined_dropped: u64 = 0;
     let mut evicted: u64 = 0;
     let mut overflowed: u64 = snapshot.offers_overflow;
-    let mut invocations_overflowed: u64 = 0;
     let mut excluded_untrusted_count: u64 = 0;
     let mut unknown_certainty_count: u64 = 0;
     let mut realization_fault_count: u64 = 0;
@@ -229,16 +233,16 @@ pub fn analyze_boundary_debt_with_config(
 
     for (&tier, bucket) in &snapshot.tiers {
         if !included_set.contains(&tier) {
+            quarantined_dropped = quarantined_dropped.saturating_add(bucket.dropped);
             if tier.is_untrusted() {
                 excluded_untrusted_count = excluded_untrusted_count.saturating_add(bucket.observed);
             }
             continue;
         }
         observed = observed.saturating_add(bucket.observed);
+        dropped = dropped.saturating_add(bucket.dropped);
         evicted = evicted.saturating_add(bucket.evicted);
         overflowed = overflowed.saturating_add(bucket.overflowed);
-        invocations_overflowed =
-            invocations_overflowed.saturating_add(bucket.invocations_overflowed);
         unknown_certainty_count =
             unknown_certainty_count.saturating_add(bucket.unknown_certainty_count);
         realization_fault_count =
@@ -253,49 +257,33 @@ pub fn analyze_boundary_debt_with_config(
         merge_counts(&mut schema_friction, &bucket.schema_friction);
         merge_counts(&mut seam_misses, &bucket.seam_misses);
 
-        for &peak in &bucket.session_peaks {
-            if config.retry_thrash_threshold > 0 && peak >= config.retry_thrash_threshold {
-                thrashing_sessions = thrashing_sessions.saturating_add(1);
-                if peak > peak_thrash {
-                    peak_thrash = peak;
-                }
-            }
-        }
+        update_session_peaks(
+            &bucket.session_peaks,
+            config.retry_thrash_threshold,
+            &mut thrashing_sessions,
+            &mut peak_thrash,
+        );
     }
 
-    let dropped = snapshot.dropped;
+    if dropped == 0 && quarantined_dropped == 0 && snapshot.dropped > 0 {
+        dropped = snapshot.dropped;
+    }
     let complete = dropped == 0 && evicted == 0 && overflowed == 0;
-    let under_lag_or_eviction = dropped > 0 || evicted > 0 || invocations_overflowed > 0;
+    let under_lag_or_eviction = !complete;
 
-    let mut findings = Vec::new();
-    collect_reliability_findings(
+    let findings = collect_all_findings(
+        snapshot,
+        config,
         &invocations,
         &reliability_faults,
         &unknown_by_surface,
-        config.min_reliability_faults,
-        &mut findings,
-    );
-    collect_schema_friction_findings(
         &schema_friction,
-        config.min_schema_friction_count,
-        &mut findings,
+        &seam_misses,
+        thrashing_sessions,
+        peak_thrash,
+        observed.saturating_add(dropped),
+        under_lag_or_eviction,
     );
-    if thrashing_sessions > 0 {
-        findings.push(DebtFinding::RetryThrash {
-            affected_sessions: thrashing_sessions,
-            peak_consecutive_failures: peak_thrash,
-            threshold: config.retry_thrash_threshold,
-        });
-    }
-    collect_unmet_demand_findings(&seam_misses, config.min_unmet_demand_count, &mut findings);
-    if observed.saturating_add(dropped) >= config.min_observations_for_overbroad {
-        collect_overbroad_findings(
-            &snapshot.offers,
-            &invocations,
-            under_lag_or_eviction,
-            &mut findings,
-        );
-    }
 
     BoundaryDebtReport {
         version: TELEMETRY_SCHEMA_VERSION,
@@ -303,6 +291,7 @@ pub fn analyze_boundary_debt_with_config(
             complete,
             observed,
             dropped,
+            quarantined_dropped,
             evicted,
             overflowed,
             included_trust_tiers,
@@ -316,6 +305,76 @@ pub fn analyze_boundary_debt_with_config(
         },
         findings,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_all_findings(
+    snapshot: &TelemetrySnapshot,
+    config: &DebtAnalysisConfig,
+    invocations: &BTreeMap<SurfaceOffer, u64>,
+    reliability_faults: &BTreeMap<SurfaceOffer, u64>,
+    unknown_by_surface: &BTreeMap<SurfaceOffer, u64>,
+    schema_friction: &BTreeMap<SchemaFrictionKey, u64>,
+    seam_misses: &BTreeMap<SeamMissKey, u64>,
+    thrashing_sessions: u64,
+    peak_thrash: u32,
+    total_accounted: u64,
+    under_lag_or_eviction: bool,
+) -> Vec<DebtFinding> {
+    let mut findings = Vec::new();
+    collect_reliability_findings(
+        invocations,
+        reliability_faults,
+        unknown_by_surface,
+        config.min_reliability_faults,
+        &mut findings,
+    );
+    collect_schema_friction_findings(
+        schema_friction,
+        config.min_schema_friction_count,
+        &mut findings,
+    );
+    if thrashing_sessions > 0 {
+        findings.push(DebtFinding::RetryThrash {
+            affected_sessions: thrashing_sessions,
+            peak_consecutive_failures: peak_thrash,
+            threshold: config.retry_thrash_threshold,
+        });
+    }
+    collect_unmet_demand_findings(seam_misses, config.min_unmet_demand_count, &mut findings);
+    if total_accounted >= config.min_observations_for_overbroad {
+        collect_overbroad_findings(
+            &snapshot.offers,
+            invocations,
+            under_lag_or_eviction,
+            &mut findings,
+        );
+    }
+    findings
+}
+
+fn update_session_peaks(
+    peaks: &[u32],
+    threshold: u32,
+    thrashing_sessions: &mut u64,
+    peak_thrash: &mut u32,
+) {
+    if threshold == 0 {
+        return;
+    }
+    for &peak in peaks {
+        if peak >= threshold {
+            *thrashing_sessions = thrashing_sessions.saturating_add(1);
+            if peak > *peak_thrash {
+                *peak_thrash = peak;
+            }
+        }
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 fn merge_counts<K: Ord + Clone>(dst: &mut BTreeMap<K, u64>, src: &BTreeMap<K, u64>) {

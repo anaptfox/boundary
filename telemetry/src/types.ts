@@ -137,6 +137,7 @@ export interface TierOverflowSnapshot {
 export interface TierTelemetrySnapshot {
   readonly trustTier: string;
   readonly observed: number;
+  readonly dropped: number;
   readonly evicted: number;
   readonly overflow: TierOverflowSnapshot;
   readonly unknownCertaintyCount: number;
@@ -164,6 +165,7 @@ export interface TelemetrySnapshot {
   readonly caps: TelemetryCaps;
   readonly observed: number;
   readonly dropped: number;
+  readonly unattributedDropped: number;
   readonly tierOverflow: number;
   readonly authorityDiffs: AuthorityDiffSummary;
   readonly tiers: readonly TierTelemetrySnapshot[];
@@ -247,6 +249,7 @@ export interface DebtCompleteness {
   readonly complete: boolean;
   readonly observed: number;
   readonly dropped: number;
+  readonly quarantinedDropped?: number;
   readonly evicted: number;
   readonly overflowed: number;
   readonly includedTrustTiers: readonly string[];
@@ -258,6 +261,7 @@ export interface DebtGuardrails {
   readonly realizationFaultCount: number;
   readonly authorityWideningCount: number;
   readonly contractChurnCount: number;
+  readonly authorityByVerdict?: AuthorityVerdictCounts;
 }
 
 export interface BoundaryDebtReport {

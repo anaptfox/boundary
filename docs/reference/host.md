@@ -544,7 +544,10 @@ const bound = bindProjection(agentProjection, installation, {
   outputs, declared-error details, denial reasons, or live host `context`.
   `tapTiming` defaults to `"total"` when a `tap` is attached (recording
   `elapsedNs`) and may be set to `"off"` to skip clock reads. Thrown errors are
-  isolated and never alter invocation truth or stall dispatch.
+  isolated and never alter invocation truth or stall dispatch. Pure synchronous
+  kernels may invoke `emitSeamTap(tap, fact)` and sync-fast-path
+  `dispatchAuditSink(audit, fact, context)` directly without allocating a
+  `Promise` when no async sink is attached.
 - **`AuditSink<Context>`** is host-owned and awaited, receiving both the
   `SeamFact` and the exact live invocation `context`. Its `when` filter defaults
   to `"all"` so successful declared reads are not silently omitted; hosts may

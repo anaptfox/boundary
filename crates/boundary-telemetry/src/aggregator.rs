@@ -52,6 +52,7 @@ impl Default for AggregatorLimits {
 #[derive(Clone, Debug)]
 struct TierBucket {
     observed: u64,
+    dropped: u64,
     unknown_certainty_count: u64,
     realization_fault_count: u64,
     invocations: BoundedCounterMap<SurfaceOffer>,
@@ -66,6 +67,7 @@ impl TierBucket {
     fn new(limits: &AggregatorLimits) -> Self {
         Self {
             observed: 0,
+            dropped: 0,
             unknown_certainty_count: 0,
             realization_fault_count: 0,
             invocations: BoundedCounterMap::new(limits.max_surfaces),
@@ -202,6 +204,7 @@ impl TierBucket {
 
         TierSnapshot {
             observed: self.observed,
+            dropped: self.dropped,
             evicted: self.sessions.evicted(),
             overflowed,
             invocations_overflowed: self.invocations.overflow(),
@@ -234,6 +237,8 @@ fn collect_counter_map<K: Clone + Eq + std::hash::Hash + Ord>(
 pub struct TierSnapshot {
     /// Total seam facts observed in this trust tier.
     pub observed: u64,
+    /// Total seam facts dropped upstream attributed to this trust tier.
+    pub dropped: u64,
     /// Cumulative LRU session evictions in this trust tier.
     pub evicted: u64,
     /// Cumulative bounded counter-map overflows across all maps in this trust tier.
@@ -269,6 +274,8 @@ pub struct TelemetrySnapshot {
     pub offers_overflow: u64,
     /// Cumulative facts dropped before ingestion (e.g., from [`RingDrainBatch::dropped`]).
     pub dropped: u64,
+    /// Cumulative upstream drops not attributed to a specific [`TrustTier`].
+    pub unattributed_dropped: u64,
     /// Cumulative host-recorded authority-widening guardrail events.
     pub authority_widening_count: u64,
     /// Cumulative host-recorded contract-churn guardrail events.
@@ -287,6 +294,7 @@ pub struct TelemetryAggregator {
     offers: BTreeSet<SurfaceOffer>,
     offers_overflow: u64,
     dropped: u64,
+    unattributed_dropped: u64,
     authority_widening_count: u64,
     contract_churn_count: u64,
 }
@@ -307,6 +315,7 @@ impl TelemetryAggregator {
             offers: BTreeSet::new(),
             offers_overflow: 0,
             dropped: 0,
+            unattributed_dropped: 0,
             authority_widening_count: 0,
             contract_churn_count: 0,
         }
@@ -351,14 +360,36 @@ impl TelemetryAggregator {
         self.contract_churn_count = self.contract_churn_count.saturating_add(1);
     }
 
-    /// Records facts dropped upstream of this aggregator (for example by a ring buffer).
+    /// Records facts dropped upstream of this aggregator without tier attribution.
     pub fn record_dropped(&mut self, count: u64) {
         self.dropped = self.dropped.saturating_add(count);
+        self.unattributed_dropped = self.unattributed_dropped.saturating_add(count);
     }
 
-    /// Ingests all facts and the dropped count from one [`RingDrainBatch`].
+    /// Records facts dropped upstream attributed to one [`TrustTier`].
+    pub fn record_dropped_for_tier(&mut self, tier: TrustTier, count: u64) {
+        if count == 0 {
+            return;
+        }
+        self.dropped = self.dropped.saturating_add(count);
+        let limits = self.limits;
+        let bucket = self
+            .tiers
+            .entry(tier)
+            .or_insert_with(|| TierBucket::new(&limits));
+        bucket.dropped = bucket.dropped.saturating_add(count);
+    }
+
+    /// Ingests all facts and per-tier dropped counts from one [`RingDrainBatch`].
     pub fn ingest_batch(&mut self, batch: &RingDrainBatch) {
-        self.record_dropped(batch.dropped);
+        let mut attributed: u64 = 0;
+        for (&tier, &count) in &batch.dropped_by_tier {
+            self.record_dropped_for_tier(tier, count);
+            attributed = attributed.saturating_add(count);
+        }
+        if batch.dropped > attributed {
+            self.record_dropped(batch.dropped - attributed);
+        }
         for fact in &batch.facts {
             self.ingest(fact, None);
         }
@@ -408,6 +439,7 @@ impl TelemetryAggregator {
             offers: self.offers.clone(),
             offers_overflow: self.offers_overflow,
             dropped: self.dropped,
+            unattributed_dropped: self.unattributed_dropped,
             authority_widening_count: self.authority_widening_count,
             contract_churn_count: self.contract_churn_count,
         }

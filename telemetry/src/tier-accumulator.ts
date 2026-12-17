@@ -102,6 +102,7 @@ export interface SessionRetryState {
 export interface TierAccumulator {
   readonly trustTier: string;
   observed: number;
+  dropped: number;
   unknownCertaintyCount: number;
   realizationFaultCount: number;
   readonly interactions: BoundedBucketMap<string, MutableInteractionBucket>;
@@ -145,6 +146,7 @@ export function createTierHolder(trustTier: string, caps: TelemetryCaps): TierHo
   const tier: TierAccumulator = {
     trustTier,
     observed: 0,
+    dropped: 0,
     unknownCertaintyCount: 0,
     realizationFaultCount: 0,
     interactions: new BoundedBucketMap<string, MutableInteractionBucket>(
@@ -388,6 +390,7 @@ export function snapshotTier(tier: TierAccumulator): TierTelemetrySnapshot {
   return Object.freeze({
     trustTier: tier.trustTier,
     observed: tier.observed,
+    dropped: tier.dropped,
     evicted: tier.sessions.evicted,
     overflow: Object.freeze({
       interactions: tier.interactions.overflow,

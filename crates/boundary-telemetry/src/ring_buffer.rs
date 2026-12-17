@@ -1,14 +1,14 @@
 //! Non-blocking fixed-capacity ring buffer tap for zero-payload [`SeamFact`]s.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{
         Arc, Mutex, PoisonError, TryLockError,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-use boundary_core::lifecycle::{OwnedSeamFact, SeamFact, SeamTap};
+use boundary_core::lifecycle::{OwnedSeamFact, SeamFact, SeamTap, TrustTier};
 use serde::{Deserialize, Serialize};
 
 /// Default capacity for [`RingBufferTap`] when constructed via [`Default`].
@@ -55,6 +55,8 @@ pub struct RingDrainBatch {
     pub facts: Vec<OwnedSeamFact>,
     /// Number of facts dropped since the previous drain due to ring overflow, zero capacity, or contention.
     pub dropped: u64,
+    /// Per-trust-tier breakdown of attributed drops since the previous drain.
+    pub dropped_by_tier: BTreeMap<TrustTier, u64>,
     /// Total facts accounted for in this drain window (`facts.len() + dropped`).
     pub observed: u64,
 }
@@ -80,37 +82,94 @@ struct RingState {
     drained: u64,
     dropped: u64,
     dropped_since_drain: u64,
+    dropped_by_tier_since_drain: BTreeMap<TrustTier, u64>,
 }
 
 #[derive(Debug)]
 struct RingBufferInner {
     capacity: usize,
     state: Mutex<RingState>,
-    contention_dropped: AtomicU64,
+    contention_dropped_internal: AtomicU64,
+    contention_dropped_authenticated: AtomicU64,
+    contention_dropped_untrusted: AtomicU64,
+}
+
+fn fact_tier(fact: &SeamFact<'_>) -> TrustTier {
+    match fact {
+        SeamFact::Invoked { header, .. } => header.trust_tier(),
+        SeamFact::SeamMiss { trust_tier, .. } => *trust_tier,
+    }
+}
+
+fn owned_fact_tier(fact: &OwnedSeamFact) -> TrustTier {
+    match fact {
+        OwnedSeamFact::Invoked { header, .. } => header.trust_tier(),
+        OwnedSeamFact::SeamMiss { trust_tier, .. } => *trust_tier,
+    }
 }
 
 impl RingBufferInner {
-    fn fold_contention_locked(&self, guard: &mut RingState) {
-        let extra = self.contention_dropped.swap(0, Ordering::AcqRel);
+    fn fold_tier_contention(guard: &mut RingState, tier: TrustTier, extra: u64) {
         if extra > 0 {
             guard.observed = guard.observed.saturating_add(extra);
             guard.dropped = guard.dropped.saturating_add(extra);
             guard.dropped_since_drain = guard.dropped_since_drain.saturating_add(extra);
+            let entry = guard.dropped_by_tier_since_drain.entry(tier).or_insert(0);
+            *entry = entry.saturating_add(extra);
         }
+    }
+
+    fn fold_contention_locked(&self, guard: &mut RingState) {
+        Self::fold_tier_contention(
+            guard,
+            TrustTier::Internal,
+            self.contention_dropped_internal.swap(0, Ordering::AcqRel),
+        );
+        Self::fold_tier_contention(
+            guard,
+            TrustTier::Authenticated,
+            self.contention_dropped_authenticated
+                .swap(0, Ordering::AcqRel),
+        );
+        Self::fold_tier_contention(
+            guard,
+            TrustTier::Untrusted,
+            self.contention_dropped_untrusted.swap(0, Ordering::AcqRel),
+        );
+    }
+
+    fn record_tier_drop(guard: &mut RingState, tier: TrustTier) {
+        guard.dropped = guard.dropped.saturating_add(1);
+        guard.dropped_since_drain = guard.dropped_since_drain.saturating_add(1);
+        let entry = guard.dropped_by_tier_since_drain.entry(tier).or_insert(0);
+        *entry = entry.saturating_add(1);
     }
 
     fn push_locked(&self, guard: &mut RingState, fact: &SeamFact<'_>) {
         self.fold_contention_locked(guard);
         guard.observed = guard.observed.saturating_add(1);
         if self.capacity == 0 {
-            guard.dropped = guard.dropped.saturating_add(1);
-            guard.dropped_since_drain = guard.dropped_since_drain.saturating_add(1);
+            Self::record_tier_drop(guard, fact_tier(fact));
             return;
         }
         if guard.buf.len() >= self.capacity {
-            let _ = guard.buf.pop_front();
-            guard.dropped = guard.dropped.saturating_add(1);
-            guard.dropped_since_drain = guard.dropped_since_drain.saturating_add(1);
+            // Drop-newest when untrusted would otherwise evict a trusted slot;
+            // otherwise drop-oldest and attribute to the evicted fact's tier.
+            let incoming_tier = fact_tier(fact);
+            if incoming_tier.is_untrusted()
+                && guard
+                    .buf
+                    .front()
+                    .is_some_and(|oldest| !owned_fact_tier(oldest).is_untrusted())
+            {
+                Self::record_tier_drop(guard, incoming_tier);
+                return;
+            }
+            if let Some(evicted) = guard.buf.pop_front() {
+                Self::record_tier_drop(guard, owned_fact_tier(&evicted));
+            } else {
+                Self::record_tier_drop(guard, incoming_tier);
+            }
         }
         guard.buf.push_back(fact.to_owned());
     }
@@ -148,8 +207,11 @@ impl RingBufferTap {
                     drained: 0,
                     dropped: 0,
                     dropped_since_drain: 0,
+                    dropped_by_tier_since_drain: BTreeMap::new(),
                 }),
-                contention_dropped: AtomicU64::new(0),
+                contention_dropped_internal: AtomicU64::new(0),
+                contention_dropped_authenticated: AtomicU64::new(0),
+                contention_dropped_untrusted: AtomicU64::new(0),
             }),
         }
     }
@@ -179,11 +241,13 @@ impl RingBufferTap {
 
         let dropped = guard.dropped_since_drain;
         guard.dropped_since_drain = 0;
+        let dropped_by_tier = std::mem::take(&mut guard.dropped_by_tier_since_drain);
 
         let observed = drained_now.saturating_add(dropped);
         RingDrainBatch {
             facts,
             dropped,
+            dropped_by_tier,
             observed,
         }
     }
@@ -224,9 +288,23 @@ impl SeamTap for RingBufferTap {
                 let mut guard = poisoned.into_inner();
                 self.inner.push_locked(&mut guard, fact);
             }
-            Err(TryLockError::WouldBlock) => {
-                self.inner.contention_dropped.fetch_add(1, Ordering::AcqRel);
-            }
+            Err(TryLockError::WouldBlock) => match fact_tier(fact) {
+                TrustTier::Internal => {
+                    self.inner
+                        .contention_dropped_internal
+                        .fetch_add(1, Ordering::AcqRel);
+                }
+                TrustTier::Authenticated => {
+                    self.inner
+                        .contention_dropped_authenticated
+                        .fetch_add(1, Ordering::AcqRel);
+                }
+                _ => {
+                    self.inner
+                        .contention_dropped_untrusted
+                        .fetch_add(1, Ordering::AcqRel);
+                }
+            },
         }
     }
 }

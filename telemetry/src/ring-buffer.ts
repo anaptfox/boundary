@@ -1,4 +1,5 @@
 import type { SeamFact, SeamTap } from "@foxworth/boundary";
+import { DEFAULT_TRUST_TIER } from "./types";
 
 export const DEFAULT_RING_BUFFER_CAPACITY = 4096;
 
@@ -16,12 +17,14 @@ export interface RingBufferStats {
   readonly buffered: number;
   readonly dropped: number;
   readonly droppedSinceLastDrain: number;
+  readonly droppedByTier: Readonly<Record<string, number>>;
   readonly lagged: boolean;
 }
 
 export interface RingDrainBatch {
   readonly facts: readonly SeamFact[];
   readonly dropped: number;
+  readonly droppedByTier?: Readonly<Record<string, number>>;
   readonly lagged: boolean;
   readonly stats: RingBufferStats;
 }
@@ -64,6 +67,26 @@ export function createRingBufferTap(options: RingBufferTapOptions = {}): RingBuf
   let drained = 0;
   let dropped = 0;
   let droppedSinceLastDrain = 0;
+  const droppedByTier = new Map<string, number>();
+  const droppedByTierSinceLastDrain = new Map<string, number>();
+
+  const tierOf = (fact: SeamFact): string => {
+    const raw = fact.kind === "invoked" ? fact.header.trustTier : fact.trustTier;
+    return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : DEFAULT_TRUST_TIER;
+  };
+
+  const freezeCounts = (source: ReadonlyMap<string, number>): Readonly<Record<string, number>> => {
+    const out: Record<string, number> = Object.create(null) as Record<string, number>;
+    for (const [key, value] of source.entries()) {
+      out[key] = value;
+    }
+    return Object.freeze(out);
+  };
+
+  const recordTierDrop = (tier: string): void => {
+    droppedByTier.set(tier, (droppedByTier.get(tier) ?? 0) + 1);
+    droppedByTierSinceLastDrain.set(tier, (droppedByTierSinceLastDrain.get(tier) ?? 0) + 1);
+  };
 
   const readStats = (): RingBufferStats =>
     Object.freeze({
@@ -73,6 +96,7 @@ export function createRingBufferTap(options: RingBufferTapOptions = {}): RingBuf
       buffered: count,
       dropped,
       droppedSinceLastDrain,
+      droppedByTier: freezeCounts(droppedByTier),
       lagged: dropped > 0,
     });
 
@@ -87,8 +111,12 @@ export function createRingBufferTap(options: RingBufferTapOptions = {}): RingBuf
     dropped += 1;
     droppedSinceLastDrain += 1;
     if (dropPolicy === "drop-oldest") {
+      const evicted = slots[head];
+      recordTierDrop(evicted !== undefined ? tierOf(evicted) : tierOf(fact));
       slots[head] = fact;
       head = (head + 1) % capacity;
+    } else {
+      recordTierDrop(tierOf(fact));
     }
   };
 
@@ -113,10 +141,13 @@ export function createRingBufferTap(options: RingBufferTapOptions = {}): RingBuf
 
     const batchDropped = droppedSinceLastDrain;
     droppedSinceLastDrain = 0;
+    const batchDroppedByTier = freezeCounts(droppedByTierSinceLastDrain);
+    droppedByTierSinceLastDrain.clear();
 
     return Object.freeze({
       facts: Object.freeze(facts),
       dropped: batchDropped,
+      droppedByTier: batchDroppedByTier,
       lagged: batchDropped > 0,
       stats: readStats(),
     });
@@ -130,6 +161,8 @@ export function createRingBufferTap(options: RingBufferTapOptions = {}): RingBuf
     drained = 0;
     dropped = 0;
     droppedSinceLastDrain = 0;
+    droppedByTier.clear();
+    droppedByTierSinceLastDrain.clear();
   };
 
   return Object.freeze({
