@@ -2,6 +2,7 @@ use super::{
     HandoffDiagnosticCode, HandoffError, HandoffFaultCause, HandoffInvocation, HandoffOutcome,
     HandoffResult, HandoffValidationIssue,
 };
+use crate::handoff::bounds::{HandoffBoundsError, HandoffLimits, guard_untrusted_value};
 use crate::{
     InteractionId,
     lifecycle::{
@@ -10,10 +11,13 @@ use crate::{
     },
 };
 
-pub(crate) fn validate_invocation<'a>(
+pub(crate) fn validate_invocation_with_limits<'a>(
     manifest: &'a BindingManifest,
     invocation: &HandoffInvocation,
+    limits: HandoffLimits,
 ) -> Result<&'a BoundInteraction, HandoffError> {
+    guard_untrusted_value(&invocation.input, limits)
+        .map_err(|error| bounds_failure(error, "invocation.input"))?;
     validate_pins(
         manifest,
         &invocation.binding_digest,
@@ -58,6 +62,15 @@ pub(crate) fn validate_outcome(
     manifest: &BindingManifest,
     outcome: &HandoffOutcome,
 ) -> Result<(), HandoffError> {
+    validate_outcome_with_limits(manifest, outcome, HandoffLimits::DEFAULT)
+}
+
+pub(crate) fn validate_outcome_with_limits(
+    manifest: &BindingManifest,
+    outcome: &HandoffOutcome,
+    limits: HandoffLimits,
+) -> Result<(), HandoffError> {
+    guard_result_bounds(&outcome.result, limits)?;
     validate_pins(manifest, &outcome.binding_digest, &outcome.installation_id)?;
     let interaction = manifest_interaction(manifest, &outcome.interaction_id, outcome.mode)?;
     if interaction.expected_contract_digest() != &outcome.expected_contract_digest
@@ -233,6 +246,95 @@ fn fault_is_legal(
                         InvocationCertainty::NotStarted | InvocationCertainty::NotCompleted
                     ))
         }
+    }
+}
+
+fn guard_result_bounds(result: &HandoffResult, limits: HandoffLimits) -> Result<(), HandoffError> {
+    match result {
+        HandoffResult::Returned { value } => guard_untrusted_value(value, limits)
+            .map_err(|error| bounds_failure(error, "result.value")),
+        HandoffResult::DeclaredError { code, details } => {
+            guard_str_len(code, limits, "result.code")?;
+            guard_untrusted_value(details, limits)
+                .map_err(|error| bounds_failure(error, "result.details"))
+        }
+        HandoffResult::Proposed { proposal } => guard_untrusted_value(proposal, limits)
+            .map_err(|error| bounds_failure(error, "result.proposal")),
+        HandoffResult::Denied { code } => guard_str_len(code, limits, "result.code"),
+        HandoffResult::Fault { issues, .. } => {
+            if issues.len() > limits.max_container_entries() {
+                return Err(bounds_failure(
+                    HandoffBoundsError::PayloadContainerTooWide {
+                        actual: issues.len(),
+                        limit: limits.max_container_entries(),
+                    },
+                    "result.issues",
+                ));
+            }
+            for issue in issues {
+                guard_str_len(issue.path(), limits, "result.issues")?;
+                guard_str_len(issue.message(), limits, "result.issues")?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn guard_str_len(
+    value: &str,
+    limits: HandoffLimits,
+    path: &'static str,
+) -> Result<(), HandoffError> {
+    if value.len() > limits.max_string_length() {
+        return Err(bounds_failure(
+            HandoffBoundsError::PayloadStringTooLong {
+                actual: value.len(),
+                limit: limits.max_string_length(),
+            },
+            path,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn bounds_failure(error: HandoffBoundsError, path: &'static str) -> HandoffError {
+    match error {
+        HandoffBoundsError::PayloadTooLarge { .. } => HandoffError {
+            code: HandoffDiagnosticCode::PayloadTooLarge,
+            path,
+            message: "payload exceeds max_payload_bytes",
+        },
+        HandoffBoundsError::PayloadTooDeep { .. } => HandoffError {
+            code: HandoffDiagnosticCode::PayloadTooDeep,
+            path,
+            message: "payload exceeds max_json_depth",
+        },
+        HandoffBoundsError::PayloadContainerTooWide { .. } => HandoffError {
+            code: HandoffDiagnosticCode::PayloadContainerTooWide,
+            path,
+            message: "payload exceeds max_container_entries",
+        },
+        HandoffBoundsError::PayloadStringTooLong { .. } => HandoffError {
+            code: HandoffDiagnosticCode::PayloadStringTooLong,
+            path,
+            message: "payload exceeds max_string_length",
+        },
+        HandoffBoundsError::PayloadTooManyNodes { .. } => HandoffError {
+            code: HandoffDiagnosticCode::PayloadTooManyNodes,
+            path,
+            message: "payload exceeds max_total_nodes",
+        },
+        HandoffBoundsError::InvalidLimits { .. } | HandoffBoundsError::InvalidJson => {
+            invalid_envelope(path)
+        }
+    }
+}
+
+pub(super) fn invalid_envelope(path: &'static str) -> HandoffError {
+    HandoffError {
+        code: HandoffDiagnosticCode::InvalidEnvelope,
+        path,
+        message: "envelope JSON or protocol version is invalid",
     }
 }
 

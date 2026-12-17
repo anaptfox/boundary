@@ -3,9 +3,10 @@ use std::{error::Error, future::Future};
 use serde_json::Value;
 use thiserror::Error;
 
+use super::bounds::HandoffLimits;
 use super::protocol::{
-    HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffResult, validate_outcome,
-    validate_response,
+    HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffResult,
+    validate_outcome_with_limits, validate_response,
 };
 use crate::lifecycle::{
     BindingManifest, BoundInteraction, InteractionMode, InvocationCertainty, ProjectionHandle,
@@ -127,16 +128,41 @@ impl RemoteRequestError {
 pub struct RemoteCaller<T> {
     manifest: BindingManifest,
     transport: T,
+    limits: HandoffLimits,
 }
 
 impl<T> RemoteCaller<T> {
-    /// Pins a validated Binding manifest and transport.
+    /// Pins a validated Binding manifest and transport under [`HandoffLimits::DEFAULT`].
     #[must_use]
     pub const fn new(manifest: BindingManifest, transport: T) -> Self {
+        Self::new_with_limits(manifest, transport, HandoffLimits::DEFAULT)
+    }
+
+    /// Pins a validated Binding manifest and transport with explicit [`HandoffLimits`].
+    #[must_use]
+    pub const fn new_with_limits(
+        manifest: BindingManifest,
+        transport: T,
+        limits: HandoffLimits,
+    ) -> Self {
         Self {
             manifest,
             transport,
+            limits,
         }
+    }
+
+    /// Overrides the structural bounds enforced on untrusted remote responses.
+    #[must_use]
+    pub const fn with_limits(mut self, limits: HandoffLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Returns the structural bounds enforced on untrusted remote responses.
+    #[must_use]
+    pub const fn limits(&self) -> HandoffLimits {
+        self.limits
     }
 
     /// Returns the exact pinned remote handshake.
@@ -179,7 +205,7 @@ impl<T: HandoffTransport> RemoteCaller<T> {
             .await
             .map_err(RemoteCallError::Transport)?;
         validate_response(&invocation, &outcome)
-            .and_then(|()| validate_outcome(&self.manifest, &outcome))
+            .and_then(|()| validate_outcome_with_limits(&self.manifest, &outcome, self.limits))
             .map_err(|_| RemoteCallError::InvalidOutcome)?;
         let certainty = outcome.certainty();
         match outcome.into_result() {
@@ -226,7 +252,7 @@ impl<T: HandoffTransport> RemoteCaller<T> {
             .await
             .map_err(RemoteRequestError::Transport)?;
         validate_response(&invocation, &outcome)
-            .and_then(|()| validate_outcome(&self.manifest, &outcome))
+            .and_then(|()| validate_outcome_with_limits(&self.manifest, &outcome, self.limits))
             .map_err(|_| RemoteRequestError::InvalidOutcome)?;
         let certainty = outcome.certainty();
         match outcome.into_result() {

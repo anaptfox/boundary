@@ -2,6 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+use super::bounds::{HandoffLimits, parse_bounded_json};
 use crate::{ContractDigest, InteractionId};
 
 use crate::lifecycle::{
@@ -11,10 +12,11 @@ use crate::lifecycle::{
 
 mod validation;
 
+use validation::{bounds_failure, invalid_envelope, manifest_interaction, validate_result};
 pub(crate) use validation::{
-    input_is_valid, validate_invocation, validate_outcome, validate_response,
+    input_is_valid, validate_invocation_with_limits, validate_outcome,
+    validate_outcome_with_limits, validate_response,
 };
-use validation::{manifest_interaction, validate_result};
 
 /// Stable public diagnostic category for rejected Handoff data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,6 +38,16 @@ pub enum HandoffDiagnosticCode {
     StaleRealization,
     /// Returned portable data violates a pinned contract.
     InvalidOutcome,
+    /// Raw wire payload exceeded `max_payload_bytes`.
+    PayloadTooLarge,
+    /// JSON nesting depth exceeded `max_json_depth`.
+    PayloadTooDeep,
+    /// A JSON object or array exceeded `max_container_entries`.
+    PayloadContainerTooWide,
+    /// A JSON string value or object key exceeded `max_string_length`.
+    PayloadStringTooLong,
+    /// Total JSON value nodes exceeded `max_total_nodes`.
+    PayloadTooManyNodes,
 }
 
 /// Sanitized failure from validating untrusted Handoff data.
@@ -184,6 +196,50 @@ impl HandoffInvocation {
         Ok(Self::from_interaction(manifest, interaction, input))
     }
 
+    /// Parses an untrusted wire invocation from UTF-8 bytes under [`HandoffLimits::DEFAULT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when structural bounds, JSON syntax, or envelope laws fail.
+    pub fn from_wire_bytes(raw: &[u8]) -> Result<Self, HandoffError> {
+        Self::from_wire_bytes_with_limits(raw, HandoffLimits::DEFAULT)
+    }
+
+    /// Parses an untrusted wire invocation from UTF-8 bytes under explicit [`HandoffLimits`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when structural bounds, JSON syntax, or envelope laws fail.
+    pub fn from_wire_bytes_with_limits(
+        raw: &[u8],
+        limits: HandoffLimits,
+    ) -> Result<Self, HandoffError> {
+        let value =
+            parse_bounded_json(raw, limits).map_err(|error| bounds_failure(error, "invocation"))?;
+        serde_json::from_value(value).map_err(|_| invalid_envelope("invocation"))
+    }
+
+    /// Parses an untrusted wire invocation from a UTF-8 string under [`HandoffLimits::DEFAULT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when structural bounds, JSON syntax, or envelope laws fail.
+    pub fn from_wire_str(raw: &str) -> Result<Self, HandoffError> {
+        Self::from_wire_bytes(raw.as_bytes())
+    }
+
+    /// Parses an untrusted wire invocation from a UTF-8 string under explicit [`HandoffLimits`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when structural bounds, JSON syntax, or envelope laws fail.
+    pub fn from_wire_str_with_limits(
+        raw: &str,
+        limits: HandoffLimits,
+    ) -> Result<Self, HandoffError> {
+        Self::from_wire_bytes_with_limits(raw.as_bytes(), limits)
+    }
+
     pub(super) fn from_interaction(
         manifest: &BindingManifest,
         interaction: &BoundInteraction,
@@ -295,6 +351,50 @@ impl HandoffOutcome {
             certainty,
             result,
         })
+    }
+
+    /// Parses an untrusted wire outcome from UTF-8 bytes under [`HandoffLimits::DEFAULT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when structural bounds, JSON syntax, or envelope laws fail.
+    pub fn from_wire_bytes(raw: &[u8]) -> Result<Self, HandoffError> {
+        Self::from_wire_bytes_with_limits(raw, HandoffLimits::DEFAULT)
+    }
+
+    /// Parses an untrusted wire outcome from UTF-8 bytes under explicit [`HandoffLimits`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when structural bounds, JSON syntax, or envelope laws fail.
+    pub fn from_wire_bytes_with_limits(
+        raw: &[u8],
+        limits: HandoffLimits,
+    ) -> Result<Self, HandoffError> {
+        let value =
+            parse_bounded_json(raw, limits).map_err(|error| bounds_failure(error, "outcome"))?;
+        serde_json::from_value(value).map_err(|_| invalid_envelope("outcome"))
+    }
+
+    /// Parses an untrusted wire outcome from a UTF-8 string under [`HandoffLimits::DEFAULT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when structural bounds, JSON syntax, or envelope laws fail.
+    pub fn from_wire_str(raw: &str) -> Result<Self, HandoffError> {
+        Self::from_wire_bytes(raw.as_bytes())
+    }
+
+    /// Parses an untrusted wire outcome from a UTF-8 string under explicit [`HandoffLimits`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when structural bounds, JSON syntax, or envelope laws fail.
+    pub fn from_wire_str_with_limits(
+        raw: &str,
+        limits: HandoffLimits,
+    ) -> Result<Self, HandoffError> {
+        Self::from_wire_bytes_with_limits(raw.as_bytes(), limits)
     }
 
     /// Returns the execution certainty carried by this outcome.
