@@ -6,12 +6,36 @@
     "codePrefixes": ["STALE_"],
     "codes": [
       "INTERACTION_NOT_EXPOSED",
-      "MODE_NOT_EXPOSED",
-      "CONTROL_PRECONDITION_FAILED",
-      "CONTROL_IDEMPOTENCY_CONFLICT"
+      "MODE_NOT_EXPOSED"
     ],
     "otherwise": 400
   },
+  "requestOutcomeConflictMappings": [
+    {
+      "controlErrorCode": "CONTROL_IDEMPOTENCY_CONFLICT",
+      "outcomeResultKind": "fault",
+      "outcomeCause": "idempotency-conflict",
+      "certainty": "not-started",
+      "httpStatus": 409,
+      "dispatched": true
+    },
+    {
+      "controlErrorCode": "CONTROL_IDEMPOTENCY_FENCED",
+      "outcomeResultKind": "fault",
+      "outcomeCause": "idempotency-fenced",
+      "certainty": "not-started",
+      "httpStatus": 409,
+      "dispatched": true
+    },
+    {
+      "controlErrorCode": "CONTROL_PRECONDITION_FAILED",
+      "outcomeResultKind": "fault",
+      "outcomeCause": "precondition-failed",
+      "certainty": "not-started",
+      "httpStatus": 409,
+      "dispatched": true
+    }
+  ],
   "diagnosticCodes": [
     {
       "code": "STALE_BINDING",
@@ -62,24 +86,6 @@
       "code": "MODE_NOT_EXPOSED",
       "kind": "protocol",
       "path": "invocation.mode",
-      "isConflict": true,
-      "httpStatus": 409,
-      "certainty": "not-started",
-      "dispatched": false
-    },
-    {
-      "code": "CONTROL_PRECONDITION_FAILED",
-      "kind": "protocol",
-      "path": "invocation.requestMeta.preconditions",
-      "isConflict": true,
-      "httpStatus": 409,
-      "certainty": "not-started",
-      "dispatched": false
-    },
-    {
-      "code": "CONTROL_IDEMPOTENCY_CONFLICT",
-      "kind": "protocol",
-      "path": "invocation.requestMeta.idempotencyKey",
       "isConflict": true,
       "httpStatus": 409,
       "certainty": "not-started",
@@ -152,23 +158,23 @@
       "envelope": {
         "error": {
           "kind": "protocol",
-          "code": "UNSUPPORTED_VERSION",
-          "path": "invocation.version",
+          "code": "INVALID_INVOCATION",
+          "path": "invocation",
           "issues": [
-            { "path": "invocation.version", "message": "expected version 1" },
-            { "path": "invocation.requestMeta", "message": "requestMeta is not permitted on direct invocations" }
+            { "path": "invocation.requestMeta", "message": "requestMeta is not permitted on direct invocations" },
+            { "path": "invocation.bindingDigest", "message": "bindingDigest must be a valid sha256 digest" }
           ],
           "message": "The version 1 Handoff invocation was rejected."
         }
       },
       "expected": {
-        "code": "UNSUPPORTED_VERSION",
-        "path": "invocation.version",
+        "code": "INVALID_INVOCATION",
+        "path": "invocation",
         "isConflict": false,
         "certainty": "not-started",
         "issues": [
-          { "path": "invocation.version", "message": "expected version 1" },
-          { "path": "invocation.requestMeta", "message": "requestMeta is not permitted on direct invocations" }
+          { "path": "invocation.requestMeta", "message": "requestMeta is not permitted on direct invocations" },
+          { "path": "invocation.bindingDigest", "message": "bindingDigest must be a valid sha256 digest" }
         ]
       }
     },
@@ -242,9 +248,9 @@
       "wireRejection": {
         "kind": "internal",
         "code": "REMOTE_EXECUTION_FAILED",
-        "path": null,
         "message": "The interaction could not be completed."
       },
+      "expectedPathOmitted": true,
       "expectedClientVariant": "TransportFault",
       "expectedCertainty": "unknown"
     }

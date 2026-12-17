@@ -223,13 +223,13 @@ where
         }
     }
 
-    pub(super) fn now(&self) -> Result<Timestamp, ControlError> {
+    fn now(&self) -> Result<Timestamp, ControlError> {
         self.clock
             .now()
             .map_err(|error| ControlError::Clock(error.to_string()))
     }
 
-    pub(super) fn next_id(&mut self, kind: IdKind) -> Result<String, ControlError> {
+    fn next_id(&mut self, kind: IdKind) -> Result<String, ControlError> {
         self.ids
             .next_id(kind)
             .map_err(|error| ControlError::IdSource(error.to_string()))

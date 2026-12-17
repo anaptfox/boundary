@@ -32,7 +32,9 @@ per selected mode. It MUST NOT span Installations, mutate, or silently rebind.
 the Binding controller. Revocation MUST be idempotent and checked together with
 `isRevoked(context)` pre-admit (before admission), inter-stage and post-admit
 (after awaited admission), and synchronously pre-dispatch immediately before
-calling the realization. It cannot cancel work that already started.
+calling the realization. If `isRevoked(context)` throws, the host MUST fail
+closed as revoked (`certainty: "not-started"`). It cannot cancel work that
+already started.
 
 A restriction MUST select only parent interaction IDs, exact expected contracts,
 arities, and modes, retain exact actual realization pins, and obey inherited
@@ -88,26 +90,32 @@ duplicate those laws.
 
 ## Protocol rejections
 
-When a receiver rejects an invocation before producing an outcome (including
-pin/version/limit checks, invalid `requestMeta`, or pre-proposal Control
-rejections such as `CONTROL_IDEMPOTENCY_CONFLICT` and
-`CONTROL_PRECONDITION_FAILED`), it MUST surface a transport-neutral protocol
-rejection carrying:
+When a receiver rejects an invocation **before** dispatch and before producing
+an outcome (including pin/version/limit checks and invalid `requestMeta` syntax
+or `requestMeta` supplied on `mode === "direct"`), it MUST surface a
+transport-neutral protocol rejection. On the wire, a structured rejection
+carries `code` (exact Boundary diagnostic code), `path` (non-secret portable
+location string, omitted on `internal` failures), and optional `issues` (array
+of `{ path, message }` validation evidence). Clients derive:
 
-- `code`: exact Boundary diagnostic code;
-- `certainty`: `"not-started"`;
-- `path`: non-secret portable location string;
-- optional `issues`: frozen array of `{ path, message }` validation evidence; and
-- `isConflict`: boolean conflict classification (true for `STALE_*`,
-  `INTERACTION_NOT_EXPOSED`, `MODE_NOT_EXPOSED`, `CONTROL_IDEMPOTENCY_CONFLICT`,
-  and `CONTROL_PRECONDITION_FAILED`).
+- `certainty`: `"not-started"` for every validated protocol rejection; and
+- `isConflict`: `true` for pin/surface staleness codes (`STALE_*`,
+  `INTERACTION_NOT_EXPOSED`, `MODE_NOT_EXPOSED`), `false` otherwise.
 
+Clients MUST accept forward-compatible unknown diagnostic codes (such as
+`STALE_TENANT`) without collapsing them or degrading `certainty` to `unknown`.
 Non-HTTP couriers (IPC, mailboxes, WebSockets, P2P streams) and Rust
 `HandoffTransport` implementations MUST preserve exact Boundary diagnostic codes
 and `certainty: "not-started"` across the transport seam rather than degrading
 recognized protocol rejections into `unknown` transport faults or conflating
 them with HTTP `400`/`409` framing. HTTP status mapping is specified separately in
 [section 6](./06-http-framing.md).
+
+Post-dispatch request-mode rejections (idempotency conflicts, fenced
+`not-applied` keys, and commit-time precondition failures) are typed `fault`
+outcomes with `certainty: "not-started"` (`idempotency-conflict`,
+`idempotency-fenced`, `precondition-failed`), not pre-dispatch protocol
+rejections.
 
 ## Outcome and certainty
 

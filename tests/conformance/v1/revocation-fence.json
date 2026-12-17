@@ -64,6 +64,19 @@
       }
     ]
   },
+  "revocationKeyValidation": {
+    "maxBytes": 256,
+    "charset": "printable-non-whitespace-ascii",
+    "codePointRange": ["0x21", "0x7E"],
+    "hostDerivedOnly": true,
+    "cases": [
+      { "name": "valid-root-key", "value": "root:agent-alpha", "valid": true },
+      { "name": "empty-string", "value": "", "valid": false, "code": "CONTROL_INVALID_REVOCATION_KEY", "certainty": "not-started" },
+      { "name": "embedded-whitespace", "value": "root alpha", "valid": false, "code": "CONTROL_INVALID_REVOCATION_KEY", "certainty": "not-started" },
+      { "name": "non-ascii", "value": "root-α", "valid": false, "code": "CONTROL_INVALID_REVOCATION_KEY", "certainty": "not-started" },
+      { "name": "oversized-257-bytes", "repeat": { "char": "r", "count": 257 }, "valid": false, "code": "CONTROL_INVALID_REVOCATION_KEY", "certainty": "not-started" }
+    ]
+  },
   "threeTierSeparation": [
     {
       "name": "binding-revocation-disables-surface-and-children-but-preserves-control-records",
@@ -89,22 +102,24 @@
       "revokedKey": "root-A",
       "siblingKeyOnSameBinding": "root-X",
       "delegationChain": ["root-A", "hop-1-B", "hop-2-C"],
+      "descendantPinnedRevocationKey": "root-A",
       "preFenceInFlightAttemptIds": ["attempt-in-flight-1", "attempt-in-flight-2"],
       "effects": {
-        "rootDirect": { "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
-        "descendantHop2Direct": { "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
-        "descendantHop2Request": { "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
-        "approveUnderRevokedKey": { "allowed": false, "certainty": "not-started" },
-        "grantUnderRevokedKey": { "allowed": false, "certainty": "not-started" },
-        "preAttemptExecuteUnderRevokedKey": { "allowed": false, "certainty": "not-started", "attemptsCreated": 0, "applyCalls": 0 },
+        "bindingSeamRootDirect": { "seam": "binding.isRevoked", "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "bindingSeamDescendantHop2Direct": { "seam": "binding.isRevoked", "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "bindingSeamDescendantHop2Request": { "seam": "binding.isRevoked", "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "controlSeamApproveUnderRevokedKey": { "seam": "control.isRevoked", "allowed": false, "certainty": "not-started" },
+        "controlSeamGrantUnderRevokedKey": { "seam": "control.isRevoked", "allowed": false, "certainty": "not-started" },
+        "controlSeamPreAttemptExecuteUnderRevokedKey": { "seam": "control.isRevoked", "allowed": false, "certainty": "not-started", "attemptsCreated": 0, "applyCalls": 0 },
         "siblingRootOnSameBinding": { "allowed": true, "certainty": "completed", "dispatches": 1 },
         "fenceBound": {
-          "returnedAttemptIds": ["attempt-in-flight-1", "attempt-in-flight-2"],
+          "upperBoundAttemptIds": ["attempt-in-flight-1", "attempt-in-flight-2"],
           "postFenceNewAdmissions": 0,
-          "residualCommitsSubsetOfReturnedIds": true
+          "residualCommitsSubsetOfUpperBoundIds": true
         },
-        "reconcileUncertainCompleted": { "allowed": true, "status": "completed", "applyCalls": 0 },
-        "reconcileUncertainNotApplied": { "allowed": true, "status": "not-applied", "applyCalls": 0 }
+        "existingAttemptReplayBypass": { "allowed": true, "bypassesIsRevoked": true },
+        "reconcileUncertainCompleted": { "allowed": true, "bypassesIsRevoked": true, "status": "completed", "applyCalls": 0 },
+        "reconcileUncertainNotApplied": { "allowed": true, "bypassesIsRevoked": true, "status": "not-applied", "applyCalls": 0 }
       }
     },
     {
@@ -159,6 +174,25 @@
       "revokedDuringSuspension": "revocationKey",
       "certainty": "not-started",
       "attemptsCreated": 0,
+      "applyCalls": 0
+    },
+    {
+      "name": "revoke-revocation-key-between-create-attempt-and-apply-settles-not-applied",
+      "surface": "control-execute",
+      "suspendedStage": "between-create-attempt-and-apply",
+      "revokedDuringSuspension": "revocationKey",
+      "recheckedBeforeApply": true,
+      "settledStatus": "not-applied",
+      "certainty": "not-started",
+      "applyCalls": 0
+    },
+    {
+      "name": "throwing-is-revoked-predicate-fails-closed-as-revoked",
+      "surface": "binding-and-control",
+      "suspendedStage": "is-revoked-check",
+      "predicateThrows": true,
+      "certainty": "not-started",
+      "dispatches": 0,
       "applyCalls": 0
     }
   ]

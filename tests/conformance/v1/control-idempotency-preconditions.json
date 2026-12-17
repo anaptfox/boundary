@@ -86,10 +86,12 @@
     ]
   },
   "idempotencyKeyValidation": {
-    "maxUtf8Bytes": 256,
+    "maxBytes": 256,
+    "charset": "printable-non-whitespace-ascii",
+    "codePointRange": ["0x21", "0x7E"],
     "rules": {
       "mustBeNonEmpty": true,
-      "mustBeTrimmed": true,
+      "printableAsciiNoWhitespace": true,
       "forbidsAsciiControlChars": true
     },
     "cases": [
@@ -99,6 +101,9 @@
       { "name": "whitespace-only", "value": "   ", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
       { "name": "leading-whitespace", "value": " cmd-1", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
       { "name": "trailing-whitespace", "value": "cmd-1 ", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
+      { "name": "embedded-space", "value": "cmd 1", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
+      { "name": "bom-u-feff", "value": "\uFEFFcmd-1", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
+      { "name": "non-ascii-utf8", "value": "cmd-café", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
       { "name": "control-character-newline", "value": "cmd\n1", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
       { "name": "oversized-257-bytes", "repeat": { "char": "k", "count": 257 }, "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" }
     ]
@@ -176,6 +181,7 @@
         },
         "outcome": "rejected",
         "code": "CONTROL_IDEMPOTENCY_CONFLICT",
+        "handoffOutcome": { "resultKind": "fault", "cause": "idempotency-conflict", "certainty": "not-started", "httpStatus": 409 },
         "certainty": "not-started",
         "proposalsCreated": 1
       },
@@ -199,6 +205,7 @@
         },
         "outcome": "rejected",
         "code": "CONTROL_IDEMPOTENCY_CONFLICT",
+        "handoffOutcome": { "resultKind": "fault", "cause": "idempotency-conflict", "certainty": "not-started", "httpStatus": 409 },
         "certainty": "not-started",
         "proposalsCreated": 1
       },
@@ -224,7 +231,33 @@
         },
         "outcome": "rejected",
         "code": "CONTROL_IDEMPOTENCY_CONFLICT",
+        "handoffOutcome": { "resultKind": "fault", "cause": "idempotency-conflict", "certainty": "not-started", "httpStatus": 409 },
         "certainty": "not-started",
+        "proposalsCreated": 1
+      },
+      {
+        "name": "exact-replay-while-attempt-lease-active-returns-existing-proposal",
+        "first": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-active-lease",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": true
+        },
+        "attemptLeaseActive": true,
+        "second": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-active-lease",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": true
+        },
+        "outcome": "existing-proposal",
+        "sameProposalId": true,
+        "policyRequestChecks": 2,
+        "planCalls": 1,
         "proposalsCreated": 1
       },
       {
@@ -302,7 +335,8 @@
         "input": { "accountId": "acct-1", "cents": 500 }
       },
       "outcome": "rejected",
-      "code": "CONTROL_IDEMPOTENCY_CONFLICT",
+      "code": "CONTROL_IDEMPOTENCY_FENCED",
+      "handoffOutcome": { "resultKind": "fault", "cause": "idempotency-fenced", "certainty": "not-started", "httpStatus": 409 },
       "certainty": "not-started",
       "newProposalsCreated": 0,
       "newAttemptsCreated": 0,
@@ -311,13 +345,26 @@
   ],
   "preconditionCases": [
     {
+      "name": "null-preconditions-rejected-for-ts-rust-parity",
+      "preconditions": null,
+      "expectedOutcome": "rejected",
+      "failedAt": "validation",
+      "code": "CONTROL_INVALID_PRECONDITION",
+      "certainty": "not-started",
+      "proposalsCreated": 0,
+      "attemptsCreated": 0,
+      "applyCalls": 0
+    },
+    {
       "name": "stale-on-arrival-at-plan",
+      "checker": { "kind": "doc-revision-equals", "docIdField": "docId", "revisionField": "expectedRevision" },
       "preconditions": { "docId": "doc-1", "expectedRevision": 3 },
       "hostStateAtPlan": { "doc-1": { "revision": 5 }, "doc-2": { "revision": 1 } },
       "hostStateAtExecute": { "doc-1": { "revision": 5 }, "doc-2": { "revision": 1 } },
       "expectedOutcome": "rejected",
       "failedAt": "plan",
       "code": "CONTROL_PRECONDITION_FAILED",
+      "handoffOutcome": { "resultKind": "fault", "cause": "precondition-failed", "certainty": "not-started", "httpStatus": 409 },
       "certainty": "not-started",
       "proposalsCreated": 0,
       "attemptsCreated": 0,
@@ -325,6 +372,7 @@
     },
     {
       "name": "concurrent-edit-toctou-at-execute-preflight",
+      "checker": { "kind": "doc-revision-equals", "docIdField": "docId", "revisionField": "expectedRevision" },
       "preconditions": { "docId": "doc-1", "expectedRevision": 3 },
       "hostStateAtPlan": { "doc-1": { "revision": 3 }, "doc-2": { "revision": 1 } },
       "hostStateAtExecute": { "doc-1": { "revision": 4 }, "doc-2": { "revision": 1 } },
@@ -339,6 +387,7 @@
     },
     {
       "name": "unrelated-host-state-advance-succeeds",
+      "checker": { "kind": "doc-revision-equals", "docIdField": "docId", "revisionField": "expectedRevision" },
       "preconditions": { "docId": "doc-1", "expectedRevision": 3 },
       "hostStateAtPlan": { "doc-1": { "revision": 3 }, "doc-2": { "revision": 1 }, "worldEpoch": 100 },
       "hostStateAtExecute": { "doc-1": { "revision": 3 }, "doc-2": { "revision": 99 }, "worldEpoch": 102 },
@@ -349,15 +398,16 @@
       "applyCalls": 1
     },
     {
-      "name": "legacy-hook-without-check-precondition-falls-back-to-baseline-equality",
+      "name": "legacy-hook-without-check-precondition-falls-back-to-baseline-equality-at-plan-and-execute",
       "hasCustomCheckPrecondition": false,
       "preconditions": { "revision": 3 },
-      "planBaseline": { "revision": 4 },
+      "planBaselineAtPlan": { "revision": 3 },
+      "planBaselineAtExecute": { "revision": 4 },
       "expectedOutcome": "rejected",
-      "failedAt": "plan",
+      "failedAt": "execute-preflight",
       "code": "CONTROL_PRECONDITION_FAILED",
       "certainty": "not-started",
-      "proposalsCreated": 0,
+      "proposalsCreated": 1,
       "attemptsCreated": 0,
       "applyCalls": 0
     }
@@ -415,6 +465,28 @@
       },
       "contractIdempotencyKeyPath": "request.id",
       "input": { "request": { "id": "cmd-from-input" }, "docId": "doc-1" },
+      "accepted": false,
+      "code": "CONTROL_INVALID_IDEMPOTENCY_KEY",
+      "certainty": "not-started",
+      "proposalsCreated": 0
+    },
+    {
+      "name": "contract-idempotency-key-path-missing-fails-closed",
+      "mode": "request",
+      "hasRequestMeta": false,
+      "contractIdempotencyKeyPath": "request.id",
+      "input": { "docId": "doc-1" },
+      "accepted": false,
+      "code": "CONTROL_INVALID_IDEMPOTENCY_KEY",
+      "certainty": "not-started",
+      "proposalsCreated": 0
+    },
+    {
+      "name": "contract-idempotency-key-path-non-string-fails-closed",
+      "mode": "request",
+      "hasRequestMeta": false,
+      "contractIdempotencyKeyPath": "request.id",
+      "input": { "request": { "id": 12345 }, "docId": "doc-1" },
       "accepted": false,
       "code": "CONTROL_INVALID_IDEMPOTENCY_KEY",
       "certainty": "not-started",

@@ -47,11 +47,11 @@ promise settles.
 
 > [!CAUTION]
 > **Read Monotonicity (`W7`):** `captureAutomerge(doc).encode()` and
-> `captureYjs(doc).encode()` (with `gc: false`) export raw CRDT history —
-> **including deleted secret fields**. Hosts MUST project public state via
-> `captured.read(projectPublic)` into a clean public-only document or snapshot
-> before syncing across trust boundaries; revoking keys or Bindings later never
-> unlearns already-synced data.
+> `captureYjs(doc).encode()` (when Yjs is created with `gc: false`) export raw
+> CRDT history — **including deleted secret fields**. Hosts MUST project public
+> state via `captured.read(projectPublic)` into a clean public-only document or
+> snapshot before syncing across trust boundaries; revoking keys or Bindings
+> later never unlearns already-synced data.
 
 ## Yjs — `@foxworth/boundary/yjs`
 

@@ -127,41 +127,50 @@ duplicate and must fail schema compilation in both languages.
 Control caller idempotency (`W5`), journal-private `preconditions` (`W6`),
 permanent `not-applied` tombstones, and Handoff `requestMeta`. Omitting
 `idempotencyKey` and `preconditions` preserves the v1 `proposalDigest`;
-including either alters `proposalDigest` while keeping `preconditions` absent
-from `PublicProposal`. Keys are validated (1–256 trimmed non-control bytes),
-uniqueness is scoped to `(requestedBy, interactionId, idempotencyKey)` with
-`policy.request` re-checked on exact replay and `CONTROL_IDEMPOTENCY_CONFLICT`
-on mismatch, live leases block `not-applied` settlement while settled
-`not-applied` tombstones fail closed against delayed replays, host-owned
-preconditions are evaluated at both `plan` arrival and `execute` preflight
-(without failing on unrelated host state advances), and `requestMeta` is allowed
-only on `mode === "request"` and fails closed when disagreeing with
-`contract.idempotencyKey`.
+including either alters `proposalDigest` while keeping `idempotencyKey`,
+`preconditions`, and `revocationKey` absent from `PublicProposal`. Keys are
+validated (1–256 printable non-whitespace ASCII bytes `0x21..=0x7E`),
+`preconditions: null` is rejected (`CONTROL_INVALID_PRECONDITION`), uniqueness
+is scoped to `(requestedBy, interactionId, idempotencyKey)` with
+`policy.request` re-checked on exact replay (without calling `plan`, including
+while an attempt lease is active) and `CONTROL_IDEMPOTENCY_CONFLICT` on
+mismatch, live leases block `not-applied` settlement while settled `not-applied`
+tombstones fail closed against delayed replays (`CONTROL_IDEMPOTENCY_FENCED`),
+host-owned preconditions are evaluated at both `plan` arrival and `execute`
+preflight (without failing on unrelated host state advances), and `requestMeta`
+is allowed only on `mode === "request"` and fails closed when disagreeing with
+or failing extraction of `contract.idempotencyKey`.
 
 `revocation-fence.json` pins 3-tier revocation separation (`W4`), async
-suspension TOCTOU resistance, and `ProposalRecord.revocationKey` digest
-vectors. Binding revocation disables one caller surface and its restricted
-children without revoking persisted Control records; authority-root
-`revocationKey` revocation fences `direct`, `request`, `approve`, `grant`, and
-pre-attempt `execute` across the root and N-hop descendants while leaving
-sibling roots live, reporting pre-fence in-flight `AttemptRecord` IDs
-(`FenceBound`), and explicitly permitting read-only `reconcile` of started
-`uncertain` attempts; Installation revocation tears down all Bindings and
-Control execution on that Installation. Omitting `revocationKey` preserves the v1
+suspension TOCTOU resistance (including between `createAttempt` and `apply` and
+fail-closed throwing `isRevoked`), `revocationKey` validation, and
+`ProposalRecord.revocationKey` digest vectors. Binding revocation disables one
+caller surface and its restricted children without revoking persisted Control
+records; authority-root revocation separates Binding `isRevoked(context)`
+fencing (`direct` and `request`) from Control `isRevoked(key)` fencing
+(`request`, `approve`, `grant`, and pre-apply `execute`, with descendants
+pinning the canonical root key) while leaving sibling roots live, reporting a
+finite `FenceBound` upper bound of pre-fence in-flight `AttemptRecord` IDs, and
+explicitly permitting read-only `reconcile` and existing-attempt replay;
+Installation revocation tears down all Bindings, Control execution, and
+reconciliation on that Installation. Omitting `revocationKey` preserves the v1
 `proposalDigest`, while including it alters `proposalDigest`.
 
-`handoff-rejection.json` pins transport-neutral wire rejection codes, conflict
-classification (`isConflict` and HTTP `409` vs `400`), `issues` preservation,
-and client `not-started` certainty across `STALE_*` (including forward-compatible
-`STALE_TENANT`), `INTERACTION_NOT_EXPOSED`, `MODE_NOT_EXPOSED`,
-`CONTROL_PRECONDITION_FAILED`, `CONTROL_IDEMPOTENCY_CONFLICT`,
-`INVALID_INVOCATION`, `UNSUPPORTED_VERSION`, and `INVALID_REQUEST`. Validated
-protocol rejections must preserve `certainty: "not-started"` across HTTP and
-non-HTTP transports rather than degrading to `unknown`.
+`handoff-rejection.json` pins transport-neutral pre-dispatch wire rejection
+codes, pin/surface conflict classification (`isConflict` and HTTP `409` vs
+`400`), `issues` preservation, and client `not-started` certainty across
+`STALE_*` (including forward-compatible `STALE_TENANT`),
+`INTERACTION_NOT_EXPOSED`, `MODE_NOT_EXPOSED`, `INVALID_INVOCATION`,
+`UNSUPPORTED_VERSION`, and `INVALID_REQUEST`, plus the post-dispatch
+request-mode fault outcome mappings (`idempotency-conflict`,
+`idempotency-fenced`, `precondition-failed` -> `certainty: "not-started"`, HTTP
+`409`). Validated protocol rejections must preserve `certainty: "not-started"`
+across HTTP and non-HTTP transports rather than degrading to `unknown`.
 
 `receipt-chain.json` pins optional terminal-only receipt hash-chaining under
-domain `boundary.control-receipt/v1`: unchained v1 receipts, a valid 3-link
-terminal chain (`sequence: 1` omitting `prevReceiptDigest`, subsequent links
-pinning the prior `receiptDigest`), and tamper-detection cases covering payload
-mutation, middle deletion, reordering, forged splicing, genesis tampering, and
-anchored vs unanchored tail truncation.
+domain `boundary.control-receipt/v1`: unchained v1 receipt with golden digest,
+keyed link fixtures (`r1`–`r3`, `forgedR2`, `genesisWithPrev`) where
+`sequence: 1` omits `prevReceiptDigest` and subsequent links pin the prior
+`receiptDigest`, and tamper-detection cases covering payload mutation, middle
+deletion, reordering, forged splicing, genesis tampering, and anchored vs
+unanchored tail truncation.
