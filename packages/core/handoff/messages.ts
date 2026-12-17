@@ -1,5 +1,6 @@
 import type { InteractionMode } from "@foxworth/boundary/program";
 import { isInvocationFaultLegal, validateSchemaValue, type JsonObject } from "@foxworth/boundary/program";
+import { guardUntrustedPayload, validateHandoffLimits, type HandoffLimits } from "./bounds";
 import { HandoffError, outcomeError } from "./errors";
 import type { HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffResult, HandoffValidationIssue } from "./types";
 import { FAULT_CAUSES, exact, pinnedInteraction, requireDigest, requireInteractionId, requireMode, requireOpaqueId, requireVersion, snapshot, validatedInvocations, validatedManifests } from "./checks";
@@ -8,11 +9,19 @@ import { validateProjectionBindingManifest } from "./manifest";
 /** Snapshot and validate only the v1 invocation envelope shape. */
 export function validateHandoffInvocation(
   value: unknown,
+  limits?: Partial<HandoffLimits>,
 ): HandoffInvocation {
+  const resolvedLimits = limits === undefined ? undefined : validateHandoffLimits(limits);
   if (value !== null && typeof value === "object" && validatedInvocations.has(value)) {
+    if (resolvedLimits !== undefined) {
+      guardUntrustedPayload(value, resolvedLimits, {
+        path: "invocation",
+        invalidCode: "INVALID_INVOCATION",
+      });
+    }
     return value as HandoffInvocation;
   }
-  const owned = snapshot(value, "invocation", "invocation");
+  const owned = snapshot(value, "invocation", "invocation", resolvedLimits);
   requireVersion(
     owned !== null && typeof owned === "object" && !Array.isArray(owned)
       ? (owned as JsonObject).version
@@ -163,8 +172,11 @@ function validateIssues(
 }
 
 /** Snapshot and validate an untrusted v1 outcome and its certainty law. */
-export function validateHandoffOutcome(value: unknown): HandoffOutcome {
-  const owned = snapshot(value, "outcome", "outcome");
+export function validateHandoffOutcome(
+  value: unknown,
+  limits?: Partial<HandoffLimits>,
+): HandoffOutcome {
+  const owned = snapshot(value, "outcome", "outcome", limits);
   requireVersion(
     owned !== null && typeof owned === "object" && !Array.isArray(owned)
       ? (owned as JsonObject).version
@@ -213,9 +225,10 @@ export function validateHandoffOutcome(value: unknown): HandoffOutcome {
 export async function validateHandoffOutcomeAgainstManifest(
   manifestValue: unknown,
   outcomeValue: unknown,
+  limits?: Partial<HandoffLimits>,
 ): Promise<HandoffOutcome> {
-  const manifest = validateProjectionBindingManifest(manifestValue);
-  const outcome = validateHandoffOutcome(outcomeValue);
+  const manifest = validateProjectionBindingManifest(manifestValue, limits);
+  const outcome = validateHandoffOutcome(outcomeValue, limits);
   if (outcome.bindingDigest !== manifest.bindingDigest) {
     throw new HandoffError("STALE_BINDING", "outcome.bindingDigest", "outcome targets a different Binding");
   }
@@ -280,10 +293,11 @@ export async function validateHandoffResponse(
   manifestValue: unknown,
   invocationValue: unknown,
   outcomeValue: unknown,
+  limits?: Partial<HandoffLimits>,
 ): Promise<HandoffOutcome> {
-  const manifest = validateProjectionBindingManifest(manifestValue);
-  const invocation = validateHandoffInvocation(invocationValue);
-  const outcome = await validateHandoffOutcomeAgainstManifest(manifest, outcomeValue);
+  const manifest = validateProjectionBindingManifest(manifestValue, limits);
+  const invocation = validateHandoffInvocation(invocationValue, limits);
+  const outcome = await validateHandoffOutcomeAgainstManifest(manifest, outcomeValue, limits);
   for (const key of [
     "bindingDigest", "installationId", "interactionId", "expectedContractDigest",
     "actualContractDigest", "mode", "realizationId",

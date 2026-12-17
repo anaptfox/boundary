@@ -1,4 +1,12 @@
 /** `@foxworth/boundary/handoff`: the checked, host-neutral invocation seam. */
+export {
+  DEFAULT_HANDOFF_LIMITS,
+  guardRawWireBytes,
+  guardUntrustedPayload,
+  validateHandoffLimits,
+  type HandoffLimits,
+  type HandoffLimitsInput,
+} from "./bounds";
 export { validateProjectionBindingManifest } from "./manifest";
 export { validateHandoffInvocation, validateHandoffOutcome, validateHandoffOutcomeAgainstManifest, validateHandoffResponse } from "./messages";
 export { executeHandoff, createHandoffInvocation, createCheckedHandoff } from "./execute";

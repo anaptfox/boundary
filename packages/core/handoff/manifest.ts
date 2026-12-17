@@ -1,6 +1,7 @@
 import type { InteractionMode, ProjectionBindingManifest, ProjectionBindingInteraction } from "@foxworth/boundary/program";
 import { contractCompatibility, hashJson, jsonEquals, validateCatalog, validatePortableSchema, validateProgram, type JsonObject, type InteractionDescriptor } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
+import { guardUntrustedPayload, validateHandoffLimits, type HandoffLimits } from "./bounds";
 import { manifestError } from "./errors";
 import { ALIAS, BINDING_DOMAIN, PROJECTION_DOMAIN, descriptorById, exact, interactionKey, requireDigest, requireInteractionId, requireMode, requireOpaqueId, requireVersion, snapshot, validatedManifests } from "./checks";
 
@@ -95,11 +96,19 @@ function validateBindingInteraction(
 /** Snapshot and fully validate an untrusted v1 Binding handshake. */
 export function validateProjectionBindingManifest(
   value: unknown,
+  limits?: Partial<HandoffLimits>,
 ): ProjectionBindingManifest {
+  const resolvedLimits = limits === undefined ? undefined : validateHandoffLimits(limits);
   if (value !== null && typeof value === "object" && validatedManifests.has(value)) {
+    if (resolvedLimits !== undefined) {
+      guardUntrustedPayload(value, resolvedLimits, {
+        path: "manifest",
+        invalidCode: "INVALID_MANIFEST",
+      });
+    }
     return value as ProjectionBindingManifest;
   }
-  const owned = snapshot(value, "manifest", "manifest");
+  const owned = snapshot(value, "manifest", "manifest", resolvedLimits);
   requireVersion(
     owned !== null && typeof owned === "object" && !Array.isArray(owned)
       ? (owned as JsonObject).version

@@ -3,6 +3,12 @@ import type { HandoffValidationIssue } from "./types";
 
 export type HandoffDiagnosticCode =
   | "INVALID_MANIFEST"
+  | "INVALID_HANDOFF_LIMITS"
+  | "PAYLOAD_TOO_LARGE"
+  | "PAYLOAD_TOO_DEEP"
+  | "PAYLOAD_CONTAINER_TOO_WIDE"
+  | "PAYLOAD_STRING_TOO_LONG"
+  | "PAYLOAD_TOO_MANY_NODES"
   | "UNSUPPORTED_VERSION"
   | "INVALID_INVOCATION"
   | "STALE_BINDING"

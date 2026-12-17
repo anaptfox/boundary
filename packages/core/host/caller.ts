@@ -4,7 +4,7 @@ import { InteractionFault } from "./errors";
 import { metadataForProjectedHandle } from "./projection";
 import type { ProjectedInteractionHandle, ProjectionBinding, RawInvocationOutcome, ResolvedBindingInteraction } from "./types";
 import { BindingMetadata, bindingMetadata } from "./binding-state";
-import { rawInvoke } from "./dispatch";
+import { emitBindingSeamMiss, rawInvoke } from "./dispatch";
 
 function invocationError(outcome: RawInvocationOutcome): Error {
   if (outcome.result.kind === "declared-error") {
@@ -61,6 +61,8 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
     async call(handle: ProjectedInteractionHandle, ...args: readonly unknown[]) {
       const projected = metadataForProjectedHandle(handle);
       if (!projected || projected.projection !== metadata.projection) {
+        const context = (handle?.inputArity === 0 ? args[0] : args[1]) as Context;
+        await emitBindingSeamMiss(metadata, "unknown-interaction", context);
         throw new InteractionFault(
           "invalid-invocation",
           "not-started",
@@ -70,6 +72,7 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
       const { input, context } = argsForTyped(handle, args);
       const resolved = binding.resolve(handle.interactionId);
       if (!resolved) {
+        await emitBindingSeamMiss(metadata, "unknown-interaction", context as Context);
         throw new InteractionFault(
           "invalid-invocation",
           "not-started",
@@ -145,6 +148,8 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
     ) => {
       const projected = metadataForProjectedHandle(handle);
       if (!projected || projected.projection !== metadata.projection) {
+        const context = (handle?.inputArity === 0 ? args[0] : args[1]) as Context;
+        await emitBindingSeamMiss(metadata, "unknown-interaction", context);
         throw new InteractionFault(
           "invalid-invocation",
           "not-started",
@@ -152,7 +157,15 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
         );
       }
       const { input, context } = argsForTyped(handle, args);
-      const resolved = binding.resolve(handle.interactionId)!;
+      const resolved = binding.resolve(handle.interactionId);
+      if (!resolved) {
+        await emitBindingSeamMiss(metadata, "unknown-interaction", context as Context);
+        throw new InteractionFault(
+          "invalid-invocation",
+          "not-started",
+          "projected interaction is not bound",
+        );
+      }
       const outcome = await rawInvoke(
         binding,
         resolved,

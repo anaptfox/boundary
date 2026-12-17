@@ -1,6 +1,21 @@
 import { assessInteraction } from "./assessment";
 import { type InvocationCoordinator } from "./coordination";
 import { snapshotObserver, type InvocationObserver } from "./observation";
+import {
+  SEAM_MISS_HOOK,
+  buildSeamIdentityHeader,
+  buildSeamMissFact,
+  emitSeamFact,
+  isSeamMissReason,
+  snapshotAuditSink,
+  snapshotSeamTap,
+  validateHostStamp,
+  validateTapTiming,
+  type AuditSink,
+  type SeamTap,
+  type SnapshottedAuditSink,
+  type TapTiming,
+} from "./seam-tap";
 import { createCatalog, createProgram, hashJson, type CatalogEntry, type JsonObject } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
 import { HostError } from "./errors";
@@ -35,14 +50,26 @@ export function bindProjection<
   installation: InteractionInstallation<Context>,
   options: Readonly<{
     admit: Admission<Context>;
+    /** @deprecated Use `tap` and/or `audit` instead. */
     observation?: InvocationObserver<Context>;
     coordinate?: InvocationCoordinator<Context>;
+    tap?: SeamTap;
+    tapTiming?: TapTiming;
+    audit?: AuditSink<Context>;
+    trustTier?: string;
+    callerName?: string;
   }>,
 ): BindResult<Projection<Selections>["handles"], Context> {
   const projectionMeta = metadataForProjection(projection);
   const installationMeta = metadataForInstallation(installation);
   const admission = options?.admit;
   const observer = snapshotObserver(options?.observation);
+  const tap = snapshotSeamTap(options?.tap);
+  const rawTapTiming = validateTapTiming(options?.tapTiming);
+  const tapTiming: TapTiming = rawTapTiming ?? (tap !== undefined ? "total" : "off");
+  const audit = snapshotAuditSink(options?.audit);
+  const trustTier = validateHostStamp(options?.trustTier, "trustTier");
+  const callerName = validateHostStamp(options?.callerName, "callerName");
   const coordinator = options?.coordinate;
   if (coordinator !== undefined && typeof coordinator !== "function") {
     throw new TypeError("Binding coordinator must be a function");
@@ -98,7 +125,14 @@ export function bindProjection<
   }
 
   return constructBinding(
-    projection, installation, admission, observer, modeEntries, undefined, coordinator,
+    projection,
+    installation,
+    admission,
+    observer,
+    modeEntries,
+    undefined,
+    coordinator,
+    { tap, tapTiming, audit, trustTier, callerName },
   );
 }
 
@@ -184,9 +218,24 @@ export function restrictBinding<
   }
   return constructBinding(
     projection, metadata.installation, admission, metadata.observer,
-    modeEntries, metadata,
+    modeEntries, metadata, metadata.coordinator,
+    {
+      tap: metadata.tap,
+      tapTiming: metadata.tapTiming,
+      audit: metadata.audit,
+      trustTier: metadata.trustTier,
+      callerName: metadata.callerName,
+    },
   );
 }
+
+type SeamConfig<Context> = Readonly<{
+  tap?: SeamTap;
+  tapTiming: TapTiming;
+  audit?: SnapshottedAuditSink<Context>;
+  trustTier?: string;
+  callerName?: string;
+}>;
 
 function constructBinding<Selections extends ProjectionSelections, Context>(
   projection: Projection<Selections>,
@@ -196,6 +245,13 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
   modeEntries: readonly ModeEntry<Context>[],
   parent?: BindingMetadata<Context>,
   coordinator: InvocationCoordinator<Context> | undefined = parent?.coordinator,
+  seam: SeamConfig<Context> = {
+    tap: parent?.tap,
+    tapTiming: parent?.tapTiming ?? "off",
+    audit: parent?.audit,
+    trustTier: parent?.trustTier,
+    callerName: parent?.callerName,
+  },
 ): BindResult<Projection<Selections>["handles"], Context> {
   const projectionMeta = metadataForProjection(projection);
   const installationMeta = metadataForInstallation(installation);
@@ -301,7 +357,7 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
   const interactionResolutions = new Map<string, InteractionResolution<Context>>();
   let binding!: ProjectionBinding<any, Context>;
   const state = { revoked: false };
-  binding = Object.freeze({
+  const bindingObject = {
     manifest,
     connect() {
       return createCaller(binding);
@@ -329,7 +385,25 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
         context as Context,
       );
     },
-  }) as unknown as ProjectionBinding<any, Context>;
+  };
+  Object.defineProperty(bindingObject, SEAM_MISS_HOOK, {
+    enumerable: false,
+    configurable: false,
+    writable: false,
+    value: async (reason: unknown, context: Context) => {
+      if (!isSeamMissReason(reason)) return;
+      if (seam.tap === undefined && seam.audit === undefined) return;
+      const fact = buildSeamMissFact(
+        manifest,
+        reason,
+        seam.trustTier,
+        seam.callerName,
+        seam.tapTiming === "total" ? 0 : undefined,
+      );
+      await emitSeamFact(seam.tap, seam.audit, fact, context);
+    },
+  });
+  binding = Object.freeze(bindingObject) as unknown as ProjectionBinding<any, Context>;
   const controller: BindingController = Object.freeze({
     get revoked() {
       return state.revoked;
@@ -347,6 +421,11 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
     manifest,
     admission,
     ...(observer === undefined ? {} : { observer }),
+    ...(seam.tap === undefined ? {} : { tap: seam.tap }),
+    tapTiming: seam.tapTiming,
+    ...(seam.audit === undefined ? {} : { audit: seam.audit }),
+    ...(seam.trustTier === undefined ? {} : { trustTier: seam.trustTier }),
+    ...(seam.callerName === undefined ? {} : { callerName: seam.callerName }),
     ...(coordinator === undefined ? {} : { coordinator }),
     interactions: interactionResolutions,
     state,
@@ -388,6 +467,14 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
           sameContract:
             manifestEntry.expectedContractDigest ===
             manifestEntry.actualContractDigest,
+          seamHeader: buildSeamIdentityHeader(
+            manifest,
+            manifestEntry,
+            source.actual.contract.reads,
+            source.actual.contract.changes,
+            seam.callerName,
+            seam.trustTier,
+          ),
         }),
       );
     }

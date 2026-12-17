@@ -1,6 +1,7 @@
 import type { InteractionMode, ProjectionBindingManifest, ProjectionBindingInteraction } from "@foxworth/boundary/program";
 import { isInteractionId, isSha256Digest, validateSchemaValue, type JsonValue, type InteractionDescriptor, type SchemaValueIssue } from "@foxworth/boundary/program";
 import { exactObject, snapshotJson } from "#program/internal";
+import { DEFAULT_HANDOFF_LIMITS, guardUntrustedPayload, type HandoffLimits } from "./bounds";
 import { HandoffError } from "./errors";
 import type { HandoffFaultCause, HandoffInvocation, HandoffValidationIssue } from "./types";
 
@@ -56,7 +57,16 @@ export function exact(
   });
 }
 
-export function snapshot(value: unknown, path: string, kind: MessageKind): JsonValue {
+export function snapshot(
+  value: unknown,
+  path: string,
+  kind: MessageKind,
+  limits: Partial<HandoffLimits> = DEFAULT_HANDOFF_LIMITS,
+): JsonValue {
+  guardUntrustedPayload(value, limits, {
+    path,
+    invalidCode: invalidCode[kind],
+  });
   return snapshotJson(value, {
     path,
     error: (failure) => new HandoffError(invalidCode[kind], failure.path, failure.message),

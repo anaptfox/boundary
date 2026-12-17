@@ -1,5 +1,11 @@
 import { type InvocationCoordinator } from "./coordination";
 import { type InvocationObserver } from "./observation";
+import {
+  type SeamIdentityHeader,
+  type SeamTap,
+  type SnapshottedAuditSink,
+  type TapTiming,
+} from "./seam-tap";
 import { type InteractionDescriptor } from "@foxworth/boundary/program";
 import type { ActualInteractionResolution, Admission, InteractionInstallation, InteractionMode, ProjectionBindingManifest, ProjectionBindingInteraction, RealizationId, ResolvedBindingInteraction } from "./types";
 
@@ -8,6 +14,7 @@ export type ModeResolution<Context> = Readonly<{
   expected: InteractionDescriptor;
   actual: ActualInteractionResolution<Context>;
   sameContract: boolean;
+  seamHeader: SeamIdentityHeader;
 }>;
 
 export type InteractionResolution<Context> = Readonly<{
@@ -22,6 +29,11 @@ export type BindingMetadata<Context> = Readonly<{
   manifest: ProjectionBindingManifest;
   admission: Admission<Context>;
   observer?: InvocationObserver<Context>;
+  tap?: SeamTap;
+  tapTiming: TapTiming;
+  audit?: SnapshottedAuditSink<Context>;
+  trustTier?: string;
+  callerName?: string;
   coordinator?: InvocationCoordinator<Context>;
   interactions: ReadonlyMap<string, InteractionResolution<Context>>;
   state: { revoked: boolean };

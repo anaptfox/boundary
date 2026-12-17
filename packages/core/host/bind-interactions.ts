@@ -6,6 +6,15 @@ import { directRealizationIds } from "./direct";
 import { projectInteractions } from "./projection";
 import { bindProjection } from "./binding";
 import { namedCallers, namedTryCallers } from "./named-callers";
+import {
+  snapshotAuditSink,
+  snapshotSeamTap,
+  validateHostStamp,
+  validateTapTiming,
+  type AuditSink,
+  type SeamTap,
+  type TapTiming,
+} from "./seam-tap";
 import type {
   CreateHostCallers,
   CreateHostIssue,
@@ -102,6 +111,7 @@ function snapshotAliases(value: unknown, path: string): readonly string[] {
 type CallerSnapshot = Readonly<{
   direct: readonly string[];
   admit: (actor: unknown) => boolean | PromiseLike<boolean>;
+  trustTier?: string;
 }>;
 
 function snapshotCallers(value: unknown): Readonly<{
@@ -114,13 +124,21 @@ function snapshotCallers(value: unknown): Readonly<{
   for (const name of Object.keys(callers)) {
     try {
       const config = ownDataRecord(callers[name], `callers.${name}`);
-      exactKeys(config, ["direct", "admit"], `callers.${name}`);
+      exactKeys(config, ["direct", "admit"], `callers.${name}`, ["trustTier"]);
       const direct = snapshotAliases(config.direct, `callers.${name}.direct`);
       if (typeof config.admit !== "function") {
         throw new TypeError(`callers.${name}.admit must be a function`);
       }
+      const trustTier = validateHostStamp(
+        config.trustTier as string | undefined,
+        `callers.${name}.trustTier`,
+      );
       Object.defineProperty(snapshot, name, {
-        value: Object.freeze({ direct, admit: config.admit as CallerSnapshot["admit"] }),
+        value: Object.freeze({
+          direct,
+          admit: config.admit as CallerSnapshot["admit"],
+          ...(trustTier === undefined ? {} : { trustTier }),
+        }),
         enumerable: true,
         configurable: false,
         writable: false,
@@ -162,12 +180,24 @@ export function createHost<
   options: unknown,
 ): CreateHostResult<Definitions, Context, Callers> {
   const copiedOptions = ownDataRecord(options, "options");
-  exactKeys(copiedOptions, ["installationId", "realizationVersion", "handlers", "callers"], "options", ["schemas"]);
+  exactKeys(
+    copiedOptions,
+    ["installationId", "realizationVersion", "handlers", "callers"],
+    "options",
+    ["schemas", "tap", "tapTiming", "audit", "trustTier"],
+  );
   const installationId = copiedOptions.installationId;
   const realizationVersion = copiedOptions.realizationVersion;
   if (typeof installationId !== "string" || typeof realizationVersion !== "string") {
     throw new TypeError("installationId and realizationVersion must be strings");
   }
+  const tap = snapshotSeamTap(copiedOptions.tap as SeamTap | undefined);
+  const tapTiming = validateTapTiming(copiedOptions.tapTiming as TapTiming | undefined);
+  const audit = snapshotAuditSink(copiedOptions.audit as AuditSink<Context> | undefined);
+  const hostTrustTier = validateHostStamp(
+    copiedOptions.trustTier as string | undefined,
+    "trustTier",
+  );
   const handlers = ownDataRecord(copiedOptions.handlers, "handlers");
   const callerSnapshot = snapshotCallers(copiedOptions.callers);
   const callerSnapshots = callerSnapshot.callers;
@@ -228,11 +258,17 @@ export function createHost<
             );
           }
           const projection = projectInteractions(compiled, selection);
+          const trustTier = caller.trustTier ?? hostTrustTier;
           const bound = bindProjection(projection, installed.installation, {
             admit: async ({ context }) =>
               (await caller.admit(context)) === true
                 ? { decision: "allow" as const }
                 : { decision: "deny" as const, reason: "denied" },
+            ...(tap === undefined ? {} : { tap }),
+            ...(tapTiming === undefined ? {} : { tapTiming }),
+            ...(audit === undefined ? {} : { audit }),
+            ...(trustTier === undefined ? {} : { trustTier }),
+            callerName: name,
           });
           if (bound.status === "unrealized") {
             return { name, projection, issue: bound.report };

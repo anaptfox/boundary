@@ -130,6 +130,26 @@ export type {
 } from "./observation";
 
 export {
+  computeDeclaredEffectClass,
+  isConsequentialSeamFact,
+  projectSanitizedSchemaFailure,
+  toInvocationObservation,
+  type AuditFilter,
+  type AuditSink,
+  type DeclaredEffectClass,
+  type InvokedSeamFact,
+  type SanitizedSchemaIssue,
+  type SchemaValidationRule,
+  type SeamFact,
+  type SeamIdentityHeader,
+  type SeamMissFact,
+  type SeamMissReason,
+  type SeamOutcome,
+  type SeamTap,
+  type TapTiming,
+} from "./seam-tap";
+
+export {
   publishExecutionEvidence,
   type ExecutionEvidencePublication,
   type ExecutionEvidencePublisher,
