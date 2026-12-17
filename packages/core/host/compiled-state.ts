@@ -1,5 +1,5 @@
 import type { InteractionDescriptor, PortableSchema } from "@foxworth/boundary/program";
-import { HostError } from "./errors";
+import { rejectWithForeignInstanceCheck } from "./errors";
 import type { AnyInteractionDefinition, InteractionHandle } from "./types";
 
 export type CompiledMetadata = Readonly<{
@@ -25,19 +25,16 @@ export const compiledMetadata = new WeakMap<object, CompiledMetadata>();
 export const handleMetadata = new WeakMap<object, HandleMetadata>();
 
 export function metadataForCompiled(value: unknown): CompiledMetadata {
-  if (value === null || typeof value !== "object") {
-    throw new HostError(
-      "INVALID_INSTALLATION",
-      "compiled",
-      "an authentic CompiledInteractions value is required",
-    );
-  }
-  const metadata = compiledMetadata.get(value);
+  const metadata = value !== null && typeof value === "object"
+    ? compiledMetadata.get(value)
+    : undefined;
   if (!metadata) {
-    throw new HostError(
+    rejectWithForeignInstanceCheck(
       "INVALID_INSTALLATION",
       "compiled",
       "an authentic CompiledInteractions value is required",
+      value,
+      "CompiledInteractions",
     );
   }
   return metadata;

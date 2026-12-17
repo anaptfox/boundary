@@ -1,14 +1,27 @@
 import { compileInteractions } from "./compile";
+import { validateFaultListener } from "./binding-state";
+import { HostError } from "./errors";
+import type { HostFaultListener } from "./fault-diagnostics";
 import { installInteractions } from "./install";
+import { snapshotObserver, type InvocationObserver } from "./observation";
 import { realizeDirect, realizeRequest, type DirectRealization, type RequestRealization } from "./realizations";
-import { createControlRequestContributions } from "./request-contributions";
+import {
+  createControlRequestContributions,
+  metadataForControlRequestContributions,
+  type ControlRequestContributions,
+  type ControlRequestContributionSource,
+} from "./request-contributions";
 import { projectInteractions } from "./projection";
 import { bindProjection } from "./binding";
 import type {
   AnyInteractionDefinition,
+  CompiledInteractions,
   DefinitionArity,
   DefinitionInput,
   DefinitionErrors,
+  HandlesOf,
+  InstallationController,
+  InteractionInstallation,
   Projection,
   MaybePromise,
   DefinitionOutput,
@@ -18,7 +31,6 @@ import type {
   ProjectionBinding,
   ProjectionSelection,
 } from "./types";
-import type { ControlRequestContributionSource } from "./request-contributions";
 import type { DirectOutcome, RequestOutcome } from "./caller-outcomes";
 import type { JsonValue } from "@foxworth/boundary/program";
 
@@ -134,6 +146,19 @@ type CallerConfigMap<Context> = Readonly<Record<string, Readonly<{
   admit: (call: AdmissionInput<Context>) => boolean | PromiseLike<boolean>;
 }>>>;
 
+type ModuleHandles<Installs extends ModuleInstalls> = {
+  readonly [M in keyof Installs]: HandlesOf<Installs[M]["definitions"]>;
+};
+
+export type ModuleHostContributeRequestsContext<
+  Installs extends ModuleInstalls,
+  Context = HostContext<Installs>,
+> = Readonly<{
+  compiled: CompiledInteractions<InteractionDefinitions>;
+  handles: ModuleHandles<Installs>;
+  getInstallation: () => InteractionInstallation<Context>;
+}>;
+
 function keyFor(module: string, alias: string): string { return `${module}__${alias}`; }
 
 /** Compile, install, select, and bind independent modules through the native Host lifecycle. */
@@ -144,17 +169,25 @@ export function createModuleHost<const Installs extends ModuleInstalls,
     realizationVersion: string;
     modules: Installs;
     callers: Callers;
+    /** @deprecated Use `tap` and/or `audit` instead. */
+    observation?: InvocationObserver<NoInfer<HostContext<Installs>>>;
+    onFault?: HostFaultListener<NoInfer<HostContext<Installs>>>;
+    contributeRequests?: (
+      context: ModuleHostContributeRequestsContext<Installs, NoInfer<HostContext<Installs>>>,
+    ) => ControlRequestContributions<any, NoInfer<HostContext<Installs>>> | undefined;
   }>,
 ): Readonly<{
   compiled: ReturnType<typeof compileInteractions<InteractionDefinitions>>;
-  installation: import("./types").InteractionInstallation<HostContext<Installs>>;
-  installationController: import("./types").InstallationController;
+  installation: InteractionInstallation<HostContext<Installs>>;
+  installationController: InstallationController;
   projections: Readonly<Record<string, Readonly<Record<string, Projection>>>>;
   bindings: Readonly<Record<string, Readonly<Record<string, ProjectionBinding<any, HostContext<Installs>>>>>>;
   connect<Caller extends keyof Callers & string>(caller: Caller, context: HostContext<Installs>): ConnectedCallers<Installs, Callers>[Caller];
   revoke(): void;
 }> {
   type Context = HostContext<Installs>;
+  const observation = snapshotObserver<Context>(options.observation);
+  const onFault = validateFaultListener<Context>(options.onFault);
   const modules = options.modules;
   const names = Object.keys(modules);
   if (!names.length) throw new TypeError("at least one module must be installed");
@@ -177,6 +210,19 @@ export function createModuleHost<const Installs extends ModuleInstalls,
     }
   }
   const compiled = compileInteractions(definitions);
+  const handlesByModule: Record<string, Record<string, unknown>> = Object.create(null);
+  for (const moduleName of names) handlesByModule[moduleName] = Object.create(null);
+  for (const [composite, owner] of aliasOwners) {
+    Object.defineProperty(handlesByModule[owner.module]!, owner.alias, {
+      value: compiled.handles[composite],
+      enumerable: true,
+      writable: false,
+      configurable: false,
+    });
+  }
+  for (const moduleName of names) Object.freeze(handlesByModule[moduleName]);
+  Object.freeze(handlesByModule);
+
   type Entry = { direct?: DirectRealization<AnyInteractionDefinition, Context>; request?: RequestRealization<AnyInteractionDefinition, Context> };
   const realizationEntries: Record<string, Entry> = Object.create(null);
   for (const [alias, owner] of aliasOwners) {
@@ -190,12 +236,59 @@ export function createModuleHost<const Installs extends ModuleInstalls,
       });
       entry.request = realizeRequest(contribution, `${options.installationId}:${owner.module}:${owner.alias}:request:${options.realizationVersion}`);
     }
-    realizationEntries[alias] = entry;
+    if (entry.direct !== undefined || entry.request !== undefined) {
+      realizationEntries[alias] = entry;
+    }
   }
+
+  let installedRef: InteractionInstallation<Context> | undefined;
+  const getInstallation = () => {
+    if (!installedRef) {
+      throw new HostError(
+        "INVALID_INSTALLATION",
+        "createModuleHost.getInstallation",
+        "installation accessed before host assembly completed",
+      );
+    }
+    return installedRef;
+  };
+  const contributed = options.contributeRequests?.({
+    compiled,
+    handles: handlesByModule as ModuleHandles<Installs>,
+    getInstallation,
+  });
+  if (contributed !== undefined) {
+    const contributedMeta = metadataForControlRequestContributions<Context>(contributed);
+    for (const [compositeAlias] of contributedMeta.entries) {
+      const owner = aliasOwners.get(compositeAlias);
+      if (!owner) {
+        throw new HostError(
+          "FOREIGN_HANDLE",
+          `contributeRequests.${compositeAlias}`,
+          `contributed request alias "${compositeAlias}" does not belong to this module host compilation`,
+        );
+      }
+      if (realizationEntries[compositeAlias]?.request !== undefined) {
+        throw new HostError(
+          "DUPLICATE_REALIZATION",
+          `contributeRequests.${compositeAlias}`,
+          `duplicate request realization for ${compositeAlias}`,
+        );
+      }
+      realizationEntries[compositeAlias] ??= {};
+      realizationEntries[compositeAlias]!.request = realizeRequest(
+        contributed,
+        `${options.installationId}:${owner.module}:${owner.alias}:request:${options.realizationVersion}`,
+        compositeAlias,
+      );
+    }
+  }
+
   const installed = installInteractions<typeof definitions, Context>(compiled, {
     installationId: options.installationId,
     realizations: realizationEntries,
   });
+  installedRef = installed.installation;
   const bindings: Record<string, Record<string, ProjectionBinding<any, Context>>> = Object.create(null);
   const projections: Record<string, Record<string, Projection>> = Object.create(null);
   const bindingControllers: Array<{ revoke(): boolean }> = [];
@@ -219,9 +312,12 @@ export function createModuleHost<const Installs extends ModuleInstalls,
         }
       }
       const projection = projectInteractions(compiled, selection);
-      const bound = bindProjection<any, Context>(projection, installed.installation, { admit: async request =>
-        (await admit(Object.freeze({ module: moduleName, interaction: request.handle.interactionId, mode: request.mode, input: request.input, context: request.context }))) === true
-          ? { decision: "allow" as const } : { decision: "deny" as const, reason: "denied" },
+      const bound = bindProjection<any, Context>(projection, installed.installation, {
+        admit: async request =>
+          (await admit(Object.freeze({ module: moduleName, interaction: request.handle.interactionId, mode: request.mode, input: request.input, context: request.context }))) === true
+            ? { decision: "allow" as const } : { decision: "deny" as const, reason: "denied" },
+        ...(observation === undefined ? {} : { observation }),
+        ...(onFault === undefined ? {} : { onFault }),
       });
       if (bound.status === "unrealized") throw new TypeError(`caller ${callerName}.${moduleName} selects unavailable modes`);
       callerBindings[moduleName] = bound.binding;

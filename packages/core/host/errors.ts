@@ -1,4 +1,10 @@
-import { BoundaryErrorBase, type InvocationCertainty, type JsonValue } from "@foxworth/boundary/program";
+import {
+  BoundaryErrorBase,
+  formatDuplicateBoundaryInstanceMessage,
+  readForeignProvenance,
+  type InvocationCertainty,
+  type JsonValue,
+} from "@foxworth/boundary/program";
 
 export type HostDiagnosticCode =
   | "INVALID_DECLARATION"
@@ -24,7 +30,8 @@ export type HostDiagnosticCode =
   | "INVALID_ARTIFACT"
   | "INVALID_ARTIFACT_PATH"
   | "INVALID_ARTIFACT_DESTINATION"
-  | "INVALID_INTERACTION_MODULE";
+  | "INVALID_INTERACTION_MODULE"
+  | "DUPLICATE_BOUNDARY_INSTANCE";
 
 export class HostError extends BoundaryErrorBase {
   declare readonly code: HostDiagnosticCode;
@@ -38,6 +45,25 @@ export class HostError extends BoundaryErrorBase {
     super(code, path, message, options);
     this.name = "HostError";
   }
+}
+
+export function rejectWithForeignInstanceCheck(
+  fallbackCode: HostDiagnosticCode,
+  path: string,
+  fallbackMessage: string,
+  value: unknown,
+  expectedKind: string,
+  options: Readonly<{ cause?: unknown }> = {},
+): never {
+  const foreign = readForeignProvenance(value);
+  if (foreign) {
+    throw new HostError(
+      "DUPLICATE_BOUNDARY_INSTANCE",
+      path,
+      formatDuplicateBoundaryInstanceMessage(expectedKind, foreign),
+    );
+  }
+  throw new HostError(fallbackCode, path, fallbackMessage, options);
 }
 
 /** A thrown fault's certainty: any {@link InvocationCertainty} but `completed`. */

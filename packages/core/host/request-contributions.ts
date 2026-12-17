@@ -2,6 +2,7 @@ import {
   cloneJson,
   isSha256Digest,
   normalizeJson,
+  stampDiagnosticProvenance,
   validatePortableSchema,
   type JsonSchema,
   type JsonValue,
@@ -9,7 +10,7 @@ import {
 } from "@foxworth/boundary/program";
 import { exactObject } from "#program/internal";
 import { metadataForCompiled, metadataForHandle } from "./compile";
-import { HostError, InteractionFault } from "./errors";
+import { HostError, InteractionFault, rejectWithForeignInstanceCheck } from "./errors";
 import type {
   AnyInteractionDefinition,
   CompiledInteractions,
@@ -191,7 +192,16 @@ export function createControlRequestContributions<
     }
     const interaction = source.interaction;
     const handle = metadataForHandle(interaction);
-    if (!handle || handle.compiled !== compiled || handle.alias !== alias) {
+    if (!handle) {
+      rejectWithForeignInstanceCheck(
+        "FOREIGN_HANDLE",
+        `control.requests.${alias}.interaction`,
+        "control request contribution requires this compilation's handle under the same alias",
+        interaction,
+        "InteractionHandle",
+      );
+    }
+    if (handle.compiled !== compiled || handle.alias !== alias) {
       throw new HostError(
         "FOREIGN_HANDLE",
         `control.requests.${alias}.interaction`,
@@ -238,10 +248,11 @@ export function createControlRequestContributions<
       },
     }));
   }
-  const artifact = Object.freeze({}) as ControlRequestContributions<
-    Definitions,
-    Context
-  >;
+  const artifact = stampDiagnosticProvenance(
+    {},
+    "ControlRequestContributions",
+  ) as ControlRequestContributions<Definitions, Context>;
+  Object.freeze(artifact);
   contributionMetadata.set(artifact, Object.freeze({ entries }));
   return artifact;
 }
@@ -250,19 +261,16 @@ export function createControlRequestContributions<
 export function metadataForControlRequestContributions<Context>(
   value: unknown,
 ): ControlRequestContributionMetadata<Context> {
-  if (value === null || typeof value !== "object") {
-    throw new HostError(
-      "INVALID_REQUEST_BINDING",
-      "requests",
-      "an authentic Host request contribution artifact is required",
-    );
-  }
-  const metadata = contributionMetadata.get(value);
+  const metadata = value !== null && typeof value === "object"
+    ? contributionMetadata.get(value)
+    : undefined;
   if (!metadata) {
-    throw new HostError(
+    rejectWithForeignInstanceCheck(
       "INVALID_REQUEST_BINDING",
       "requests",
       "an authentic Host request contribution artifact is required",
+      value,
+      "ControlRequestContributions",
     );
   }
   return metadata as ControlRequestContributionMetadata<Context>;

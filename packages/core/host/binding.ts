@@ -1,5 +1,6 @@
 import { assessInteraction } from "./assessment";
 import { type InvocationCoordinator } from "./coordination";
+import { type HostFaultListener } from "./fault-diagnostics";
 import { snapshotObserver, type InvocationObserver } from "./observation";
 import {
   SEAM_MISS_HOOK,
@@ -16,30 +17,20 @@ import {
   type SnapshottedAuditSink,
   type TapTiming,
 } from "./seam-tap";
-import { createCatalog, createProgram, hashJson, type CatalogEntry, type JsonObject } from "@foxworth/boundary/program";
+import { createCatalog, createProgram, hashJson, stampDiagnosticProvenance, type CatalogEntry, type JsonObject } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
 import { HostError } from "./errors";
 import { metadataForInstallation } from "./install";
 import { metadataForProjection } from "./projection";
 import type { Admission, BindResult, BindingController, BindingInvocation, InteractionInstallation, InteractionMode, Projection, ProjectionBinding, ProjectionBindingManifest, ProjectionBindingInteraction, ProjectionSelections, ResolvedBindingMode, ResolvedBindingInteraction, UnrealizedIssue } from "./types";
-import { BindingMetadata, InteractionResolution, ModeEntry, ModeResolution, bindingMetadata, bindingRevoked, resolvedMetadata, validateRevocationPredicate } from "./binding-state";
+import { BindingMetadata, InteractionResolution, ModeEntry, ModeResolution, bindingMetadata, bindingRevoked, metadataForBinding, resolvedMetadata, validateFaultListener, validateRevocationPredicate } from "./binding-state";
 import { createCaller } from "./caller";
 import { rawInvoke } from "./dispatch";
 
 export const PROJECTION_BINDING_DOMAIN = "boundary.projection-binding/v1";
 
 export function assertProjectionBinding(value: unknown): void {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    !bindingMetadata.has(value)
-  ) {
-    throw new HostError(
-      "INVALID_ARTIFACT",
-      "binding",
-      "an authentic successful ProjectionBinding is required",
-    );
-  }
+  metadataForBinding(value, "INVALID_ARTIFACT", "binding", "an authentic successful ProjectionBinding is required");
 }
 
 export function bindProjection<
@@ -53,6 +44,7 @@ export function bindProjection<
     isRevoked?: (context: Context) => boolean;
     /** @deprecated Use `tap` and/or `audit` instead. */
     observation?: InvocationObserver<Context>;
+    onFault?: HostFaultListener<Context>;
     coordinate?: InvocationCoordinator<Context>;
     tap?: SeamTap;
     tapTiming?: TapTiming;
@@ -76,6 +68,7 @@ export function bindProjection<
     throw new TypeError("Binding coordinator must be a function");
   }
   const isRevoked = validateRevocationPredicate<Context>(options?.isRevoked);
+  const onFault = validateFaultListener<Context>(options?.onFault);
   if (typeof admission !== "function") throw new HostError("INVALID_ADMISSION", "bindProjection.admit", "Binding requires an explicit admission function");
   const issues: UnrealizedIssue[] = [];
   const modeEntries: ModeEntry<Context>[] = [];
@@ -128,7 +121,7 @@ export function bindProjection<
     modeEntries,
     undefined,
     coordinator,
-    { tap, tapTiming, audit, trustTier, callerName, isRevoked },
+    { tap, tapTiming, audit, trustTier, callerName, isRevoked, onFault },
   );
 }
 
@@ -219,6 +212,7 @@ export function restrictBinding<
       trustTier: metadata.trustTier,
       callerName: metadata.callerName,
       isRevoked,
+      onFault: metadata.onFault,
     },
   );
 }
@@ -230,6 +224,7 @@ type SeamConfig<Context> = Readonly<{
   trustTier?: string;
   callerName?: string;
   isRevoked?: (context: Context) => boolean;
+  onFault?: HostFaultListener<Context>;
 }>;
 
 function constructBinding<Selections extends ProjectionSelections, Context>(
@@ -399,6 +394,7 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
       await emitSeamFact(seam.tap, seam.audit, fact, context);
     },
   });
+  stampDiagnosticProvenance(bindingObject, "ProjectionBinding");
   binding = Object.freeze(bindingObject) as unknown as ProjectionBinding<any, Context>;
   const controller: BindingController = Object.freeze({
     get revoked() {
@@ -427,6 +423,7 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
     state,
     ...(parent === undefined ? {} : { parent }),
     ...(seam.isRevoked === undefined ? {} : { isRevoked: seam.isRevoked }),
+    ...(seam.onFault === undefined ? {} : { onFault: seam.onFault }),
   });
   for (const entry of projectionMeta.aliases.values()) {
     const manifestModes = manifestInteractions.filter(

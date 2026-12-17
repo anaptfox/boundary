@@ -1,4 +1,4 @@
-import { createProgram, hashJson, type JsonObject } from "@foxworth/boundary/program";
+import { createProgram, hashJson, stampDiagnosticProvenance, type JsonObject } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
 import { metadataForHandle } from "./compiled-state";
 import { HostError } from "./errors";
@@ -106,12 +106,13 @@ function createAlgebraProjection(selected: Entry[]): FluentProjection<any> {
   const projectionDigest = hashJson(PROJECTION_DOMAIN, identity as unknown as JsonObject);
   const manifest: ProjectionManifest = Object.freeze({ version: 1, program, interactions, projectionDigest });
   Object.freeze(handles);
-  const projection = Object.freeze({ program, interactions, projectionDigest, handles, manifest,
+  const projection = stampDiagnosticProvenance({ program, interactions, projectionDigest, handles, manifest,
     pick: (...keys: readonly string[]) => pickProjectionAlgebra(projection, ...keys),
     omit: (...keys: readonly string[]) => omitProjection(projection, ...keys),
     union: (other: Projection<any>) => unionProjections(projection, other),
     intersect: (other: Projection<any>) => intersectProjections(projection, other),
-  }) as FluentProjection<any>;
+  }, "Projection") as FluentProjection<any>;
+  Object.freeze(projection);
   registerProjectionAlgebraResult(projection, aliases, selected.map(({ alias, source }) => ({ alias, source })));
   return projection;
 }

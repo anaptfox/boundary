@@ -1,4 +1,10 @@
-import { isPortableSchema, type PortableSchema, type SchemaCompilation } from "@foxworth/boundary/program";
+import {
+  formatDuplicateBoundaryInstanceMessage,
+  isPortableSchema,
+  readForeignProvenance,
+  type PortableSchema,
+  type SchemaCompilation,
+} from "@foxworth/boundary/program";
 import { compileSchema } from "#program/internal";
 import { HostError } from "./errors";
 import type { CompileInteractionsOptions, SchemaAdapter } from "./types";
@@ -97,6 +103,14 @@ export function compileAuthoringSchema(
     }
   }
   if (!adapter) {
+    const foreign = readForeignProvenance(schema);
+    if (foreign) {
+      throw new HostError(
+        "DUPLICATE_BOUNDARY_INSTANCE",
+        path,
+        formatDuplicateBoundaryInstanceMessage("PortableSchema", foreign),
+      );
+    }
     if (schema !== null && typeof schema === "object" && "_zod" in schema) {
       throw new HostError(
         "INVALID_DECLARATION",

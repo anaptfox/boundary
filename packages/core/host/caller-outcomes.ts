@@ -1,5 +1,6 @@
 import { restoreDeclaredInteractionError } from "./definitions";
 import { InteractionFault, type InteractionFaultCause, type InteractionFaultCertainty } from "./errors";
+import { copyHostFaultDiagnostic } from "./fault-diagnostics";
 import type { RequestCallOptions } from "./request-contributions";
 import type { RawInvocationOutcome, DefinitionErrors, DefinitionInput, DefinitionOutput, HandleDefinition, InteractionHandle, ProjectedInteractionHandle } from "./types";
 
@@ -26,7 +27,9 @@ export function outcomeRecord(raw: RawInvocationOutcome) {
     return outcome;
   }
   if (result.kind === "denied") return Object.freeze({ kind: "denied", certainty: "not-started" });
-  return Object.freeze({ kind: "fault", cause: result.cause, certainty: raw.certainty === "completed" ? "unknown" : raw.certainty, message: "interaction invocation failed" });
+  const out = Object.freeze({ kind: "fault", cause: result.cause, certainty: raw.certainty === "completed" ? "unknown" : raw.certainty, message: "interaction invocation failed" });
+  copyHostFaultDiagnostic(raw, out);
+  return out;
 }
 
 export function unwrapOutcome<Output, Errors>(outcome: DirectOutcome<Output, Errors>): Output;
@@ -40,7 +43,9 @@ export function unwrapOutcome(outcome: any): unknown {
     throw restoreDeclaredInteractionError(identity.interactionId, identity.digest, outcome.code, outcome.details);
   }
   if (outcome.kind === "denied") throw new InteractionFault("denied", "not-started", "interaction admission was denied");
-  throw new InteractionFault(outcome.cause, outcome.certainty, outcome.message);
+  const fault = new InteractionFault(outcome.cause, outcome.certainty, outcome.message);
+  copyHostFaultDiagnostic(outcome, fault);
+  throw fault;
 }
 
 type Modes<H> = H extends ProjectedInteractionHandle<InteractionHandle, infer M, any> ? M[number] : never;

@@ -1,6 +1,7 @@
 import {
   createCatalog,
   hashJson,
+  stampDiagnosticProvenance,
   type CatalogEntry,
   type JsonObject,
   type JsonValue,
@@ -9,7 +10,7 @@ import {
   metadataForCompiled,
   metadataForHandle,
 } from "./compile";
-import { HostError } from "./errors";
+import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import {
   createNativeDispatchOutcomes,
 } from "./native-outcome";
@@ -36,7 +37,11 @@ import type {
   RealizationIds,
   RequestInvocationPolicy,
 } from "./types";
-import { isDirectRealization, isRequestRealization, isRealizationPair, type CoLocatedInstallOptions } from "./realizations";
+import {
+  inspectPlainDataRecord,
+  resolveRealizationEntry,
+  type CoLocatedInstallOptions,
+} from "./realizations";
 
 export const INSTALLATION_DOMAIN = "boundary.installation/v1";
 
@@ -149,7 +154,16 @@ function aliasForHandle(
   path: string,
 ): string {
   const metadata = metadataForHandle(handle);
-  if (!metadata || metadata.compiled !== compiled) {
+  if (!metadata) {
+    rejectWithForeignInstanceCheck(
+      "FOREIGN_HANDLE",
+      path,
+      "installation entries require a handle from this compilation",
+      handle,
+      "InteractionHandle",
+    );
+  }
+  if (metadata.compiled !== compiled) {
     throw new HostError(
       "FOREIGN_HANDLE",
       path,
@@ -198,15 +212,9 @@ export function installInteractions<
 
   if (colocated) {
     const generated: Record<string, { direct?: string; request?: string }> = Object.create(null);
-    for (const [alias, raw] of Object.entries(options.realizations)) {
-      const directPart = isDirectRealization(raw) ? raw : isRealizationPair(raw) ? raw.direct : undefined;
-      const requestPart = isRequestRealization(raw) ? raw : isRealizationPair(raw) ? raw.request : undefined;
-      if (directPart !== undefined && !isDirectRealization(directPart)) {
-        throw new HostError("INVALID_INSTALLATION", `realizations.${alias}.direct`, "direct entry must be created by realizeDirect");
-      }
-      if (requestPart !== undefined && !isRequestRealization(requestPart)) {
-        throw new HostError("INVALID_INSTALLATION", `realizations.${alias}.request`, "request entry must be created by realizeRequest");
-      }
+    const realizationEntries = inspectPlainDataRecord(options.realizations, "realizations");
+    for (const [alias, raw] of Object.entries(realizationEntries)) {
+      const { direct: directPart, request: requestPart } = resolveRealizationEntry(raw, alias);
       if (directPart) {
         const definition = compiledMeta.definitions[alias];
         if (!definition || typeof directPart.handler !== "function") throw new HostError("INVALID_INSTALLATION", `realizations.${alias}.direct`, "direct realization requires a compiled alias and handler");
@@ -442,11 +450,12 @@ export function installInteractions<
     installationDigest,
   });
   const state = { revoked: false };
-  const installation: InteractionInstallation<Context> = Object.freeze({
+  const installation = stampDiagnosticProvenance({
     handles: compiled.handles,
     manifest,
     installationId,
-  });
+  }, "InteractionInstallation") as InteractionInstallation<Context>;
+  Object.freeze(installation);
   const controller = Object.freeze({
     get revoked() {
       return state.revoked;
@@ -469,12 +478,16 @@ export function installInteractions<
 export function metadataForInstallation<Context>(
   value: InteractionInstallation<Context>,
 ): InstallationMetadata<Context> {
-  const metadata = installationMetadata.get(value);
+  const metadata = value !== null && typeof value === "object"
+    ? installationMetadata.get(value)
+    : undefined;
   if (!metadata) {
-    throw new HostError(
+    rejectWithForeignInstanceCheck(
       "INVALID_INSTALLATION",
       "installation",
       "an authentic InteractionInstallation value is required",
+      value,
+      "InteractionInstallation",
     );
   }
   return metadata;

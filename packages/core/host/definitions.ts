@@ -2,12 +2,13 @@ import {
   cloneJson,
   normalizeJson,
   portableSchema,
+  stampDiagnosticProvenance,
   type JsonObject,
   type JsonValue,
   type PortableSchema,
   type Sha256Digest,
 } from "@foxworth/boundary/program";
-import { HostError } from "./errors";
+import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import type {
   AnyInteractionDefinition,
   AuthoringSchema,
@@ -253,7 +254,7 @@ export function defineInteraction(
     );
   }
   const annotations = definitionAnnotations(rawAnnotations);
-  const definition = Object.freeze({
+  const definition = stampDiagnosticProvenance({
     id,
     input,
     output,
@@ -269,7 +270,8 @@ export function defineInteraction(
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     ...(compensates === undefined ? {} : { compensates }),
     inputArity: hasInput ? 1 : 0,
-  }) as AnyInteractionDefinition;
+  }, "InteractionDefinition") as AnyInteractionDefinition;
+  Object.freeze(definition);
   definitions.add(definition);
   return definition;
 }
@@ -334,10 +336,12 @@ export function declaredInteractionError<
   details: DefinitionErrorsFor<Definition>[Code],
 ): DeclaredInteractionError<DefinitionErrorsFor<Definition>[Code]> {
   if (!isInteractionDefinition(definition)) {
-    throw new HostError(
+    rejectWithForeignInstanceCheck(
       "FORGED_DEFINITION",
       "declaredInteractionError.definition",
       "declared errors require an authentic interaction definition",
+      definition,
+      "InteractionDefinition",
     );
   }
   if (!Object.hasOwn(definition.errors, code)) {

@@ -1,6 +1,6 @@
-import { composePrograms, createInteractionDescriptor, createProgram, diffPrograms, portableSchema, type JsonObject, type PortableSchema, type Program } from "@foxworth/boundary/program";
+import { composePrograms, createInteractionDescriptor, createProgram, diffPrograms, portableSchema, stampDiagnosticProvenance, type JsonObject, type PortableSchema, type Program } from "@foxworth/boundary/program";
 import { declaredErrorSchema, isInteractionDefinition } from "./definitions";
-import { HostError } from "./errors";
+import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import type { AnyInteractionDefinition, CompileInteractionsOptions, CompiledInteractions, InteractionDefinitions, InteractionHandle, InteractionLowering, SchemaAdapter } from "./types";
 import type { AsyncInteractionLowering } from "./async-lowering";
 import { dataEntries, descriptorAnnotations, snapshotDefinitions } from "./definition-snapshot";
@@ -149,11 +149,12 @@ function assembleCompiled<Definitions extends InteractionDefinitions>(
   for (const alias of aliases) {
     const definition = definitions[alias]!;
     const descriptor = descriptorsById.get(definition.id)!;
-    const handle = Object.freeze({
+    const handle = stampDiagnosticProvenance({
       interactionId: definition.id,
       contractDigest: descriptor.contractDigest,
       inputArity: definition.inputArity,
-    }) as InteractionHandle;
+    }, "InteractionHandle") as InteractionHandle;
+    Object.freeze(handle);
     Object.defineProperty(handles, alias, {
       value: handle,
       enumerable: true,
@@ -170,6 +171,7 @@ function assembleCompiled<Definitions extends InteractionDefinitions>(
     });
   }
   Object.freeze(handles);
+  stampDiagnosticProvenance(compiled, "CompiledInteractions");
   Object.freeze(compiled);
   compiledMetadata.set(compiled, {
     definitions,
@@ -264,10 +266,12 @@ export function compileInteractions(
       );
     }
     if (!isInteractionDefinition(definition)) {
-      throw new HostError(
+      rejectWithForeignInstanceCheck(
         "FORGED_DEFINITION",
         `lowering.${alias}`,
         "interaction lowering must return an authentic interaction definition",
+        definition,
+        "InteractionDefinition",
       );
     }
     definitions[alias] = definition;
@@ -299,7 +303,7 @@ export async function compileInteractionsAsync<
       throw new HostError("INVALID_DECLARATION", `lowering.${alias}`, "native interaction lowering failed", { cause });
     }
     if (!isInteractionDefinition(definition)) {
-      throw new HostError("FORGED_DEFINITION", `lowering.${alias}`, "interaction lowering must return an authentic interaction definition");
+      rejectWithForeignInstanceCheck("FORGED_DEFINITION", `lowering.${alias}`, "interaction lowering must return an authentic interaction definition", definition, "InteractionDefinition");
     }
     definitions[alias] = definition;
     nativeTargets.set(alias, value);

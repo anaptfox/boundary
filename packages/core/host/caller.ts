@@ -1,6 +1,7 @@
 import { outcomeRecord } from "./caller-outcomes";
 import { restoreDeclaredInteractionError } from "./definitions";
 import { InteractionFault } from "./errors";
+import { copyHostFaultDiagnostic } from "./fault-diagnostics";
 import { metadataForProjectedHandle } from "./projection";
 import type { ProjectedInteractionHandle, ProjectionBinding, RawInvocationOutcome, ResolvedBindingInteraction } from "./types";
 import { BindingMetadata, bindingMetadata } from "./binding-state";
@@ -41,11 +42,13 @@ function invocationError(outcome: RawInvocationOutcome): Error {
   // A fault's certainty passes through unchanged. Collapsing `not-completed`
   // into `not-started` would claim the effect never began when the
   // dispatcher proved only that it did not finish.
-  return new InteractionFault(
+  const fault = new InteractionFault(
     cause,
     outcome.certainty === "completed" ? "unknown" : outcome.certainty,
     "interaction invocation failed",
   );
+  copyHostFaultDiagnostic(outcome, fault);
+  return fault;
 }
 
 function argsForTyped(
@@ -156,7 +159,9 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
           return outcomeRecord(await rawInvoke(binding, resolved, "direct", input, context));
         } catch (error) {
           const fault = error instanceof InteractionFault ? error : new InteractionFault("realization-failed", "unknown", "interaction invocation failed");
-          return Object.freeze({ kind: "fault", cause: fault.cause, certainty: fault.certainty, message: fault.message });
+          const out = Object.freeze({ kind: "fault", cause: fault.cause, certainty: fault.certainty, message: fault.message });
+          if (error !== null && typeof error === "object") copyHostFaultDiagnostic(error, out);
+          return out;
         }
       },
     });
@@ -241,7 +246,9 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
             return outcomeRecord(await rawInvoke(binding, resolved, "request", input, context as Context, requestMeta));
           } catch (error) {
             const fault = error instanceof InteractionFault ? error : new InteractionFault("request-failed", "unknown", "interaction request failed");
-            return Object.freeze({ kind: "fault", cause: fault.cause, certainty: fault.certainty, message: fault.message });
+            const out = Object.freeze({ kind: "fault", cause: fault.cause, certainty: fault.certainty, message: fault.message });
+            if (error !== null && typeof error === "object") copyHostFaultDiagnostic(error, out);
+            return out;
           }
         },
       });

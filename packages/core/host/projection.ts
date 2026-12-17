@@ -1,11 +1,11 @@
-import { createProgram, hashJson, type JsonObject } from "@foxworth/boundary/program";
+import { createProgram, hashJson, stampDiagnosticProvenance, type JsonObject } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
 import {
   metadataForCompiled,
   metadataForHandle,
 } from "./compiled-state";
 import { direct } from "./direct";
-import { HostError } from "./errors";
+import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import {
   PROJECTION_DOMAIN,
   projectedHandleMetadata,
@@ -174,7 +174,16 @@ function projectExplicit<
     }
     const source = selection.interaction as ProjectedInteractionHandle;
     const sourceMeta = metadataForHandle(source);
-    if (!sourceMeta || sourceMeta.compiled !== compiled) {
+    if (!sourceMeta) {
+      rejectWithForeignInstanceCheck(
+        "FOREIGN_HANDLE",
+        `selections.${alias}.interaction`,
+        "projection selections require handles from this compilation",
+        source,
+        "InteractionHandle",
+      );
+    }
+    if (sourceMeta.compiled !== compiled) {
       throw new HostError(
         "FOREIGN_HANDLE",
         `selections.${alias}.interaction`,
@@ -251,7 +260,7 @@ function projectExplicit<
     projectionDigest,
   });
   Object.freeze(handles);
-  const projection = Object.freeze({
+  const projection = stampDiagnosticProvenance({
     program,
     interactions,
     projectionDigest,
@@ -261,7 +270,8 @@ function projectExplicit<
     omit: (...keys: readonly string[]) => omitProjection(projection as Projection<any>, ...keys),
     union: (other: Projection<any>) => unionProjections(projection as Projection<any>, other),
     intersect: (other: Projection<any>) => intersectProjections(projection as Projection<any>, other),
-  }) as Projection<Selections> & ProjectionAlgebraMethods;
+  }, "Projection") as Projection<Selections> & ProjectionAlgebraMethods;
+  Object.freeze(projection);
   projectionMetadata.set(projection, {
     compiled,
     aliases: byAlias,

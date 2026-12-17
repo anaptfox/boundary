@@ -1,4 +1,6 @@
 import { type InvocationCoordinator } from "./coordination";
+import { rejectWithForeignInstanceCheck, type HostDiagnosticCode } from "./errors";
+import { type HostFaultListener } from "./fault-diagnostics";
 import { type InvocationObserver } from "./observation";
 import {
   type SeamIdentityHeader,
@@ -29,6 +31,7 @@ export type BindingMetadata<Context> = Readonly<{
   manifest: ProjectionBindingManifest;
   admission: Admission<Context>;
   observer?: InvocationObserver<Context>;
+  onFault?: HostFaultListener<Context>;
   tap?: SeamTap;
   tapTiming: TapTiming;
   audit?: SnapshottedAuditSink<Context>;
@@ -64,6 +67,37 @@ export function validateRevocationPredicate<Context>(
     throw new TypeError("Binding isRevoked predicate must be a function");
   }
   return value as (context: Context) => boolean;
+}
+
+export function validateFaultListener<Context>(
+  value: unknown,
+): HostFaultListener<Context> | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "function") {
+    throw new TypeError("Binding onFault listener must be a function");
+  }
+  return value as HostFaultListener<Context>;
+}
+
+export function metadataForBinding<Context = any>(
+  value: unknown,
+  fallbackCode: HostDiagnosticCode,
+  path: string,
+  fallbackMessage: string,
+): BindingMetadata<Context> {
+  const metadata = value !== null && typeof value === "object"
+    ? bindingMetadata.get(value)
+    : undefined;
+  if (!metadata) {
+    rejectWithForeignInstanceCheck(
+      fallbackCode,
+      path,
+      fallbackMessage,
+      value,
+      "ProjectionBinding",
+    );
+  }
+  return metadata as BindingMetadata<Context>;
 }
 
 export function bindingRevoked(metadata: BindingMetadata<any>): boolean {

@@ -1,5 +1,6 @@
+import { stampDiagnosticProvenance } from "@foxworth/boundary/program";
 import { snapshotDefinitions } from "./definition-snapshot";
-import { HostError } from "./errors";
+import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import type {
   AnyInteractionDefinition,
   ImplementationMap,
@@ -81,10 +82,11 @@ export function implementInteractions<
     }
     functions.set(key, descriptor.value as (...args: any[]) => unknown);
   }
-  const value = Object.freeze({}) as InteractionImplementations<
-    Definitions,
-    Context
-  >;
+  const value = stampDiagnosticProvenance(
+    {},
+    "InteractionImplementations",
+  ) as InteractionImplementations<Definitions, Context>;
+  Object.freeze(value);
   implementationMetadata.set(value, {
     definitions: snapshot,
     functions,
@@ -95,19 +97,16 @@ export function implementInteractions<
 export function metadataForImplementations(
   value: unknown,
 ): ImplementationMetadata {
-  if (value === null || typeof value !== "object") {
-    throw new HostError(
-      "FOREIGN_IMPLEMENTATIONS",
-      "implementations",
-      "an authentic InteractionImplementations value is required",
-    );
-  }
-  const metadata = implementationMetadata.get(value);
+  const metadata = value !== null && typeof value === "object"
+    ? implementationMetadata.get(value)
+    : undefined;
   if (!metadata) {
-    throw new HostError(
+    rejectWithForeignInstanceCheck(
       "FOREIGN_IMPLEMENTATIONS",
       "implementations",
       "an authentic InteractionImplementations value is required",
+      value,
+      "InteractionImplementations",
     );
   }
   return metadata;

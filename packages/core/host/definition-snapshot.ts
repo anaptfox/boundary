@@ -1,6 +1,6 @@
 import { type JsonObject } from "@foxworth/boundary/program";
 import { isInteractionDefinition } from "./definitions";
-import { HostError } from "./errors";
+import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import type { AnyInteractionDefinition } from "./types";
 
 export function descriptorAnnotations(
@@ -116,10 +116,12 @@ export function snapshotDefinitions(
   const result: Record<string, AnyInteractionDefinition> = {};
   for (const [alias, definition] of dataEntries(value, path)) {
     if (!isInteractionDefinition(definition)) {
-      throw new HostError(
+      rejectWithForeignInstanceCheck(
         "FORGED_DEFINITION",
         `${path}.${alias}`,
         "interaction collections may contain only authentic defineInteraction values",
+        definition,
+        "InteractionDefinition",
       );
     }
     Object.defineProperty(result, alias, {

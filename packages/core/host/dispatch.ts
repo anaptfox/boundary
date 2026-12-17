@@ -1,4 +1,5 @@
 import { checkedCoordinatedOutcome } from "./coordination";
+import { getHostFaultDiagnostic, recordHostFaultDiagnostic } from "./fault-diagnostics";
 import { observationCorrelation, publishObservation, type HostObservationContext } from "./observation";
 import {
   INVALID_JSON_ISSUE,
@@ -13,7 +14,7 @@ import {
 } from "./seam-tap";
 import { bindingDescriptions, normalizeJson, validateSchemaValue, type JsonValue } from "@foxworth/boundary/program";
 import { definitionForDeclaredError, isAuthenticDeclaredError } from "./definitions";
-import { HostError, InteractionFault, type InteractionFaultCause } from "./errors";
+import { InteractionFault, type InteractionFaultCause } from "./errors";
 import { nativeDispatchOutcomeRecord } from "./native-outcome";
 import { normalizeRequestInvocationMeta, type RequestInvocationMeta } from "./request-contributions";
 import type {
@@ -25,7 +26,7 @@ import type {
   RequestInvocationPolicy,
   ResolvedBindingInteraction,
 } from "./types";
-import { BindingMetadata, ModeResolution, bindingMetadata, invocationRevoked, resolvedMetadata } from "./binding-state";
+import { BindingMetadata, ModeResolution, invocationRevoked, metadataForBinding, resolvedMetadata } from "./binding-state";
 
 type InvokeHooks<Context> = Readonly<{
   onResolution?: (resolution: ModeResolution<Context>) => void;
@@ -94,8 +95,17 @@ function faultOutcome(
   manifest: ProjectionBindingInteraction,
   certainty: RawInvocationOutcome["certainty"],
   cause: string,
+  error?: unknown,
 ): RawInvocationOutcome {
-  return makeOutcome(metadata, manifest, certainty, { kind: "fault", cause });
+  const outcome = makeOutcome(metadata, manifest, certainty, { kind: "fault", cause });
+  recordHostFaultDiagnostic(outcome, Object.freeze({
+    interactionId: manifest.interactionId,
+    mode: manifest.mode,
+    cause: cause as InteractionFaultCause,
+    certainty: certainty === "completed" ? "unknown" : certainty,
+    error,
+  }));
+  return outcome;
 }
 
 function requestInvocationPolicy<Context>(
@@ -224,10 +234,9 @@ export async function rawInvoke<Context>(
   context: Context,
   requestMeta?: RequestInvocationMeta,
 ): Promise<RawInvocationOutcome> {
-  const metadata = bindingMetadata.get(binding) as BindingMetadata<Context> | undefined;
-  if (!metadata) throw new HostError("INVALID_INVOCATION", "binding", "an authentic ProjectionBinding is required");
+  const metadata = metadataForBinding<Context>(binding, "INVALID_INVOCATION", "binding", "an authentic ProjectionBinding is required");
   const hasSeam = metadata.tap !== undefined || metadata.audit !== undefined;
-  if (!hasSeam && metadata.observer === undefined) {
+  if (!hasSeam && metadata.observer === undefined && metadata.onFault === undefined) {
     return rawInvokeCore(metadata, binding, interaction, mode, input, context, undefined, requestMeta);
   }
   const clock = hasSeam && metadata.tapTiming === "total" ? startSeamClock() : undefined;
@@ -261,6 +270,16 @@ export async function rawInvoke<Context>(
         metadata.observer, outcome,
         descriptor?.reads ?? [], descriptor?.changes ?? [], correlation, validatedInput, hostDetail,
       );
+    }
+    if (metadata.onFault !== undefined && outcome.result.kind === "fault") {
+      const diagnostic = getHostFaultDiagnostic(outcome);
+      if (diagnostic !== undefined) {
+        try {
+          await metadata.onFault(Object.freeze({ ...diagnostic, realizationId: outcome.realizationId, context }));
+        } catch {
+          // Host fault listeners must never alter execution truth.
+        }
+      }
     }
     return outcome;
   } catch (error) {
@@ -297,25 +316,25 @@ async function rawInvokeCore<Context>(
   let requestMeta: RequestInvocationMeta | undefined;
   try {
     requestMeta = normalizeRequestInvocationMeta(rawRequestMeta, mode);
-  } catch {
-    return faultOutcome(metadata, resolution.manifest, "not-started", "invalid-invocation");
+  } catch (error) {
+    return faultOutcome(metadata, resolution.manifest, "not-started", "invalid-invocation", error);
   }
   let input: JsonValue;
   try {
     input = portableInput(rawInput, resolution, hooks?.onInvalidInput);
     hooks?.onValidatedInput?.(input);
   } catch (error) {
-    return faultOutcome(metadata, resolution.manifest, "not-started", error instanceof InteractionFault ? error.cause : "invalid-input");
+    return faultOutcome(metadata, resolution.manifest, "not-started", error instanceof InteractionFault ? error.cause : "invalid-input", error);
   }
   let admissionError: unknown;
   const { decision, stage, stageCount, revoked: revokedDuringAdmission } = await runAdmission(
     metadata, resolution, input, context,
-    hooks?.onHostDetail === undefined ? undefined : (error) => { admissionError = error; },
+    (error) => { admissionError = error; },
   );
   if (revokedDuringAdmission) return faultOutcome(metadata, resolution.manifest, "not-started", "revoked");
   if (!decision) {
     if (admissionError !== undefined) hooks?.onHostDetail?.({ faultDiagnostic: admissionError });
-    return faultOutcome(metadata, resolution.manifest, "not-started", "admission-failed");
+    return faultOutcome(metadata, resolution.manifest, "not-started", "admission-failed", admissionError);
   }
   if (decision.decision === "deny") {
     hooks?.onDenialStage?.(stage);
@@ -372,7 +391,7 @@ async function rawInvokeCore<Context>(
     } catch (error) {
       closed = true;
       if (error !== undefined) hooks?.onHostDetail?.({ faultDiagnostic: error });
-      return Object.freeze({ ...request.policy, certainty: "unknown", result: Object.freeze({ kind: "fault", cause: "realization-failed" }) });
+      return faultOutcome(metadata, resolution.manifest, "unknown", "realization-failed", error);
     }
   }
   return dispatchInvocation(metadata, resolution, mode, input, authorizedContext, hooks?.onHostDetail, requestMeta);
@@ -406,13 +425,20 @@ async function dispatchInvocation<Context>(
         ? await resolution.actual.request!.execute(input, context, policy)
         : await resolution.actual.request!.execute(input, context, policy, requestMeta);
       const proposal = normalizeJson(rawProposal, `${resolution.actual.contract.id}.proposal`);
-      if (validateSchemaValue(resolution.actual.request!.previewSchema, proposal, `${resolution.actual.contract.id}.proposal`).length > 0) {
-        return faultOutcome(metadata, resolution.manifest, "not-started", "request-failed");
+      const previewIssues = validateSchemaValue(resolution.actual.request!.previewSchema, proposal, `${resolution.actual.contract.id}.proposal`);
+      if (previewIssues.length > 0) {
+        return faultOutcome(
+          metadata,
+          resolution.manifest,
+          "not-started",
+          "request-failed",
+          new Error(`proposal failed previewSchema validation at ${previewIssues[0]!.path}: ${previewIssues[0]!.message}`),
+        );
       }
       return makeOutcome(metadata, resolution.manifest, "not-started", { kind: "proposed", proposal });
     } catch (error) {
       if (error !== undefined) onHostDetail?.({ faultDiagnostic: error });
-      return faultOutcome(metadata, resolution.manifest, "not-started", requestFaultCause(error));
+      return faultOutcome(metadata, resolution.manifest, "not-started", requestFaultCause(error), error);
     }
   }
 
@@ -425,7 +451,7 @@ async function dispatchInvocation<Context>(
     }
     if (native?.kind === "fault") {
       if (native.diagnostic !== undefined) onHostDetail?.({ faultDiagnostic: native.diagnostic });
-      return faultOutcome(metadata, resolution.manifest, native.certainty, "realization-failed");
+      return faultOutcome(metadata, resolution.manifest, native.certainty, "realization-failed", native.diagnostic);
     }
     if (native?.kind === "declared-error") {
       const actualSchema = resolution.actual.errorSchemas[native.code];
@@ -438,15 +464,15 @@ async function dispatchInvocation<Context>(
     let output: JsonValue;
     try {
       output = normalizeJson(outputValue, `${resolution.actual.contract.id}.output`);
-    } catch {
-      return faultOutcome(metadata, resolution.manifest, "unknown", "invalid-realization-outcome");
+    } catch (error) {
+      return faultOutcome(metadata, resolution.manifest, "unknown", "invalid-realization-outcome", error);
     }
     const actualIssues = validateSchemaValue(resolution.actual.contract.outputSchema, output, `${resolution.actual.contract.id}.output`);
     const expectedIssues = resolution.sameContract
       ? actualIssues
       : validateSchemaValue(resolution.expected.contract.outputSchema, output, `${resolution.actual.contract.id}.output`);
     if (actualIssues.length > 0 || expectedIssues.length > 0) {
-      return faultOutcome(metadata, resolution.manifest, "unknown", "invalid-realization-outcome");
+      return faultOutcome(metadata, resolution.manifest, "unknown", "invalid-realization-outcome", new Error("direct output failed schema validation"));
     }
     return makeOutcome(metadata, resolution.manifest, "completed", { kind: "returned", value: output });
   } catch (error) {
@@ -461,9 +487,9 @@ async function dispatchInvocation<Context>(
       ) {
         return makeOutcome(metadata, resolution.manifest, "completed", { kind: "declared-error", code: error.code, details: error.details });
       }
-      return faultOutcome(metadata, resolution.manifest, "unknown", "invalid-realization-outcome");
+      return faultOutcome(metadata, resolution.manifest, "unknown", "invalid-realization-outcome", error);
     }
     if (error !== undefined) onHostDetail?.({ faultDiagnostic: error });
-    return faultOutcome(metadata, resolution.manifest, "unknown", "realization-failed");
+    return faultOutcome(metadata, resolution.manifest, "unknown", "realization-failed", error);
   }
 }

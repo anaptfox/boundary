@@ -1,4 +1,5 @@
 import { BoundaryErrorBase } from "./errors";
+import { recordDiagnosticProvenance } from "./instance-diagnostic";
 import {
   canonicalJson,
   isOwnedJson,
@@ -374,5 +375,6 @@ export function portableSchema<Value extends JsonValue = JsonValue>(
   }
   validatePortableSchema(normalized, path);
   portableSchemas.add(normalized);
+  recordDiagnosticProvenance(normalized, "PortableSchema");
   return normalized as PortableSchema<Value>;
 }
