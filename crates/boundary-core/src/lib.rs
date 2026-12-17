@@ -23,12 +23,17 @@ pub use interaction::{
     InteractionDocs, ReadFootprint, ReadOnly,
 };
 pub use program::{
-    __valid_interaction_id, ChangeKind, Compatibility, ContractChange, ContractDelta,
-    ContractDigest, Draft, DraftDigest, InteractionContract, InteractionContractBuilder,
-    InteractionDescriptor, InteractionDescriptorBuilder, InteractionDocumentation, InteractionId,
-    PortableSchema, Program, ProgramBuilder, ProgramDigest, ProgramError, ProgramErrorCode,
-    SchemaType, StaticInteractionId, canonical_json, contract_changes, contract_compatibility,
-    footprint_subsumes, parse_portable_json, resolve_footprints,
+    __valid_interaction_id, AuthorityDimensions, AuthorityVerdict, ChangeKind, Compatibility,
+    ContractAuthorityDiff, ContractChange, ContractDelta, ContractDigest, Draft, DraftDigest,
+    IndeterminateReason, InteractionContract, InteractionContractBuilder, InteractionDescriptor,
+    InteractionDescriptorBuilder, InteractionDocumentation, InteractionId, PortableSchema, Program,
+    ProgramBuilder, ProgramDigest, ProgramError, ProgramErrorCode, ProjectionAuthorityDiff,
+    ProjectionDiffEntry, ProjectionInteractionDiff, ProjectionMode, ProjectionModeSet,
+    SanitizedSchemaViolation, SchemaType, SchemaValidationRule, StaticInteractionId,
+    canonical_json, classify_contract_diff, classify_projection_diff,
+    classify_projection_modes_diff, contract_changes, contract_compatibility, footprint_subsumes,
+    parse_portable_json, project_schema_validation_failure, resolve_footprints,
+    try_resolve_footprints, validate_footprint_placeholders,
 };
 
 #[cfg(feature = "derive")]

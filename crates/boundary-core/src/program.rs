@@ -17,8 +17,6 @@ mod schema_path;
 mod schema_schemars;
 mod timestamp;
 
-// Re-exported from lib.rs during Wave 2 integration.
-#[allow(unreachable_pub, unused_imports)]
 pub use authority_diff::{
     AuthorityDimensions, AuthorityVerdict, ContractAuthorityDiff, IndeterminateReason,
     ProjectionAuthorityDiff, ProjectionDiffEntry, ProjectionInteractionDiff, ProjectionMode,
@@ -45,12 +43,11 @@ pub use descriptor::{
 };
 pub use draft::Draft;
 pub use error::{ProgramError, ProgramErrorCode};
-pub use footprint::{footprint_subsumes, resolve_footprints};
-#[allow(unreachable_pub, unused_imports)]
-pub use footprint::{try_resolve_footprints, validate_footprint_placeholders};
+pub use footprint::{
+    footprint_subsumes, resolve_footprints, try_resolve_footprints, validate_footprint_placeholders,
+};
 pub use id::{ContractDigest, DraftDigest, InteractionId, ProgramDigest, StaticInteractionId};
 pub use schema::{PortableSchema, SchemaType};
-#[allow(unreachable_pub, unused_imports)]
 pub use schema_path::{
     SanitizedSchemaViolation, SchemaValidationRule, project_schema_validation_failure,
 };
