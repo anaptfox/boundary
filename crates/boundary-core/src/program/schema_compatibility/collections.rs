@@ -193,10 +193,14 @@ pub(super) fn objects(
     if !names.is_compatible() {
         return names;
     }
-    // Ignoring extras is sound only when the wider side does not read them:
-    // a record (`additionalProperties` schema) reads every unnamed entry.
+    // Ignoring extras is sound only when the wider object is open; closed
+    // objects (`additionalProperties: false`) and records (`additionalProperties`
+    // schema) govern every unnamed property.
     if matches!(extras, ExtraProperties::Ignore)
-        && !matches!(wider.additional, Some(AdditionalProperties::Schema(_)))
+        && matches!(
+            wider.additional,
+            None | Some(AdditionalProperties::Allowed(true))
+        )
     {
         return Compatibility::Compatible;
     }

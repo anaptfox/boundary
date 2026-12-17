@@ -9,6 +9,8 @@ mod instance;
 mod keywords;
 mod pattern;
 
+pub(super) use instance::portable_equal;
+
 use keywords::{
     alternatives, compile_additional, compile_enum, compile_items, compile_properties, count,
     finite_number, optional_bool, optional_node, optional_type, string_set, validate_order,
