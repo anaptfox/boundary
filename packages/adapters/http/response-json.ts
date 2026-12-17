@@ -1,9 +1,15 @@
 import {
   AdapterError,
+  RemoteInvocationError,
   RemoteProtocolRejection,
   validateHandoffOutcome,
   type HandoffValidationIssue,
+  type ProtocolRejectionHttpStatus,
 } from "@foxworth/boundary/handoff";
+
+function isProtocolRejectionHttpStatus(status: number): status is ProtocolRejectionHttpStatus {
+  return status === 400 || status === 404 || status === 409 || status === 413;
+}
 
 function parseIssues(raw: unknown): readonly HandoffValidationIssue[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
@@ -62,10 +68,12 @@ export async function responseJson(
       : undefined;
     if (
       acceptOutcome &&
-      (response.status === 400 || response.status === 409) &&
+      isProtocolRejectionHttpStatus(response.status) &&
       remote?.kind === "protocol" &&
       typeof remote.code === "string" &&
-      typeof remote.path === "string"
+      remote.code.length > 0 &&
+      typeof remote.path === "string" &&
+      remote.path.length > 0
     ) {
       const issues = parseIssues(remote.issues);
       throw new RemoteProtocolRejection({
@@ -75,12 +83,16 @@ export async function responseJson(
         httpStatus: response.status,
       });
     }
+    const detail = typeof remote?.code === "string"
+      ? `remote rejected the request: ${remote.code}`
+      : `transport returned HTTP ${response.status}`;
+    if (acceptOutcome) {
+      throw new RemoteInvocationError("response", detail);
+    }
     throw new AdapterError(
       response.status === 409 ? "STALE_BINDING" : "TRANSPORT_FAILURE",
       path,
-      typeof remote?.code === "string"
-        ? `remote rejected the request: ${remote.code}`
-        : `transport returned HTTP ${response.status}`,
+      detail,
     );
   }
   return value;

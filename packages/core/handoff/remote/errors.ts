@@ -51,11 +51,13 @@ export type ProtocolRejectionCode =
   | "ROUTE_NOT_FOUND"
   | (string & {});
 
+export type ProtocolRejectionHttpStatus = 400 | 404 | 409 | 413;
+
 export type RemoteProtocolRejectionOptions = Readonly<{
   code: ProtocolRejectionCode;
   path: string;
   issues?: readonly HandoffValidationIssue[];
-  httpStatus?: 400 | 409;
+  httpStatus?: ProtocolRejectionHttpStatus;
   message?: string;
 }>;
 
@@ -101,7 +103,7 @@ export class RemoteProtocolRejection extends BoundaryErrorBase {
   readonly certainty = "not-started" as const;
   readonly isConflict: boolean;
   declare readonly issues?: readonly HandoffValidationIssue[];
-  declare readonly httpStatus?: 400 | 409;
+  declare readonly httpStatus?: ProtocolRejectionHttpStatus;
 
   constructor(options: RemoteProtocolRejectionOptions) {
     const { code, path } = options;
@@ -111,7 +113,7 @@ export class RemoteProtocolRejection extends BoundaryErrorBase {
       options.message ?? `the remote protocol rejected the invocation: ${code}`,
     );
     this.name = "RemoteProtocolRejection";
-    this.isConflict = isConflictRejectionCode(code) || options.httpStatus === 409;
+    this.isConflict = isConflictRejectionCode(code);
     const frozen = freezeRejectionIssues(options.issues);
     if (frozen !== undefined) {
       this.issues = frozen;

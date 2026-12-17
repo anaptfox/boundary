@@ -25,7 +25,7 @@ use boundary_core::handoff::{
 use boundary_core::lifecycle::BindingManifest;
 
 use crate::framing::{
-    REQUEST_CONTENT_TYPE, RESPONSE_CONTENT_TYPE, Rejection, Route, manifest_etag,
+    REQUEST_CONTENT_TYPE, RESPONSE_CONTENT_TYPE, Rejection, RejectionKind, Route, manifest_etag,
 };
 use crate::record::Transport;
 use http::{HttpResponse, Target};
@@ -221,11 +221,18 @@ pub fn invoke(
 
 fn reject_or_unrecognized(address: &str, response: &HttpResponse) -> ClientError {
     match serde_json::from_slice::<Rejection>(&response.body) {
-        Ok(rejection) => ClientError::Rejected {
-            address: address.to_owned(),
-            rejection: Box::new(rejection),
-        },
-        Err(_) => ClientError::Unrecognized {
+        Ok(rejection)
+            if (matches!(rejection.error.kind, RejectionKind::Protocol)
+                && matches!(response.status, 400 | 404 | 409 | 413))
+                || (matches!(rejection.error.kind, RejectionKind::Internal)
+                    && response.status == 500) =>
+        {
+            ClientError::Rejected {
+                address: address.to_owned(),
+                rejection: Box::new(rejection),
+            }
+        }
+        _ => ClientError::Unrecognized {
             address: address.to_owned(),
             status: response.status,
         },

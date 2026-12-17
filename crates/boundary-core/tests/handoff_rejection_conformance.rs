@@ -645,7 +645,7 @@ fn client_certainty_cases_match_reviewed_vector() -> Result<(), Box<dyn Error>> 
     let cases = vec["clientCertaintyCases"]
         .as_array()
         .ok_or("clientCertaintyCases")?;
-    assert_eq!(cases.len(), 4);
+    assert_eq!(cases.len(), 6);
     for case in cases {
         assert_client_certainty_case(manifest, &handle, case)?;
     }

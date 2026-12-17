@@ -45,7 +45,7 @@ export type SessionFailure =
       dispatched: true;
       certainty: "unknown";
       phase: "transport" | "response";
-      invocation: Omit<HandoffInvocation, "input">;
+      invocation: Omit<HandoffInvocation, "input" | "requestMeta">;
     }>;
 
 export class RemoteSessionError extends Error {
@@ -109,8 +109,8 @@ function localFailure(
 
 function invocationPins(
   invocation: HandoffInvocation,
-): Omit<HandoffInvocation, "input"> {
-  const { input: _input, ...pins } = invocation;
+): Omit<HandoffInvocation, "input" | "requestMeta"> {
+  const { input: _input, requestMeta: _requestMeta, ...pins } = invocation;
   return Object.freeze(pins);
 }
 

@@ -11,6 +11,7 @@ export {
   type AdapterDiagnosticCode,
   type InteractionDeclaredError,
   type ProtocolRejectionCode,
+  type ProtocolRejectionHttpStatus,
   type RemoteInteractionDomainError,
   type RemoteInteractionError,
   type RemoteProtocolRejectionOptions,

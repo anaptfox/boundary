@@ -118,7 +118,24 @@ export function exposeBoundaryOnWaist<Context>(
     packetId: string,
     payload: Record<string, unknown>,
   ): Promise<WaistReceipt> {
-    const manifest = await dispatcher.inspect();
+    let manifest: ProjectionBindingManifest;
+    try {
+      manifest = await dispatcher.inspect();
+    } catch {
+      return Object.freeze({
+        v: 1 as const,
+        packetId,
+        certainty: "not-started" as const,
+        status: "rejected" as const,
+        rejection: Object.freeze({
+          kind: "internal" as const,
+          code: "REMOTE_EXECUTION_FAILED" as const,
+          certainty: "not-started" as const,
+          message: "The interaction could not be completed.",
+        }),
+        reason: "REMOTE_EXECUTION_FAILED",
+      });
+    }
     const etag = `"${manifest.bindingDigest}"`;
     if (
       typeof payload.ifNoneMatch === "string" &&
@@ -151,11 +168,37 @@ export function exposeBoundaryOnWaist<Context>(
     packet: WaistPacket,
     payload: Record<string, unknown>,
   ): Promise<WaistReceipt> {
-    const activeManifest: ProjectionBindingManifest = await dispatcher.inspect();
+    let activeManifest: ProjectionBindingManifest;
+    try {
+      activeManifest = await dispatcher.inspect();
+    } catch {
+      return Object.freeze({
+        v: 1 as const,
+        packetId,
+        certainty: "not-started" as const,
+        status: "rejected" as const,
+        rejection: Object.freeze({
+          kind: "internal" as const,
+          code: "REMOTE_EXECUTION_FAILED" as const,
+          certainty: "not-started" as const,
+          message: "The interaction could not be completed.",
+        }),
+        reason: "REMOTE_EXECUTION_FAILED",
+      });
+    }
+
+    const invocationBindingDigest =
+      payload.invocation !== null &&
+      typeof payload.invocation === "object" &&
+      typeof (payload.invocation as { bindingDigest?: unknown }).bindingDigest === "string"
+        ? (payload.invocation as { bindingDigest: string }).bindingDigest
+        : undefined;
 
     if (
       packet.bindingDigest !== undefined &&
-      packet.bindingDigest !== activeManifest.bindingDigest
+      (packet.bindingDigest !== activeManifest.bindingDigest ||
+        (invocationBindingDigest !== undefined &&
+          packet.bindingDigest !== invocationBindingDigest))
     ) {
       return invalidPacketReceipt(
         packetId,
@@ -168,7 +211,9 @@ export function exposeBoundaryOnWaist<Context>(
     }
     if (
       packet.cap !== null &&
-      packet.cap.bindingDigest !== activeManifest.bindingDigest
+      (packet.cap.bindingDigest !== activeManifest.bindingDigest ||
+        (invocationBindingDigest !== undefined &&
+          packet.cap.bindingDigest !== invocationBindingDigest))
     ) {
       return invalidPacketReceipt(
         packetId,

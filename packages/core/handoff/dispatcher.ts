@@ -247,9 +247,7 @@ export function createHandoffDispatcher<Context = unknown>(
         const handoff = await getCheckedHandoff();
 
         if (typeof resolveContext !== "function") {
-          throw new AdapterError(
-            "INVALID_DECLARATION",
-            "dispatcher.dispatch.resolveContext",
+          throw new TypeError(
             "resolveContext must be a function returning invocation-scoped context",
           );
         }

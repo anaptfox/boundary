@@ -84,6 +84,7 @@ export function createBoundaryWaistTransport(
       if (
         !receipt ||
         receipt.v !== 1 ||
+        receipt.packetId !== packet.id ||
         !VALID_WAIST_CERTAINTIES.has(receipt.certainty)
       ) {
         throw new AdapterError(
@@ -149,6 +150,7 @@ export function createBoundaryWaistTransport(
       if (
         !receipt ||
         receipt.v !== 1 ||
+        receipt.packetId !== packet.id ||
         !VALID_WAIST_CERTAINTIES.has(receipt.certainty)
       ) {
         throw new RemoteInvocationError(
@@ -165,12 +167,30 @@ export function createBoundaryWaistTransport(
       }
 
       if (receipt.status === "rejected") {
-        if (receipt.rejection?.kind === "protocol") {
-          throw rejectionToError(receipt.rejection);
+        const rej = receipt.rejection;
+        if (
+          receipt.certainty === "not-started" &&
+          rej !== undefined &&
+          rej.kind === "protocol" &&
+          typeof rej.code === "string" &&
+          rej.code.length > 0 &&
+          typeof rej.path === "string" &&
+          rej.path.length > 0 &&
+          (rej.issues === undefined ||
+            (Array.isArray(rej.issues) &&
+              rej.issues.every(
+                (issue) =>
+                  issue !== null &&
+                  typeof issue === "object" &&
+                  typeof issue.path === "string" &&
+                  typeof issue.message === "string",
+              )))
+        ) {
+          throw rejectionToError(rej);
         }
         throw new RemoteInvocationError(
           "response",
-          "waist endpoint returned internal rejection",
+          "waist endpoint returned unvalidated or internal rejection",
         );
       }
 

@@ -242,6 +242,36 @@
       "mustNotDegradeToUnknown": true
     },
     {
+      "name": "validated-http-413-payload-too-large-stays-not-started",
+      "transport": "http",
+      "httpStatus": 413,
+      "wireRejection": {
+        "kind": "protocol",
+        "code": "PAYLOAD_TOO_LARGE",
+        "path": "request.body",
+        "message": "The version 1 Handoff invocation was rejected."
+      },
+      "expectedClientVariant": "RemoteProtocolRejection",
+      "expectedIsConflict": false,
+      "expectedCertainty": "not-started",
+      "mustNotDegradeToUnknown": true
+    },
+    {
+      "name": "validated-http-404-route-not-found-stays-not-started",
+      "transport": "http",
+      "httpStatus": 404,
+      "wireRejection": {
+        "kind": "protocol",
+        "code": "ROUTE_NOT_FOUND",
+        "path": "request.url",
+        "message": "No version 1 protocol route matched."
+      },
+      "expectedClientVariant": "RemoteProtocolRejection",
+      "expectedIsConflict": false,
+      "expectedCertainty": "not-started",
+      "mustNotDegradeToUnknown": true
+    },
+    {
       "name": "internal-500-rejection-after-dispatch-or-transport-drop-remains-unknown",
       "transport": "http",
       "httpStatus": 500,
