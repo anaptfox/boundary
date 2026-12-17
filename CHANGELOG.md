@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes to Boundary (`@foxworth/boundary`, `@foxworth/boundary-telemetry`, and the Rust `boundary-*` workspace) are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to Semantic Versioning once `1.0.0` is released.
+
+---
+
+## [Unreleased]
+
+**Range:** `af8c04a..e1f9c20` (40 commits, 249 files changed, +41,052 / -3,306 lines)
+
+### Added
+
+#### Seam Hardening & Pure Telemetry (TS + Rust Parity)
+- **Zero-payload `SeamTap` & sovereign `AuditSink<Context>`** (`packages/core/host/seam-tap.ts`, `crates/boundary-core/src/lifecycle/seam.rs`): pre-frozen `SeamIdentityHeader`, synchronous zero-context `SeamTap`, live-context `AuditSink` (default `when: "all"`, opt-in `"consequential"`), WASI-preserving `MonotonicClock`, `emitSeamTap`, `dispatchAuditSink`, `tryToInvocationObservation`, and `snapshotAuditSink`.
+- **Pure sibling telemetry packages** (`@foxworth/boundary-telemetry` in `telemetry/` and Rust `boundary-telemetry` in `crates/boundary-telemetry/`, MSRV 1.88, `#![forbid(unsafe_code)]`, zero runtime dependencies): bounded ring buffer with per-tier drop quarantine (`UNTRUSTED_EXTERNAL_TIER`), per-tier bounded aggregators, 3-scalar `retry-thrash` detection, completeness-bounded `analyzeBoundaryDebt`, and `isBoundaryDebtReport`.
+- **Handoff structural bounds & pre-parse HTTP guard** (`packages/core/handoff/bounds.ts`, `crates/boundary-core/src/handoff/bounds.rs`): iterative stack-safe `HandoffLimits`, `guardRawWireBytes` (HTTP `413` / `PAYLOAD_TOO_LARGE` before `JSON.parse`), `guardUntrustedPayload` with `HandoffError.sanitizedPath`, and closed limit rule tokens.
+- **Program seam hardening** (TS + Rust): iterative stack-safe JSON canonicalization/normalization, closed-object output compatibility enforcement, fail-closed `{input.path}` footprint placeholder validation and `:` hierarchy subsumption, exhaustive `AuthorityVerdict` diffing, and sanitized static schema-path projection.
+- **Shadow footprint verifier** (`packages/core/testing/footprint-verifier.ts`): `verifyFootprint`, `createFootprintTracker`, and `createFootprintAccumulator`, treating `proposed`, `denied`, `declared-error`, and `fault` outcomes as `early-exit` while still flagging undeclared touches as `violation`.
+
+#### Formal Waist Safety Invariants (`W4`, `W5`, `W6`, `W7`) & Receipt Chaining (TS + Rust Parity)
+- **`W4` — 3-tier revocation & `FenceBound`:**
+  - Stateless Host `isRevoked(context)` seam on `bindProjection`, `restrictBinding`, `rebindProjection`, and `createModuleHost` (checked pre-admit, post-admit, and synchronously pre-dispatch).
+  - Control `revocationKey` pinned in `proposalDigest` with `createRevocationFence({ journal, requireActiveRoot })`, post-`createAttempt` / pre-`apply` revocation re-check, explicit read-only `reconcile` bypass, and fail-closed handling when `revocationKey` is missing under `requireActiveRoot: true`.
+- **`W5` — Caller-supplied `idempotencyKey` & permanent `notAppliedFence`:**
+  - Caller-supplied `idempotencyKey` (plus `contract.idempotencyKey` auto-extraction) scoped to `(requestedBy, interactionId, idempotencyKey)`, conflict detection (`CONTROL_IDEMPOTENCY_CONFLICT`), permanent `notAppliedFence` tombstones (`CONTROL_IDEMPOTENCY_FENCED`) refusing `not-applied` while an attempt lease is live, and fail-closed errors if durable journal/store methods are absent.
+- **`W6` — Journal-private host-owned `preconditions`:**
+  - Optional `requestMeta?: { idempotencyKey?: string; preconditions?: JsonValue }` on `mode === "request"` `HandoffInvocation` (TS + Rust), pinned in `proposalDigest`, stripped from `PublicProposal` (`W7`), and evaluated via host-owned `checkPrecondition` at both `plan` and `execute` preflight (`CONTROL_PRECONDITION_FAILED`), with legacy `baseline` equality fallback.
+- **Opt-in terminal receipt hash-chaining:** `chainReceipts` stamping `sequence`, `prevReceiptDigest`, and `receiptDigest` (`boundary.control-receipt/v1`) atomically on terminal receipts + `verifyReceiptChain` covering all 6 tamper classes.
+
+#### Transport-Neutral Handoff & `@foxworth/boundary/waist` (TS + Rust Parity)
+- **Transport-neutral `RemoteProtocolRejection`** (`packages/core/handoff/remote/errors.ts`, `crates/boundary-core/src/handoff/client/rejection.rs`): options-object constructor preserving `code`, `path`, `issues?`, `certainty: "not-started"`, `isConflict`, and HTTP framing projection (`400 | 404 | 409 | 413`), plus Rust `HandoffTransportError` and `HandoffDiagnosticCode::wire_code()`.
+- **`createHandoffDispatcher` & lifted `createRemoteSession`:** transport-neutral server dispatcher and client `RemoteSessionTransport` lifted into `@foxworth/boundary/client`, reducing `@foxworth/boundary/http` `createRemoteSession` to a thin HTTP wrapper.
+- **Zero-dependency `@foxworth/boundary/waist` subpath** (`packages/adapters/waist/`): structural `exposeBoundaryOnWaist` and `createBoundaryWaistTransport` with outer/inner `bindingDigest` pinning, positive active-root verification hooks, and null-safe `cap` handling.
+
+#### Developer Experience & Diagnostics (TS)
+- **`realizeRequests` & `createModuleHost` Control/Telemetry seams:** batch request realization helper and `contributeRequests`, `isRevoked`, `tap`, `tapTiming`, `audit`, and `trustTier` options on `createModuleHost` (keeping Host 100% Control-free).
+- **Module-private WeakMap diagnostics:** `getHostFaultDiagnostic` (Host) and `getUncertainDiagnostic` (Control) without mutating `RawInvocationOutcome`.
+- **`DUPLICATE_BOUNDARY_INSTANCE` vs `FORGED_DEFINITION` diagnostics:** unified single `LOCAL_INSTANCE_ID` via `#program/internal`, read strictly on rejection paths while keeping all trust checks in module-private `WeakSet`/`WeakMap`s.
+
+#### Specifications, Conformance Vectors & Tests
+- Added normative spec [docs/spec/08-seam-facts-and-bounds.md](./docs/spec/08-seam-facts-and-bounds.md) and updated specs `02`, `03`, `04`, `06`, [docs/concepts/guarantees.md](./docs/concepts/guarantees.md), and guides.
+- Froze 9 new cross-language v1 conformance vectors in `tests/conformance/v1/` (`handoff-bounds.json`, `authority-diff.json`, `schema-path-sanitization.json`, `seam-fact.json`, `debt-report.json`, `control-idempotency-preconditions.json`, `revocation-fence.json`, `handoff-rejection.json`, `receipt-chain.json`).
+- Added full-stack E2E suite (`tests/typescript/waist-e2e-full-stack.test.ts`) covering `createModuleHost` -> `@foxworth/boundary/waist` -> `createRemoteSession` -> Control `W4`/`W5`/`W6` + receipt chaining -> `@foxworth/boundary-telemetry`.
+
+### Changed
+- **Breaking (clean break):** `RemoteProtocolRejection` now takes an options object `{ code, path, issues?, httpStatus?, message? }` and extends `BoundaryErrorBase` directly instead of `AdapterError`. Client `createInvocationState` and React `describeInteractionError` updated accordingly.
+- **Breaking (Rust):** Removed unused `HandoffDiagnosticCode::InvalidEnvelope` variant in favor of `InvalidInvocation`, `UnsupportedVersion`, and `InvalidRequest`.
+- Split Rust `boundary-core` `control/handler.rs`, `control/stores.rs`, and `control/execution_records.rs` to stay under the 500-line production file cap.
+- Moved internal diagnostic provenance helpers off public `@foxworth/boundary/program` to `#program/internal` (public API surface: 33 subpaths, 963 exports).
+
+### Fixed
+- Fixed `installInteractions` silently dropping `direct` or `request` when a realization map entry supplied both.
+- Fixed `control/kernel-request.ts` `actorId` handling.
+- Fixed client `createInvocationState` and React `describeInteractionError` handling of `RemoteProtocolRejection` so 409 conflicts transition to `phase: "stale"` and `not-started` rejections are never reported as `"unknown"`.
+
+---
+
+## [0.3.0] — Baseline (`af8c04a`)
+- Core `@foxworth/boundary` TypeScript SDK and Rust `boundary-*` workspace with Program, Host, Control, Handoff, modules, remote sessions, native Rust builder, MCP/HTTP/Electron/Cloudflare/React/CRDT adapters, and portable JSON laws.
