@@ -2,6 +2,13 @@ import { cloneJson, jsonEquals, type JsonValue, type Sha256Digest } from "@foxwo
 import { compareUtf8 } from "#program/internal";
 import { controlReaderScopeIncludes } from "./reader-scope";
 import { controlError, type ControlError } from "./errors";
+import {
+  serializeIdempotencyScope,
+  validateIdempotencyKey,
+  type ControlIdempotencyScope,
+} from "./idempotency";
+import { computeReceiptDigest } from "./receipt-chain";
+import { validateRevocationKey } from "./revocation";
 import type {
   Approval,
   AttemptRecord,
@@ -120,6 +127,11 @@ export class TestClock implements ControlClock {
   }
 }
 
+export type MemoryJournalOptions = Readonly<{
+  readonly ids?: TestIds;
+  readonly chainReceipts?: boolean;
+}>;
+
 /**
  * Browser-safe, process-local control journal for deterministic tests.
  *
@@ -129,9 +141,12 @@ export class TestClock implements ControlClock {
  */
 export class MemoryJournal implements ControlJournal {
   readonly #ids: TestIds;
+  readonly #chainReceipts: boolean;
 
   readonly #proposals = new Map<string, ProposalRecord>();
   readonly #proposalIdsByDigest = new Map<Sha256Digest, string>();
+  readonly #proposalIdsByIdempotency = new Map<string, string>();
+  readonly #notAppliedFences = new Set<string>();
 
   readonly #approvals = new Map<string, Approval>();
   readonly #approvalIdsByProposal = new Map<
@@ -147,9 +162,18 @@ export class MemoryJournal implements ControlJournal {
 
   readonly #receipts = new Map<string, ReceiptRecord>();
   readonly #receiptIdsByProposal = new Map<Sha256Digest, string>();
+  readonly #receiptOrder: string[] = [];
+  #headSequence = 0;
+  #headDigest: Sha256Digest | undefined = undefined;
 
-  constructor(ids = new TestIds()) {
-    this.#ids = ids;
+  constructor(idsOrOptions: TestIds | MemoryJournalOptions = new TestIds()) {
+    if (idsOrOptions instanceof TestIds) {
+      this.#ids = idsOrOptions;
+      this.#chainReceipts = false;
+    } else {
+      this.#ids = idsOrOptions.ids ?? new TestIds();
+      this.#chainReceipts = idsOrOptions.chainReceipts ?? false;
+    }
   }
 
   nextId(kind: ControlRecordKind): string {
@@ -160,6 +184,22 @@ export class MemoryJournal implements ControlJournal {
     proposal: ProposalRecord,
   ): Promise<CreateRecordResult<ProposalRecord>> {
     const candidate = snapshot(proposal, "proposal");
+    let idemKey: string | undefined;
+    if (candidate.idempotencyKey !== undefined) {
+      validateIdempotencyKey(candidate.idempotencyKey, "proposal.idempotencyKey");
+      idemKey = serializeIdempotencyScope({
+        requestedBy: candidate.requestedBy,
+        interactionId: candidate.interactionId,
+        idempotencyKey: candidate.idempotencyKey,
+      });
+      if (this.#notAppliedFences.has(idemKey)) {
+        throw controlError("CONTROL_IDEMPOTENCY_FENCED", "control.request.idempotencyKey", "idempotencyKey was permanently fenced after not-applied settlement");
+      }
+      const existingByIdem = this.#proposalIdsByIdempotency.get(idemKey);
+      if (existingByIdem !== undefined) {
+        return result("existing", this.#proposals.get(existingByIdem)!, "proposal");
+      }
+    }
     const existingId = this.#proposalIdsByDigest.get(
       candidate.proposalDigest,
     );
@@ -169,7 +209,38 @@ export class MemoryJournal implements ControlJournal {
     assertUnusedId(this.#proposals, "proposal", candidate.id);
     this.#proposals.set(candidate.id, candidate);
     this.#proposalIdsByDigest.set(candidate.proposalDigest, candidate.id);
+    if (idemKey !== undefined) {
+      this.#proposalIdsByIdempotency.set(idemKey, candidate.id);
+    }
     return result("created", candidate, "proposal");
+  }
+
+  async findProposalByIdempotencyKey(scope: ControlIdempotencyScope): Promise<ProposalRecord | undefined> {
+    const id = this.#proposalIdsByIdempotency.get(serializeIdempotencyScope(scope));
+    return id === undefined ? undefined : snapshot(this.#proposals.get(id)!, "proposal");
+  }
+
+  async recordNotAppliedFence(scope: ControlIdempotencyScope): Promise<void> {
+    validateIdempotencyKey(scope.idempotencyKey, "control.idempotencyKey");
+    this.#notAppliedFences.add(serializeIdempotencyScope(scope));
+  }
+
+  async isNotAppliedFenced(scope: ControlIdempotencyScope): Promise<boolean> {
+    return this.#notAppliedFences.has(serializeIdempotencyScope(scope));
+  }
+
+  async findInFlightAttemptsByRevocationKey(revocationKey: string): Promise<readonly AttemptRecord[]> {
+    validateRevocationKey(revocationKey, "control.revocationKey");
+    const matching: AttemptRecord[] = [];
+    for (const proposal of this.#proposals.values()) {
+      if (proposal.revocationKey !== revocationKey) continue;
+      const attemptId = this.#attemptIdsByProposal.get(proposal.proposalDigest);
+      if (attemptId === undefined) continue;
+      const attempt = this.#attempts.get(attemptId)!;
+      if (attempt.execution === "started" || attempt.execution === "uncertain") matching.push(attempt);
+    }
+    matching.sort((left, right) => compareUtf8(left.id, right.id));
+    return snapshot(matching, "attempts");
   }
 
   async getProposal(id: string): Promise<ProposalRecord | undefined> {
@@ -365,9 +436,37 @@ export class MemoryJournal implements ControlJournal {
       return result("existing", this.#receipts.get(existingId)!, "receipt");
     }
     assertUnusedId(this.#receipts, "receipt", candidate.id);
-    this.#receipts.set(candidate.id, candidate);
-    this.#receiptIdsByProposal.set(candidate.proposalDigest, candidate.id);
-    return result("created", candidate, "receipt");
+    let stored: ReceiptRecord;
+    if (this.#chainReceipts) {
+      const sequence = this.#headSequence + 1;
+      const {
+        sequence: _seq,
+        prevReceiptDigest: _prev,
+        receiptDigest: _dig,
+        ...base
+      } = candidate;
+      const body: ReceiptRecord = Object.freeze({
+        ...base,
+        sequence,
+        ...(this.#headDigest === undefined
+          ? {}
+          : { prevReceiptDigest: this.#headDigest }),
+      });
+      const receiptDigest = computeReceiptDigest(body);
+      stored = Object.freeze({ ...body, receiptDigest });
+      this.#headSequence = sequence;
+      this.#headDigest = receiptDigest;
+    } else {
+      stored = candidate;
+    }
+    this.#receipts.set(stored.id, stored);
+    this.#receiptIdsByProposal.set(stored.proposalDigest, stored.id);
+    this.#receiptOrder.push(stored.id);
+    return result("created", stored, "receipt");
+  }
+
+  async listReceipts(): Promise<readonly ReceiptRecord[]> {
+    return snapshot(this.#receiptOrder.map((id) => this.#receipts.get(id)!), "receipts");
   }
 
   async getReceipt(id: string): Promise<ReceiptRecord | undefined> {
@@ -383,4 +482,8 @@ export class MemoryJournal implements ControlJournal {
       ? undefined
       : snapshot(this.#receipts.get(id)!, "receipt");
   }
+}
+
+export function createMemoryJournal(options?: MemoryJournalOptions): MemoryJournal {
+  return new MemoryJournal(options);
 }

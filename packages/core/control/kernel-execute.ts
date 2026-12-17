@@ -1,6 +1,10 @@
 import { cloneJson, jsonEquals, type JsonValue } from "@foxworth/boundary/program";
-import { controlError } from "./errors";
+import { ControlError, controlError } from "./errors";
+import { recordProposalNotAppliedFence } from "./idempotency";
+import { normalizeControlPlan } from "./plan";
+import { assertBaselinePrecondition, evaluateHookPrecondition } from "./preconditions";
 import { attemptMatches, publicProposal } from "./records";
+import { assertNotRevoked, isControlKeyRevoked } from "./revocation";
 import {
   clockNow,
   messageOf,
@@ -41,18 +45,6 @@ export async function executeControl<Actor, Context, Output = unknown>(
 ): Promise<EffectResult<Output>> {
   const authority = await loadAuthority(runtime, grantHandle);
   const { proposal, grant } = authority;
-  let decision: ControlDecision;
-  try {
-    decision = await runtime.policy.execute({ actor, proposal, grant });
-  } catch (error) {
-    throw controlError(
-      "CONTROL_POLICY_DENIED",
-      "control.execute",
-      messageOf(error, "execution policy failed"),
-      error,
-    );
-  }
-  requireDecision(decision, "control.execute");
   const existingAttempt = await findExistingAttempt(runtime, proposal);
   if (existingAttempt) {
     if (!attemptMatches(existingAttempt, proposal, grant)) {
@@ -85,12 +77,6 @@ export async function executeControl<Actor, Context, Output = unknown>(
     );
   }
 
-  const { binding, input, state } = await bindPrivateProposal(
-    runtime,
-    proposal,
-    "control.execute",
-  );
-
   const start = clockNow(runtime, "control.execute.startedAt");
   if (grant.expiresAt !== undefined && start >= grant.expiresAt) {
     throw controlError(
@@ -99,9 +85,65 @@ export async function executeControl<Actor, Context, Output = unknown>(
       "grant expired before execution began",
     );
   }
+  assertNotRevoked(runtime.isRevoked, proposal.revocationKey, "control.execute");
+
+  let decision: ControlDecision;
+  try {
+    decision = await runtime.policy.execute({ actor, proposal, grant });
+  } catch (error) {
+    throw controlError(
+      "CONTROL_POLICY_DENIED",
+      "control.execute",
+      messageOf(error, "execution policy failed"),
+      error,
+    );
+  }
+  requireDecision(decision, "control.execute");
+
+  const { binding, input, state } = await bindPrivateProposal(
+    runtime,
+    proposal,
+    "control.execute",
+  );
+
+  if (proposal.preconditions !== undefined) {
+    const prePath = `${proposal.interactionId}.preconditions`;
+    if (binding.hook.checkPrecondition !== undefined) {
+      await evaluateHookPrecondition(
+        binding.hook,
+        {
+          phase: "execute",
+          actor,
+          input,
+          preconditions: proposal.preconditions,
+          baseline: proposal.baseline,
+          state,
+          context,
+        },
+        prePath,
+      );
+    } else {
+      let freshPlan;
+      try {
+        const raw = await binding.hook.plan({ input, context });
+        freshPlan = normalizeControlPlan(raw, `${proposal.interactionId}.control.plan`);
+      } catch (error) {
+        if (error instanceof ControlError && error.code === "CONTROL_PRECONDITION_FAILED") {
+          throw error;
+        }
+        throw controlError(
+          "CONTROL_PRECONDITION_FAILED",
+          prePath,
+          messageOf(error, "fallback precondition plan check failed"),
+          error,
+        );
+      }
+      assertBaselinePrecondition(freshPlan.baseline, proposal.preconditions, prePath);
+    }
+  }
 
   try {
-    await runtime.policy.preflight({ proposal, grant });
+    await runtime.policy.preflight({ proposal, grant, context });
   } catch (error) {
     throw controlError(
       "CONTROL_PREFLIGHT_FAILED",
@@ -111,6 +153,7 @@ export async function executeControl<Actor, Context, Output = unknown>(
     );
   }
   await resolveCurrentBinding(runtime.host, targetOf(proposal), "control.execute");
+  assertNotRevoked(runtime.isRevoked, proposal.revocationKey, "control.execute");
   const attemptAt = clockNow(runtime, "attempt.createdAt");
   if (grant.expiresAt !== undefined && attemptAt >= grant.expiresAt) {
     throw controlError(
@@ -209,6 +252,30 @@ export async function executeControl<Actor, Context, Output = unknown>(
       session,
       "lease expired before apply began",
     );
+  }
+  if (isControlKeyRevoked(runtime.isRevoked, proposal.revocationKey)) {
+    try {
+      const updatedAt = clockNow(runtime, "attempt.updatedAt");
+      const settled = await session.transition({
+        execution: "not-applied",
+        verification: "pending",
+        message: "revoked before apply",
+        updatedAt,
+      });
+      if (!settled) {
+        return uncertain(session.current());
+      }
+      if (proposal.idempotencyKey !== undefined) {
+        await recordProposalNotAppliedFence(runtime.journal, {
+          requestedBy: proposal.requestedBy,
+          interactionId: proposal.interactionId,
+          idempotencyKey: proposal.idempotencyKey,
+        });
+      }
+      return notApplied("revoked before apply");
+    } catch {
+      return uncertain(session.current());
+    }
   }
   const hookContext = Object.freeze({
     input,

@@ -3,9 +3,16 @@ import type { ControlClock, ControlJournal, ControlPolicy, ControlTarget, Propos
 
 /** Only the dependencies needed to prepare and persist a proposal. */
 export type ControlRequestOptions<Actor> = {
-  readonly journal: Pick<ControlJournal, "nextId" | "createProposal">;
+  readonly journal: Pick<ControlJournal, "nextId" | "createProposal"> &
+    Partial<
+      Pick<
+        ControlJournal,
+        "findProposalByIdempotencyKey" | "isNotAppliedFenced" | "listProposals"
+      >
+    >;
   readonly policy: Pick<ControlPolicy<Actor>, "identify" | "request">;
   readonly clock: ControlClock;
+  readonly isRevoked?: (revocationKey: string) => boolean;
 };
 
 export type ControlRequest<Actor, Context> = {
@@ -13,6 +20,9 @@ export type ControlRequest<Actor, Context> = {
   readonly context: Context;
   readonly target: ControlTarget;
   readonly input: unknown;
+  readonly idempotencyKey?: string;
+  readonly preconditions?: JsonValue;
+  readonly revocationKey?: string;
 };
 
 /** Proposal-creation authority used by request-mode Host contributions. */

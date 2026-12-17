@@ -76,6 +76,9 @@ function assertRequestOptions<Actor>(options: ControlRequestOptions<Actor>): voi
   if (!options.clock || typeof options.clock.now !== "function") {
     throw new TypeError("control clock is required");
   }
+  if (options.isRevoked !== undefined && typeof options.isRevoked !== "function") {
+    throw new TypeError("control isRevoked must be a function");
+  }
 }
 
 function assertOptions<Actor>(options: ControlOptions<Actor>): void {
@@ -130,7 +133,13 @@ export function createControlRequester<Actor, Context>(
 ): ControlRequester<Actor, Context> {
   assertRequestOptions(options);
   assertHost(host);
-  const runtime = Object.freeze({ journal: options.journal, policy: options.policy, clock: options.clock, host });
+  const runtime = Object.freeze({
+    journal: options.journal,
+    policy: options.policy,
+    clock: options.clock,
+    host,
+    ...(options.isRevoked === undefined ? {} : { isRevoked: options.isRevoked }),
+  });
   const request = ((value: ControlRequest<Actor, Context>) =>
     publicControlAction(
       "CONTROL_INVALID_REALIZATION",
