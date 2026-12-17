@@ -196,7 +196,7 @@ where
             );
         };
         let realization_stage = stage.load(Ordering::Acquire).saturating_add(1);
-        match realization.request(context, input).await {
+        match realization.request(context, input, None).await {
             Ok(proposal) => (Ok(proposal), DispatchSeamDetail::default()),
             Err(InstallationRequestFault::InvalidInput) => (
                 Err(RequestError::InvalidInput),
@@ -209,6 +209,21 @@ where
                     fault_cause: None,
                 },
             ),
+            Err(InstallationRequestFault::IdempotencyConflict) => (
+                Err(RequestError::IdempotencyConflict),
+                DispatchSeamDetail::default(),
+            ),
+            Err(InstallationRequestFault::IdempotencyFenced) => (
+                Err(RequestError::IdempotencyFenced),
+                DispatchSeamDetail::default(),
+            ),
+            Err(InstallationRequestFault::PreconditionFailed) => (
+                Err(RequestError::PreconditionFailed),
+                DispatchSeamDetail::default(),
+            ),
+            Err(InstallationRequestFault::Revoked) => {
+                (Err(RequestError::Revoked), DispatchSeamDetail::default())
+            }
             Err(InstallationRequestFault::Unknown) => (
                 Err(RequestError::Unknown),
                 DispatchSeamDetail {
@@ -305,6 +320,27 @@ where
                 InvocationCertainty::NotStarted,
                 SeamOutcome::Fault {
                     cause: HandoffFaultCause::Revoked,
+                    invalid_input: None,
+                },
+            ),
+            Err(RequestError::IdempotencyConflict) => (
+                InvocationCertainty::NotStarted,
+                SeamOutcome::Fault {
+                    cause: HandoffFaultCause::IdempotencyConflict,
+                    invalid_input: None,
+                },
+            ),
+            Err(RequestError::IdempotencyFenced) => (
+                InvocationCertainty::NotStarted,
+                SeamOutcome::Fault {
+                    cause: HandoffFaultCause::IdempotencyFenced,
+                    invalid_input: None,
+                },
+            ),
+            Err(RequestError::PreconditionFailed) => (
+                InvocationCertainty::NotStarted,
+                SeamOutcome::Fault {
+                    cause: HandoffFaultCause::PreconditionFailed,
                     invalid_input: None,
                 },
             ),

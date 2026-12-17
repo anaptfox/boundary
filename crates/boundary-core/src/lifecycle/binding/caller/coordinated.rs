@@ -1,10 +1,10 @@
 use super::{
-    Admission, BoundInteraction, Caller, CallerError, PortableInvocationOutcome, RequestError,
-    seam::DispatchSeamDetail,
+    Admission, BoundInteraction, Caller, CallerError, InteractionMode, PortableInvocationOutcome,
+    RequestError, seam::DispatchSeamDetail,
 };
 use crate::handoff::{
-    HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffResult, input_is_valid,
-    validate_outcome, validate_response,
+    HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffRequestMeta, HandoffResult,
+    input_is_valid, validate_outcome, validate_response,
 };
 use crate::lifecycle::{
     CoordinatedInvocation, CoordinationError, CoordinationFuture, InvocationCertainty,
@@ -49,16 +49,30 @@ where
         context: &C,
         bound: &BoundInteraction,
         input: Value,
+        request_meta: Option<HandoffRequestMeta>,
     ) -> PortableInvocationOutcome {
         if self.binding.coordinators.is_empty() {
-            return self.dispatch_portable(context, bound, input).await;
+            return self
+                .dispatch_portable(context, bound, input, request_meta)
+                .await;
         }
-        let Ok(invocation) = HandoffInvocation::new(
-            &self.binding.manifest,
-            bound.interaction_id(),
-            bound.mode(),
-            input,
-        ) else {
+        let invocation = match (bound.mode(), request_meta) {
+            (InteractionMode::Request, Some(meta)) => HandoffInvocation::new_with_request_meta(
+                &self.binding.manifest,
+                bound.interaction_id(),
+                bound.mode(),
+                input,
+                meta,
+            ),
+            (_, None) => HandoffInvocation::new(
+                &self.binding.manifest,
+                bound.interaction_id(),
+                bound.mode(),
+                input,
+            ),
+            (InteractionMode::Direct, Some(_)) => return unknown(),
+        };
+        let Ok(invocation) = invocation else {
             return unknown();
         };
         let dispatched = AtomicBool::new(false);
@@ -95,7 +109,12 @@ where
             let Some(coordinator) = self.binding.coordinators.get(index) else {
                 dispatched.store(true, Ordering::Release);
                 let result = self
-                    .dispatch_portable(context, bound, invocation.input().clone())
+                    .dispatch_portable(
+                        context,
+                        bound,
+                        invocation.input().clone(),
+                        invocation.request_meta().cloned(),
+                    )
                     .await;
                 return into_handoff(result, invocation);
             };
@@ -138,7 +157,7 @@ where
         bound: &BoundInteraction,
         input: Value,
     ) -> (Result<O::Output, CallerError<O::Error>>, DispatchSeamDetail) {
-        let (outcome, denial_stage) = self.invoke_portable_raw(context, bound, input).await;
+        let (outcome, denial_stage) = self.invoke_portable_raw(context, bound, input, None).await;
         match outcome {
             PortableInvocationOutcome::Returned(value) => match O::OutputCodec::decode(value) {
                 Ok(output) => (Ok(output), DispatchSeamDetail::default()),
@@ -223,7 +242,7 @@ where
         bound: &BoundInteraction,
         input: Value,
     ) -> (Result<Value, RequestError>, DispatchSeamDetail) {
-        let (outcome, denial_stage) = self.invoke_portable_raw(context, bound, input).await;
+        let (outcome, denial_stage) = self.invoke_portable_raw(context, bound, input, None).await;
         match outcome {
             PortableInvocationOutcome::Proposed(value) => {
                 (Ok(value), DispatchSeamDetail::default())
@@ -249,6 +268,27 @@ where
                 cause: HandoffFaultCause::Revoked,
                 ..
             } => (Err(RequestError::Revoked), DispatchSeamDetail::default()),
+            PortableInvocationOutcome::Fault {
+                cause: HandoffFaultCause::IdempotencyConflict,
+                ..
+            } => (
+                Err(RequestError::IdempotencyConflict),
+                DispatchSeamDetail::default(),
+            ),
+            PortableInvocationOutcome::Fault {
+                cause: HandoffFaultCause::IdempotencyFenced,
+                ..
+            } => (
+                Err(RequestError::IdempotencyFenced),
+                DispatchSeamDetail::default(),
+            ),
+            PortableInvocationOutcome::Fault {
+                cause: HandoffFaultCause::PreconditionFailed,
+                ..
+            } => (
+                Err(RequestError::PreconditionFailed),
+                DispatchSeamDetail::default(),
+            ),
             PortableInvocationOutcome::Fault {
                 cause: HandoffFaultCause::InvalidInput,
                 ..

@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use super::TestUtilError;
+use crate::control::outcome::store_error;
 use crate::control::{
     ApprovalId, ApprovalRecord, AttemptId, AttemptRecord, AuthorityStore, BeginAttempt,
-    CommitReceipt, ControlInteractionRef, ExecutionJournal, FenceToken, GrantId, GrantRecord,
-    InteractionIdempotencyKey, LeaseClaim, LeaseRecord, LeaseRequest, ProposalId, ProposalRecord,
-    ReceiptChainAnchor, ReceiptId, ReceiptOutcome, ReceiptRecord, RequestIdempotencyTuple,
-    StoreInsert,
+    CommitReceipt, ControlError, ControlInteractionRef, ExecutionJournal, FenceToken, GrantId,
+    GrantRecord, InteractionIdempotencyKey, LeaseClaim, LeaseRecord, LeaseRequest, ProposalId,
+    ProposalRecord, ReceiptChainAnchor, ReceiptId, ReceiptOutcome, ReceiptRecord,
+    RequestIdempotencyTuple, StoreInsert,
 };
 
 /// Process-local implementation of both control persistence stores.
@@ -120,6 +121,32 @@ impl InMemoryControlStore {
             self.not_applied_fences.insert(tuple);
         }
     }
+    fn insert_proposal_inner(
+        &mut self,
+        record: ProposalRecord,
+    ) -> Result<StoreInsert<ProposalRecord>, TestUtilError> {
+        let tuple = Self::tuple_for_proposal(&record)?;
+        if let Some(tuple) = &tuple {
+            if self.not_applied_fences.contains(tuple) {
+                return Err(TestUtilError(
+                    "request idempotency key is fenced".to_owned(),
+                ));
+            }
+            if let Some(existing_id) = self.idempotency_index.get(tuple)
+                && let Some(existing) = self.proposals.get(existing_id)
+            {
+                return Ok(StoreInsert::Existing(existing.clone()));
+            }
+        }
+        if let Some(existing) = self.proposals.get(record.id()) {
+            return Ok(StoreInsert::Existing(existing.clone()));
+        }
+        if let Some(tuple) = tuple {
+            self.idempotency_index.insert(tuple, record.id().clone());
+        }
+        self.proposals.insert(record.id().clone(), record);
+        Ok(StoreInsert::Inserted)
+    }
 }
 
 impl AuthorityStore for InMemoryControlStore {
@@ -129,7 +156,7 @@ impl AuthorityStore for InMemoryControlStore {
         &mut self,
         record: ProposalRecord,
     ) -> Result<StoreInsert<ProposalRecord>, Self::Error> {
-        <Self as AuthorityStore>::insert_proposal_idempotent(self, record)
+        self.insert_proposal_inner(record)
     }
 
     fn proposal(&self, id: &ProposalId) -> Result<Option<ProposalRecord>, Self::Error> {
@@ -169,7 +196,7 @@ impl AuthorityStore for InMemoryControlStore {
     fn proposal_by_idempotency_key(
         &self,
         tuple: &RequestIdempotencyTuple,
-    ) -> Result<Option<ProposalRecord>, Self::Error> {
+    ) -> Result<Option<ProposalRecord>, ControlError> {
         Ok(self
             .idempotency_index
             .get(tuple)
@@ -180,38 +207,18 @@ impl AuthorityStore for InMemoryControlStore {
     fn insert_proposal_idempotent(
         &mut self,
         record: ProposalRecord,
-    ) -> Result<StoreInsert<ProposalRecord>, Self::Error> {
-        let tuple = Self::tuple_for_proposal(&record)?;
-        if let Some(tuple) = &tuple {
-            if self.not_applied_fences.contains(tuple) {
-                return Err(TestUtilError(
-                    "request idempotency key is fenced".to_owned(),
-                ));
-            }
-            if let Some(existing_id) = self.idempotency_index.get(tuple)
-                && let Some(existing) = self.proposals.get(existing_id)
-            {
-                return Ok(StoreInsert::Existing(existing.clone()));
-            }
-        }
-        if let Some(existing) = self.proposals.get(record.id()) {
-            return Ok(StoreInsert::Existing(existing.clone()));
-        }
-        if let Some(tuple) = tuple {
-            self.idempotency_index.insert(tuple, record.id().clone());
-        }
-        self.proposals.insert(record.id().clone(), record);
-        Ok(StoreInsert::Inserted)
+    ) -> Result<StoreInsert<ProposalRecord>, ControlError> {
+        self.insert_proposal_inner(record).map_err(store_error)
     }
 
-    fn is_not_applied_fenced(&self, tuple: &RequestIdempotencyTuple) -> Result<bool, Self::Error> {
+    fn is_not_applied_fenced(&self, tuple: &RequestIdempotencyTuple) -> Result<bool, ControlError> {
         Ok(self.not_applied_fences.contains(tuple))
     }
 
     fn record_not_applied_fence(
         &mut self,
         tuple: RequestIdempotencyTuple,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), ControlError> {
         self.not_applied_fences.insert(tuple);
         Ok(())
     }
@@ -328,7 +335,7 @@ impl ExecutionJournal for InMemoryControlStore {
         &self,
         interaction: &ControlInteractionRef,
         idempotency_key: &InteractionIdempotencyKey,
-    ) -> Result<Option<AttemptRecord>, Self::Error> {
+    ) -> Result<Option<AttemptRecord>, ControlError> {
         let key = (interaction.clone(), idempotency_key.clone());
         Ok(self
             .keys
@@ -340,7 +347,7 @@ impl ExecutionJournal for InMemoryControlStore {
     fn in_flight_attempts_for_revocation_key(
         &self,
         revocation_key: &str,
-    ) -> Result<Vec<AttemptId>, Self::Error> {
+    ) -> Result<Vec<AttemptId>, ControlError> {
         let mut ids: Vec<AttemptId> = self
             .attempts
             .values()

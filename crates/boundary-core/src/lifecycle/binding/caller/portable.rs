@@ -6,7 +6,8 @@ use super::{
     AdmissionDecision, AdmissionInput, AdmissionRequest, Caller, InstallationCallFault,
     InstallationInput, InstallationOutcome, InstallationRequestFault,
 };
-use crate::handoff::HandoffFaultCause;
+use crate::control::resolve_request_idempotency_key;
+use crate::handoff::{HandoffFaultCause, HandoffRequestMeta};
 use crate::lifecycle::{
     Admission, BoundInteraction, InteractionMode, InvocationCertainty, SeamMissReason,
 };
@@ -36,6 +37,7 @@ where
         context: &Context,
         bound: &BoundInteraction,
         input: Value,
+        request_meta: Option<HandoffRequestMeta>,
     ) -> PortableInvocationOutcome {
         let start = self.binding.seam_start();
         if self.check_live(context).is_err() {
@@ -44,7 +46,9 @@ where
                 .await;
             return fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted);
         }
-        let (outcome, denial_stage) = self.invoke_portable_raw(context, bound, input).await;
+        let (outcome, denial_stage) = self
+            .invoke_portable_raw(context, bound, input, request_meta)
+            .await;
         self.emit_portable_result(bound, &outcome, denial_stage, start, context)
             .await;
         outcome
@@ -55,6 +59,7 @@ where
         context: &Context,
         bound: &BoundInteraction,
         input: Value,
+        request_meta: Option<HandoffRequestMeta>,
     ) -> (PortableInvocationOutcome, usize) {
         if self.check_live(context).is_err() {
             return (
@@ -101,7 +106,9 @@ where
             );
         }
         let realization_stage = stage.load(Ordering::Acquire).saturating_add(1);
-        let outcome = self.invoke_after_admission(context, bound, input).await;
+        let outcome = self
+            .invoke_after_admission(context, bound, input, request_meta)
+            .await;
         (outcome, realization_stage)
     }
 
@@ -110,13 +117,17 @@ where
         context: &Context,
         bound: &BoundInteraction,
         input: Value,
+        request_meta: Option<HandoffRequestMeta>,
     ) -> PortableInvocationOutcome {
         if self.check_live(context).is_err() {
             return fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted);
         }
         match bound.mode() {
             InteractionMode::Direct => self.invoke_direct(context, bound, input).await,
-            InteractionMode::Request => self.invoke_request(context, bound, input).await,
+            InteractionMode::Request => {
+                self.invoke_request(context, bound, input, request_meta)
+                    .await
+            }
         }
     }
 
@@ -178,6 +189,7 @@ where
         context: &Context,
         bound: &BoundInteraction,
         input: Value,
+        request_meta: Option<HandoffRequestMeta>,
     ) -> PortableInvocationOutcome {
         let Some(realization) = self
             .binding
@@ -189,7 +201,43 @@ where
                 InvocationCertainty::NotStarted,
             );
         };
-        match realization.request(context, input).await {
+        let contract_path = self
+            .binding
+            .manifest()
+            .actual_program()
+            .interaction(bound.interaction_id())
+            .and_then(|descriptor| descriptor.contract().idempotency_key());
+        let Ok(resolved_key) = resolve_request_idempotency_key(
+            request_meta
+                .as_ref()
+                .and_then(HandoffRequestMeta::idempotency_key),
+            contract_path,
+            &input,
+        ) else {
+            return fault(
+                HandoffFaultCause::InvalidInvocation,
+                InvocationCertainty::NotStarted,
+            );
+        };
+        let preconditions = request_meta
+            .as_ref()
+            .and_then(|meta| meta.preconditions().cloned());
+        let effective_meta = match (resolved_key, preconditions, request_meta) {
+            (None, None, existing) => existing,
+            (idempotency_key, preconditions, _) => {
+                let Ok(meta) = HandoffRequestMeta::new(idempotency_key, preconditions) else {
+                    return fault(
+                        HandoffFaultCause::InvalidInvocation,
+                        InvocationCertainty::NotStarted,
+                    );
+                };
+                Some(meta)
+            }
+        };
+        match realization
+            .request(context, input, effective_meta.as_ref())
+            .await
+        {
             Ok(proposal)
                 if bound
                     .request_identity()
@@ -207,6 +255,21 @@ where
             ),
             Err(InstallationRequestFault::Denied(code)) => {
                 PortableInvocationOutcome::Denied(nonempty_code(code))
+            }
+            Err(InstallationRequestFault::IdempotencyConflict) => fault(
+                HandoffFaultCause::IdempotencyConflict,
+                InvocationCertainty::NotStarted,
+            ),
+            Err(InstallationRequestFault::IdempotencyFenced) => fault(
+                HandoffFaultCause::IdempotencyFenced,
+                InvocationCertainty::NotStarted,
+            ),
+            Err(InstallationRequestFault::PreconditionFailed) => fault(
+                HandoffFaultCause::PreconditionFailed,
+                InvocationCertainty::NotStarted,
+            ),
+            Err(InstallationRequestFault::Revoked) => {
+                fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted)
             }
         }
     }

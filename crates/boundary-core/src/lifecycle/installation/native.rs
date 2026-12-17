@@ -4,6 +4,7 @@ use super::adapter::{
 };
 use super::{RealizationId, RequestIdentity};
 use crate::InteractionDescriptor;
+use crate::handoff::HandoffRequestMeta;
 use crate::lifecycle::NativeInteraction;
 use serde_json::Value;
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -94,6 +95,7 @@ impl<C: Sync + ?Sized + 'static, D: NativeValueDispatcher<C>> DynamicRequest<C> 
         &'a self,
         context: &'a C,
         input: Value,
+        _request_meta: Option<&'a HandoffRequestMeta>,
     ) -> Pin<Box<dyn Future<Output = Result<Value, InstallationRequestFault>> + Send + 'a>> {
         Box::pin(async move {
             if !self

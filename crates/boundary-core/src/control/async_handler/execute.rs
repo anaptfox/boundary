@@ -5,8 +5,8 @@ use crate::control::outcome::{
 use crate::control::revocation::{ControlRevocation, eval_is_revoked};
 use crate::control::validation::{
     validate_acquired_lease, validate_attempt, validate_attempt_against_grant,
-    validate_grant_chain_structural, validate_live, validate_live_lease, validate_receipt,
-    validate_reconcile_attempt,
+    validate_grant_chain_live, validate_grant_chain_structural, validate_live_lease,
+    validate_receipt, validate_reconcile_attempt,
 };
 use crate::control::{
     Actor, ApplyFailure, ApplyPermit, ApplyResult, AsyncAuthorityStore, AsyncControlPolicy,
@@ -62,8 +62,7 @@ where
         if let Some(existing) = self
             .store
             .attempt_by_key(&self.interaction, &idempotency_key)
-            .await
-            .map_err(store_error)?
+            .await?
         {
             validate_attempt_against_grant(&existing, &grant, &idempotency_key)?;
             return self
@@ -78,7 +77,7 @@ where
                 .await;
         }
 
-        validate_live(now, grant.valid_from(), grant.expires_at())?;
+        validate_grant_chain_live(&proposal, &approval, &grant, now)?;
         self.check_revoked(proposal.revocation_key())?;
         self.policy
             .execute(&proposal, &grant, &owner, &idempotency_key)
@@ -98,7 +97,7 @@ where
             .await
             .map_err(policy_error)?;
         let attempt_now = self.now()?;
-        validate_live(attempt_now, grant.valid_from(), grant.expires_at())?;
+        validate_grant_chain_live(&proposal, &approval, &grant, attempt_now)?;
         self.check_revoked(proposal.revocation_key())?;
 
         let candidate = AttemptRecord::new_with_revocation(
@@ -274,6 +273,9 @@ where
             .map_err(store_error)?;
         if let Some(receipt) = &previous {
             validate_receipt(receipt, &attempt)?;
+            if matches!(receipt.outcome(), ReceiptOutcome::NotApplied { .. }) {
+                self.ensure_not_applied_fence(&attempt).await?;
+            }
             if !matches!(receipt.outcome(), ReceiptOutcome::Uncertain { .. }) {
                 return ControlOutcome::from_receipt(receipt.clone());
             }
@@ -348,16 +350,7 @@ where
             Ok(CommitReceipt::Committed(record)) => {
                 validate_receipt(&record, &claimed.attempt)?;
                 if matches!(record.outcome(), ReceiptOutcome::NotApplied { .. }) {
-                    if let Ok(proposal) = self.load_proposal(claimed.attempt.proposal_id()).await
-                        && let Some(key) = proposal.request_idempotency_key()
-                        && let Ok(tuple) = RequestIdempotencyTuple::new(
-                            proposal.requested_by().clone(),
-                            proposal.interaction().interaction_id(),
-                            key,
-                        )
-                    {
-                        let _ = self.store.record_not_applied_fence(tuple).await;
-                    }
+                    self.ensure_not_applied_fence(&claimed.attempt).await?;
                     self.revocation.on_attempt_settled(claimed.attempt.id());
                 } else if matches!(record.outcome(), ReceiptOutcome::Completed { .. }) {
                     self.revocation.on_attempt_settled(claimed.attempt.id());
@@ -366,12 +359,31 @@ where
             }
             Ok(CommitReceipt::Existing(record)) => {
                 validate_receipt(&record, &claimed.attempt)?;
+                if matches!(record.outcome(), ReceiptOutcome::NotApplied { .. }) {
+                    self.ensure_not_applied_fence(&claimed.attempt).await?;
+                }
                 ControlOutcome::from_receipt(record)
             }
             Ok(CommitReceipt::LeaseLost) | Err(_) => {
                 Ok(journal_uncertain(claimed.attempt.id().clone()))
             }
         }
+    }
+
+    async fn ensure_not_applied_fence(
+        &mut self,
+        attempt: &AttemptRecord,
+    ) -> Result<(), ControlError> {
+        let proposal = self.load_proposal(attempt.proposal_id()).await?;
+        if let Some(key) = proposal.request_idempotency_key() {
+            let tuple = RequestIdempotencyTuple::new(
+                proposal.requested_by().clone(),
+                proposal.interaction().interaction_id(),
+                key,
+            )?;
+            self.store.record_not_applied_fence(tuple).await?;
+        }
+        Ok(())
     }
 
     async fn claim(

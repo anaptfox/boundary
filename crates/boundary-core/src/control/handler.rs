@@ -179,24 +179,18 @@ where
                     self.interaction.interaction_id(),
                     key.clone(),
                 )?;
-                if self
-                    .store
-                    .is_not_applied_fenced(&tuple)
-                    .map_err(store_error)?
-                {
+                if self.store.is_not_applied_fenced(&tuple)? {
                     return Err(ControlError::IdempotencyFenced(
                         "request idempotency key was permanently fenced after not-applied",
                     ));
                 }
-                if let Some(existing) = self
-                    .store
-                    .proposal_by_idempotency_key(&tuple)
-                    .map_err(store_error)?
-                {
+                if let Some(existing) = self.store.proposal_by_idempotency_key(&tuple)? {
                     validate_idempotent_proposal_match(
                         &existing,
                         &self.interaction,
                         &input,
+                        &requested_by,
+                        resolved_key.as_deref(),
                         options.preconditions.as_ref(),
                         options.revocation_key.as_deref(),
                     )?;
@@ -235,26 +229,21 @@ where
         )?;
         self.policy.request(&proposal).map_err(policy_error)?;
         if let Some(tuple) = &tuple
-            && self
-                .store
-                .is_not_applied_fenced(tuple)
-                .map_err(store_error)?
+            && self.store.is_not_applied_fenced(tuple)?
         {
             return Err(ControlError::IdempotencyFenced(
                 "request idempotency key was permanently fenced after not-applied",
             ));
         }
-        match self
-            .store
-            .insert_proposal_idempotent(proposal.clone())
-            .map_err(store_error)?
-        {
+        match self.store.insert_proposal_idempotent(proposal.clone())? {
             StoreInsert::Inserted => Ok(proposal),
             StoreInsert::Existing(existing) if resolved_key.is_some() => {
                 validate_idempotent_proposal_match(
                     &existing,
                     proposal.interaction(),
                     proposal.input(),
+                    proposal.requested_by(),
+                    proposal.request_idempotency_key(),
                     proposal.preconditions(),
                     proposal.revocation_key(),
                 )?;

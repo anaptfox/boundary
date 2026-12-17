@@ -63,32 +63,51 @@ pub trait AsyncAuthorityStore {
     fn proposal_by_idempotency_key<'a>(
         &'a self,
         _tuple: &'a RequestIdempotencyTuple,
-    ) -> impl Future<Output = Result<Option<ProposalRecord>, Self::Error>> + Send + 'a {
-        std::future::ready(Ok(None))
+    ) -> impl Future<Output = Result<Option<ProposalRecord>, ControlError>> + Send + 'a {
+        std::future::ready(Err(ControlError::Store(
+            "async authority store does not implement proposal_by_idempotency_key".to_owned(),
+        )))
     }
 
     /// Inserts an immutable proposal, indexing its optional request idempotency tuple atomically.
     fn insert_proposal_idempotent(
         &mut self,
         record: ProposalRecord,
-    ) -> impl Future<Output = Result<StoreInsert<ProposalRecord>, Self::Error>> + Send {
-        self.insert_proposal(record)
+    ) -> impl Future<Output = Result<StoreInsert<ProposalRecord>, ControlError>> + Send {
+        let fut = if record.request_idempotency_key().is_some() {
+            None
+        } else {
+            Some(self.insert_proposal(record))
+        };
+        async move {
+            match fut {
+                Some(fut) => fut.await.map_err(super::outcome::store_error),
+                None => Err(ControlError::Store(
+                    "async authority store does not implement insert_proposal_idempotent"
+                        .to_owned(),
+                )),
+            }
+        }
     }
 
     /// Reports whether `(requestedBy, interactionId, idempotencyKey)` is permanently fenced.
     fn is_not_applied_fenced<'a>(
         &'a self,
         _tuple: &'a RequestIdempotencyTuple,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send + 'a {
-        std::future::ready(Ok(false))
+    ) -> impl Future<Output = Result<bool, ControlError>> + Send + 'a {
+        std::future::ready(Err(ControlError::Store(
+            "async authority store does not implement is_not_applied_fenced".to_owned(),
+        )))
     }
 
     /// Permanently records a `notAppliedFence` tombstone.
     fn record_not_applied_fence(
         &mut self,
         _tuple: RequestIdempotencyTuple,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        std::future::ready(Ok(()))
+    ) -> impl Future<Output = Result<(), ControlError>> + Send {
+        std::future::ready(Err(ControlError::Store(
+            "async authority store does not implement record_not_applied_fence".to_owned(),
+        )))
     }
 }
 
@@ -137,16 +156,21 @@ pub trait AsyncExecutionJournal {
         &'a self,
         _interaction: &'a ControlInteractionRef,
         _idempotency_key: &'a InteractionIdempotencyKey,
-    ) -> impl Future<Output = Result<Option<AttemptRecord>, Self::Error>> + Send + 'a {
-        std::future::ready(Ok(None))
+    ) -> impl Future<Output = Result<Option<AttemptRecord>, ControlError>> + Send + 'a {
+        std::future::ready(Err(ControlError::Store(
+            "async execution journal does not implement attempt_by_key".to_owned(),
+        )))
     }
 
     /// Returns all currently in-flight attempt ids pinned to `revocation_key`.
     fn in_flight_attempts_for_revocation_key<'a>(
         &'a self,
         _revocation_key: &'a str,
-    ) -> impl Future<Output = Result<Vec<AttemptId>, Self::Error>> + Send + 'a {
-        std::future::ready(Ok(Vec::new()))
+    ) -> impl Future<Output = Result<Vec<AttemptId>, ControlError>> + Send + 'a {
+        std::future::ready(Err(ControlError::Store(
+            "async execution journal does not implement in_flight_attempts_for_revocation_key"
+                .to_owned(),
+        )))
     }
 }
 

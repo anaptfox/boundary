@@ -196,9 +196,7 @@ impl RevocationFence {
     ) -> Result<FenceBound, ControlError> {
         let mut bound = self.revoke(key)?;
         let mut merged: BTreeSet<AttemptId> = bound.upper_bound_attempt_ids.into_iter().collect();
-        let journal_ids = journal
-            .in_flight_attempts_for_revocation_key(key)
-            .map_err(|error| ControlError::Store(error.to_string()))?;
+        let journal_ids = journal.in_flight_attempts_for_revocation_key(key)?;
         merged.extend(journal_ids);
         bound.upper_bound_attempt_ids = merged.into_iter().collect();
         Ok(bound)

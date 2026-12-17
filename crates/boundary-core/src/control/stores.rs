@@ -4,8 +4,9 @@
 
 use std::error::Error;
 
+use super::outcome::store_error;
 use super::{
-    ApprovalId, ApprovalRecord, GrantId, GrantRecord, ProposalId, ProposalRecord,
+    ApprovalId, ApprovalRecord, ControlError, GrantId, GrantRecord, ProposalId, ProposalRecord,
     RequestIdempotencyTuple, Timestamp,
 };
 
@@ -102,29 +103,43 @@ pub trait AuthorityStore {
     fn proposal_by_idempotency_key(
         &self,
         _tuple: &RequestIdempotencyTuple,
-    ) -> Result<Option<ProposalRecord>, Self::Error> {
-        Ok(None)
+    ) -> Result<Option<ProposalRecord>, ControlError> {
+        Err(ControlError::Store(
+            "authority store does not implement proposal_by_idempotency_key".to_owned(),
+        ))
     }
 
     /// Inserts an immutable proposal, indexing its optional request idempotency tuple atomically.
     fn insert_proposal_idempotent(
         &mut self,
         record: ProposalRecord,
-    ) -> Result<StoreInsert<ProposalRecord>, Self::Error> {
-        self.insert_proposal(record)
+    ) -> Result<StoreInsert<ProposalRecord>, ControlError> {
+        if record.request_idempotency_key().is_some() {
+            return Err(ControlError::Store(
+                "authority store does not implement insert_proposal_idempotent".to_owned(),
+            ));
+        }
+        self.insert_proposal(record).map_err(store_error)
     }
 
     /// Reports whether `(requestedBy, interactionId, idempotencyKey)` is permanently fenced
     /// by a prior `not-applied` settlement tombstone.
-    fn is_not_applied_fenced(&self, _tuple: &RequestIdempotencyTuple) -> Result<bool, Self::Error> {
-        Ok(false)
+    fn is_not_applied_fenced(
+        &self,
+        _tuple: &RequestIdempotencyTuple,
+    ) -> Result<bool, ControlError> {
+        Err(ControlError::Store(
+            "authority store does not implement is_not_applied_fenced".to_owned(),
+        ))
     }
 
     /// Permanently records a `notAppliedFence` tombstone for `(requestedBy, interactionId, idempotencyKey)`.
     fn record_not_applied_fence(
         &mut self,
         _tuple: RequestIdempotencyTuple,
-    ) -> Result<(), Self::Error> {
-        Ok(())
+    ) -> Result<(), ControlError> {
+        Err(ControlError::Store(
+            "authority store does not implement record_not_applied_fence".to_owned(),
+        ))
     }
 }
