@@ -17,6 +17,7 @@ decision and acceptance gate.
 | --- | --- | --- | --- | --- |
 | [`boundary-core`](../../crates/boundary-core/README.md) | Interactions, Program contracts, Projection, Installation, Binding, Handoff, Control, observations | pure | 1.88 | `@foxworth/boundary`, `/program`, `/handoff`, `/control`, `/observations`, `/drafts` |
 | [`boundary-macros`](../../crates/boundary-macros/README.md) | `#[derive(Interaction)]` and `#[derive(Fault)]`, behind the `derive` feature of `boundary-core` | pure | 1.88 | `defineInteraction` from `@foxworth/boundary` |
+| `boundary-telemetry` | Pure bounded telemetry aggregation and completeness-bounded debt reports | pure | 1.88 | `@foxworth/boundary-telemetry` |
 | [`boundary-cli`](../../crates/boundary-cli/README.md) | The `boundary` command: local bus and interaction discovery | binary | 1.97 | none (`/bus` and `/mcp` are the library counterparts) |
 | [`boundary-ffi`](../../crates/boundary-ffi/README.md) | Synchronous C ABI over the checked lifecycle | composition | 1.97 | none (Rust and C only) |
 | [`boundary-bus`](../../crates/boundary-bus/README.md) | Per-user local bus that resolves Reach records | composition | 1.97 | `@foxworth/boundary/bus` |
@@ -67,7 +68,8 @@ Public paths are what a Rust host imports. Source paths are under
 | Binding and Caller | `boundary_core::lifecycle::{bind, BindResult, Binding, Caller, CallerError, AdmitAll, admit_all, restrict_binding, coordinate_binding}` | `lifecycle/binding.rs`, `lifecycle/binding/` |
 | Presentation | `boundary_core::lifecycle::present_projection` | `lifecycle/presentation.rs` |
 | Invocation observation | `boundary_core::lifecycle::InvocationObservation` | `lifecycle/observation.rs` |
-| Handoff | `boundary_core::handoff::{checked_handoff, CheckedHandoff, HandoffTransport, RemoteCaller, HandoffInvocation, HandoffOutcome}` | `handoff.rs`, `handoff/` |
+| Seam facts, taps, and audit sinks | `boundary_core::lifecycle::{SeamTap, AuditSink, AuditWhen, AuditError, SeamFact, OwnedSeamFact, SeamOutcome, OwnedSeamOutcome, SeamIdentityHeader, SeamMissReason, DeclaredEffectClass, TrustTier, MonotonicClock, SystemMonotonicClock, tap_binding, audit_binding}` | `lifecycle/seam.rs`, `lifecycle/binding/seam_hooks.rs` |
+| Handoff and structural bounds | `boundary_core::handoff::{checked_handoff, checked_handoff_with_limits, CheckedHandoff, HandoffTransport, RemoteCaller, HandoffInvocation, HandoffOutcome, HandoffLimits, HandoffBoundsError, guard_raw_wire_bytes, guard_raw_wire_str, guard_untrusted_value, parse_bounded_json}` | `handoff.rs`, `handoff/` |
 | Control | `boundary_core::control::{ControlledHandler, ControlledEffect}` | `control/` |
 | Observed reads | `boundary_core::observations::{SnapshotSource, ObservationSnapshot, ReadEvaluator, ObservedReadOptions, ReadReuse}` | `observations/` |
 | Execution evidence | `boundary_core::evidence` | `evidence.rs` |
@@ -388,6 +390,54 @@ provides the built-in observation hook.
 Offline references and `directRealizationIds` are TypeScript authoring helpers.
 Rust keeps native typed handles and explicitly host-issued `RealizationId`s.
 Changing executable behavior requires fresh host identity in both implementations.
+
+### Zero-payload `SeamTap`, sovereign `AuditSink`, and `SeamFact`
+
+`boundary_core::lifecycle` provides the native Rust seam telemetry and audit
+surface without changing portable Binding identity:
+
+```rust
+let bound = bound
+    .with_trust_tier(TrustTier::Authenticated)
+    .with_caller_name("rust-gateway")
+    .with_tap(my_tap)
+    .with_audit_sink(my_audit_sink);
+```
+
+- **`SeamTap`** is a synchronous, zero-context trait (`fn on_fact(&self, fact: &SeamFact<'_>)`)
+  attached with `Bound::with_tap` or `tap_binding`. Each bound interaction uses
+  a pre-built immutable `Arc<SeamIdentityHeader>` constructed at bind time so
+  `SeamFact::to_owned()` shares header strings in O(1) via `Arc::clone`.
+  Panics inside `on_fact` are isolated via `catch_unwind` and never alter
+  invocation truth or stall dispatch.
+- **`AuditSink<C>`** is an executor-free asynchronous trait receiving both
+  `SeamFact<'a>` and the exact borrowed invocation context `&'a C`, attached
+  with `Bound::with_audit_sink` or `audit_binding`. `AuditSink::when` defaults
+  to `AuditWhen::All` so successful declared reads are not silently omitted;
+  hosts may opt into `AuditWhen::Consequential` (`SeamFact::is_consequential`).
+  Errors or panics during `record` never alter invocation certainty or trigger
+  retry and are surfaced to `AuditSink::on_error(&self, error, fact)`.
+- **`SeamFact<'a>`** (`OwnedSeamFact`) is a discriminated enum of `Invoked`
+  (carrying `header`, `certainty`, `SeamOutcome<'a>`, `elapsed`, and optional
+  wire byte counts) and `SeamMiss` (`UnknownInteraction`, `DisallowedMode`,
+  `StaleBinding`, `Revoked`). **`SeamOutcome<'a>`** (`OwnedSeamOutcome`)
+  discriminates `Returned`, `Proposed`, `DeclaredError { code }`,
+  `Denied { code, stage }`, and `Fault { cause, invalid_input }`.
+- **`TrustTier`** (`Internal`, `Authenticated`, `Untrusted`) and optional
+  `caller_name` are stamped by the host at bind time via `Bound::with_trust_tier`
+  and `Bound::with_caller_name` and cannot be caller-supplied. Elapsed timings
+  use `MonotonicClock` (default `SystemMonotonicClock`, returning `None` cleanly
+  on `wasm32-unknown-unknown`, replaceable with `Bound::with_clock`). Attached
+  taps, audit sinks, clock, trust tier, and caller name are inherited by
+  `restrict_binding`.
+- **`SeamFact::to_observation(correlation)`** (Rust counterpart of TypeScript's
+  `toInvocationObservation`) converts `SeamFact::Invoked` into a portable v1
+  `InvocationObservation`, stripping non-portable fields (`elapsed`,
+  `wire_input_bytes`, `wire_output_bytes`, `trust_tier`, `caller_name`,
+  `declared_effect_class`, denial `stage`, and `invalid_input`), and returns
+  `Err(ObservationError)` on `SeamFact::SeamMiss`.
+
+See [normative seam facts and bounds](../spec/08-seam-facts-and-bounds.md).
 
 ## Native observed reads
 

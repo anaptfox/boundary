@@ -88,6 +88,52 @@ consumer's type checks, tests, build, and relevant runtime checks separately.
 Report artifact verification and those checks separately; a receipt proves
 integrity against supplied evidence, not publisher authenticity.
 
+## Packing `@foxworth/boundary-telemetry` alongside `@foxworth/boundary`
+
+`@foxworth/boundary-telemetry` (`telemetry/package.json`) is a separate pure
+sibling package with zero runtime dependencies and a one-way peer dependency on
+`@foxworth/boundary`. It builds and packs independently so hosts that want zero
+telemetry never install it.
+
+From this checkout, after `just pack` has built and packed `@foxworth/boundary`,
+build and pack `@foxworth/boundary-telemetry` into its own staging directory and
+record its tarball SHA-256 digest:
+
+```console
+pnpm --dir telemetry exec tsdown
+mkdir -p dist/boundary-telemetry
+pnpm --dir telemetry pack --pack-destination ../dist/boundary-telemetry
+shasum -a 256 dist/boundary-telemetry/foxworth-boundary-telemetry-<VERSION>.tgz
+```
+
+Vendor both snapshots into separate digest-addressed directories in the
+consuming project and install both local file specifiers together (keeping the
+matching `@foxworth/boundary` peer version):
+
+```console
+mkdir -p vendor/boundary-telemetry/<TELEMETRY_SHA256_HEX>
+cp /path/to/boundary/dist/boundary-telemetry/foxworth-boundary-telemetry-<VERSION>.tgz \
+  vendor/boundary-telemetry/<TELEMETRY_SHA256_HEX>/
+pnpm add \
+  "file:vendor/boundary/<SHA256_HEX>/foxworth-boundary-<VERSION>.tgz" \
+  "file:vendor/boundary-telemetry/<TELEMETRY_SHA256_HEX>/foxworth-boundary-telemetry-<VERSION>.tgz"
+```
+
+When reporting a local consumer update that includes telemetry, report each
+package's evidence separately:
+
+- installed vendor path, tarball SHA-256, and content digest for
+  `@foxworth/boundary` (verified via `verifyPackReceipt` and
+  `verifyContentManifest`);
+- installed vendor path and tarball SHA-256 (plus content digest when a receipt
+  is generated for its staged tree) for `@foxworth/boundary-telemetry`;
+- source commit SHA and dirty state of this Boundary checkout; and
+- the consumer's own typecheck, test, build, and runtime check results.
+
+`@foxworth/boundary-telemetry` externalizes `@foxworth/boundary` and all of its
+subpaths; keep both packages externalized in reusable libraries so module-instance
+authenticity checks stay intact.
+
 ## Bundling and publishing
 
 Applications own one installed Boundary package and import its public subpaths.

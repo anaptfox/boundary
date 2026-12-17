@@ -3,15 +3,19 @@ import type {
   ProjectionBindingManifest,
 } from "@foxworth/boundary";
 import {
-  createCheckedHandoff,
+  AdapterError,
+  DEFAULT_HANDOFF_LIMITS,
   HandoffError,
+  createCheckedHandoff,
+  guardRawWireBytes,
+  statusForRemoteResult,
   validateHandoffInvocation,
+  validateHandoffLimits,
   type HandoffInvocation,
+  type HandoffLimits,
   type HandoffOutcome,
 } from "@foxworth/boundary/handoff";
-import { AdapterError } from "@foxworth/boundary/handoff";
 import type { HttpHandler } from "./handler";
-import { statusForRemoteResult } from "@foxworth/boundary/handoff";
 import { responseJson } from "./response-json";
 
 export type ProgramHandshake = ProjectionBindingManifest;
@@ -22,6 +26,7 @@ export type CreateProtocolHandlerOptions<Context> = Readonly<{
   binding: ProjectionBinding<any, Context>;
   context(request: Request): Context | Promise<Context>;
   path: string;
+  limits?: Partial<HandoffLimits>;
 }>;
 
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
@@ -45,11 +50,39 @@ function protocolPath(path: string): string {
   return normalized;
 }
 
-async function body(request: Request): Promise<unknown> {
+function declaredContentLength(request: Request): number | undefined {
+  const raw = request.headers.get("content-length");
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+function manifestSafeLimits(limits: HandoffLimits): HandoffLimits {
+  return Object.freeze({
+    maxPayloadBytes: Math.max(DEFAULT_HANDOFF_LIMITS.maxPayloadBytes, limits.maxPayloadBytes),
+    maxJsonDepth: Math.max(DEFAULT_HANDOFF_LIMITS.maxJsonDepth, limits.maxJsonDepth),
+    maxContainerEntries: Math.max(DEFAULT_HANDOFF_LIMITS.maxContainerEntries, limits.maxContainerEntries),
+    maxStringLength: Math.max(DEFAULT_HANDOFF_LIMITS.maxStringLength, limits.maxStringLength),
+    maxTotalNodes: Math.max(DEFAULT_HANDOFF_LIMITS.maxTotalNodes, limits.maxTotalNodes),
+  });
+}
+
+async function body(request: Request, limits: HandoffLimits): Promise<unknown> {
+  const declared = declaredContentLength(request);
+  if (declared !== undefined && declared > limits.maxPayloadBytes) {
+    throw new HandoffError(
+      "PAYLOAD_TOO_LARGE",
+      "request.body",
+      `wire payload exceeds maxPayloadBytes (${limits.maxPayloadBytes})`,
+    );
+  }
   const text = await request.text();
   if (!text) {
     throw new AdapterError("INVALID_REQUEST", "request.body", "version 1 Handoff invocation is required");
   }
+  guardRawWireBytes(text, limits, "request.body");
   try {
     return JSON.parse(text) as unknown;
   } catch {
@@ -61,6 +94,7 @@ function failure(error: unknown): Response {
   const known = error instanceof AdapterError || error instanceof HandoffError;
   const code = known ? String((error as { code: unknown }).code) : "REMOTE_EXECUTION_FAILED";
   const path = known ? String((error as { path: unknown }).path) : "protocol";
+  const tooLarge = code === "PAYLOAD_TOO_LARGE";
   const conflict = code.startsWith("STALE_") || code === "INTERACTION_NOT_EXPOSED" || code === "MODE_NOT_EXPOSED";
   const issues = error instanceof HandoffError ? error.issues : undefined;
   return json({
@@ -73,7 +107,7 @@ function failure(error: unknown): Response {
         ? "The version 1 Handoff invocation was rejected."
         : "The interaction could not be completed.",
     },
-  }, known ? (conflict ? 409 : 400) : 500);
+  }, known ? (tooLarge ? 413 : conflict ? 409 : 400) : 500);
 }
 
 /** Opt-in version 1 Handoff protocol for one pinned live Binding. */
@@ -83,8 +117,10 @@ export function createProtocolHandler<Context>(
   if (!options || typeof options.context !== "function") {
     throw new AdapterError("INVALID_DECLARATION", "createProtocolHandler.context", "context must resolve one invocation-scoped host value");
   }
+  const limits = validateHandoffLimits(options.limits);
+  const handoffLimits = options.limits === undefined ? undefined : manifestSafeLimits(limits);
   const base = protocolPath(options.path);
-  const checked = createCheckedHandoff(options.binding);
+  const checked = createCheckedHandoff(options.binding, handoffLimits);
 
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
@@ -102,7 +138,7 @@ export function createProtocolHandler<Context>(
     }
     if (request.method === "POST" && url.pathname === `${base}/invoke`) {
       try {
-        const invocation = validateHandoffInvocation(await body(request));
+        const invocation = validateHandoffInvocation(await body(request, limits), limits);
         const handoff = await checked;
         const outcome = await handoff.invoke(invocation, await options.context(request));
         return json(outcome, statusForRemoteResult(outcome));

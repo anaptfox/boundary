@@ -115,6 +115,66 @@ these checks.
 
 Version 1 is the only Handoff protocol. Unknown or future versions are rejected.
 
+## Structural bounds and host-owned concurrency caps
+
+Handoff is the only layer that accepts untrusted serialized invocation and
+response data. Canonical JSON normalization (`normalizeJson`) stays iterative
+and stack-safe without imposing transport policy on Program identity, while
+Handoff admission enforces explicit pure structural limits (`HandoffLimits`)
+before canonical normalization or schema validation.
+
+Every `HandoffLimits` field must be a positive safe integer. Both TypeScript
+(`DEFAULT_HANDOFF_LIMITS`, `validateHandoffLimits`) and Rust
+(`HandoffLimits::DEFAULT`, `HandoffLimits::new`) share the version 1 defaults:
+
+- `maxPayloadBytes`: `262144` (256 KiB UTF-8 wire limit);
+- `maxJsonDepth`: `32`;
+- `maxContainerEntries`: `1000`;
+- `maxStringLength`: `65536`;
+- `maxTotalNodes`: `10000`.
+
+Pass optional `limits?: Partial<HandoffLimits>` to `createCheckedHandoff`,
+`executeHandoff`, `createHandoffInvocation`, `validateProjectionBindingManifest`,
+`validateHandoffInvocation`, `validateHandoffOutcome`, `validateHandoffResponse`,
+or `guardUntrustedPayload` in TypeScript, and `HandoffLimits` to
+`checked_handoff_with_limits`, `guard_untrusted_value`, or `parse_bounded_json`
+in Rust. Violations throw a `HandoffError` (or `HandoffBoundsError` in Rust)
+with a stable diagnostic code: `INVALID_HANDOFF_LIMITS`, `PAYLOAD_TOO_LARGE`,
+`PAYLOAD_TOO_DEEP`, `PAYLOAD_CONTAINER_TOO_WIDE`, `PAYLOAD_STRING_TOO_LONG`, or
+`PAYLOAD_TOO_MANY_NODES`.
+
+### Raw wire byte guard before `JSON.parse`
+
+Wire adapters should reject oversized payloads before paying JSON parse cost
+with `guardRawWireBytes(raw, limits?, path?)` (Rust: `guard_raw_wire_bytes` /
+`guard_raw_wire_str` / `parse_bounded_json`). For JavaScript strings,
+`raw.length > maxPayloadBytes` is a sound O(1) fast reject because every UTF-16
+code unit encodes to at least one UTF-8 byte; strings within that bound are
+checked for exact UTF-8 byte length.
+
+The shipped HTTP adapters (`createHttpHandler`, `createProtocolHandler`, and
+`createCompositeHttpHandler`) accept optional `limits?: Partial<HandoffLimits>`
+(defaulting to `DEFAULT_HANDOFF_LIMITS`) and apply `guardRawWireBytes` before
+`JSON.parse`. Oversized raw bodies fail immediately with HTTP `413` and a
+structured `PAYLOAD_TOO_LARGE` protocol error without running `JSON.parse`,
+context resolution, admission, or dispatch. Structural bound violations after
+parsing fail with HTTP `400` and their `HandoffError` code before dispatch.
+
+### Host-owned concurrency caps and timeouts
+
+`HandoffLimits` is strictly pure structural data. Boundary core does not include
+in-process concurrency limiters, queues, or wall-clock timers. Hosts and their
+transport adapters (HTTP servers, worker pools, queues, reverse proxies) own:
+
+- maximum in-flight concurrency caps and per-caller/per-tenant admission
+  backpressure;
+- request body streaming read deadlines and execution timeouts;
+- retry policy and reconciliation after `unknown` or `not-completed` outcomes.
+
+Keeping concurrency caps host-owned preserves executor neutrality across Node,
+Bun, browsers, edge workers, and native Rust runtimes. See the
+[normative structural bounds laws](../spec/08-seam-facts-and-bounds.md#structural-bounds-at-handoff).
+
 ## Stateless context and admission
 
 Caller context is supplied per connected invocation surface and remains a live
@@ -291,4 +351,5 @@ cannot retract a manifest already copied elsewhere or cancel work that already
 started. Remote calls against a revoked or missing Binding fail closed.
 
 Continue with [Host](./host.md), [Program](./program.md), [Control](./control.md),
-and the [normative Handoff laws](../spec/04-projections-handoffs-and-conformance.md).
+the [normative Handoff laws](../spec/04-projections-handoffs-and-conformance.md), and
+[seam facts and bounds](../spec/08-seam-facts-and-bounds.md).

@@ -1,5 +1,5 @@
 import type { ProjectionBinding } from "@foxworth/boundary";
-import { AdapterError } from "@foxworth/boundary/handoff";
+import { AdapterError, type HandoffLimits } from "@foxworth/boundary/handoff";
 import {
   createHttpHandler,
   type HttpHandler,
@@ -16,6 +16,7 @@ export type CreateCompositeHttpHandlerOptions<Context> = Readonly<{
   version: string;
   /** Host-owned mount for Program inspection and calls. */
   protocolPath: string;
+  limits?: Partial<HandoffLimits>;
 }>;
 
 /** One REST + browser-protocol + OpenAPI door. Applications keep their routes and title. */
@@ -46,11 +47,13 @@ export function createCompositeHttpHandler<Context>(
     binding: options.binding,
     context: options.context,
     routes: options.routes,
+    ...(options.limits === undefined ? {} : { limits: options.limits }),
   });
   const protocol = createProtocolHandler({
     binding: options.binding,
     context: options.context,
     path: protocolPath,
+    ...(options.limits === undefined ? {} : { limits: options.limits }),
   });
   const openapiDocument = openapi({
     binding: options.binding,
