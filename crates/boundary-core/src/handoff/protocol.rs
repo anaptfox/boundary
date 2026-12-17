@@ -16,8 +16,12 @@ mod validation;
 pub use request_meta::HandoffRequestMeta;
 pub use types::{
     HandoffDiagnosticCode, HandoffError, HandoffFaultCause, HandoffResult, HandoffValidationIssue,
+    http_status_for_rejection_code, is_conflict_rejection_code,
 };
-use validation::{bounds_failure, invalid_envelope, manifest_interaction, validate_result};
+use validation::{
+    bounds_failure, invalid_invocation, invalid_outcome, manifest_interaction, unsupported_version,
+    validate_result,
+};
 pub(crate) use validation::{
     input_is_valid, validate_invocation_with_limits, validate_outcome,
     validate_outcome_with_limits, validate_response,
@@ -70,7 +74,7 @@ impl HandoffInvocation {
         request_meta: HandoffRequestMeta,
     ) -> Result<Self, HandoffError> {
         if mode != InteractionMode::Request {
-            return Err(invalid_envelope("invocation.requestMeta"));
+            return Err(invalid_invocation("invocation.requestMeta"));
         }
         request_meta.validate()?;
         let mut invocation = Self::new(manifest, interaction_id, mode, input)?;
@@ -98,7 +102,13 @@ impl HandoffInvocation {
     ) -> Result<Self, HandoffError> {
         let value =
             parse_bounded_json(raw, limits).map_err(|error| bounds_failure(error, "invocation"))?;
-        serde_json::from_value(value).map_err(|_| invalid_envelope("invocation"))
+        if value.as_object().is_some_and(|obj| {
+            obj.get("version")
+                .is_some_and(|version| version.as_u64() != Some(1))
+        }) {
+            return Err(unsupported_version("invocation.version"));
+        }
+        serde_json::from_value(value).map_err(|_| invalid_invocation("invocation"))
     }
 
     /// Parses an untrusted wire invocation from a UTF-8 string under [`HandoffLimits::DEFAULT`].
@@ -273,7 +283,13 @@ impl HandoffOutcome {
     ) -> Result<Self, HandoffError> {
         let value =
             parse_bounded_json(raw, limits).map_err(|error| bounds_failure(error, "outcome"))?;
-        serde_json::from_value(value).map_err(|_| invalid_envelope("outcome"))
+        if value.as_object().is_some_and(|obj| {
+            obj.get("version")
+                .is_some_and(|version| version.as_u64() != Some(1))
+        }) {
+            return Err(unsupported_version("outcome.version"));
+        }
+        serde_json::from_value(value).map_err(|_| invalid_outcome("outcome"))
     }
 
     /// Parses an untrusted wire outcome from a UTF-8 string under [`HandoffLimits::DEFAULT`].

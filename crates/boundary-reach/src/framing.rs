@@ -11,7 +11,11 @@
 //! server or a client is the caller's choice, so this crate pulls in no
 //! runtime and imposes none.
 
-use boundary_core::handoff::{HandoffFaultCause, HandoffOutcome, HandoffResult};
+use boundary_core::handoff::{
+    HandoffFaultCause, HandoffOutcome, HandoffResult, HandoffTransportError,
+    HandoffValidationIssue, RemoteProtocolRejection, TransportFault,
+    http_status_for_rejection_code, is_conflict_rejection_code,
+};
 use serde::{Deserialize, Serialize};
 
 /// Response media type. Requests carry `application/json`.
@@ -241,13 +245,48 @@ impl Rejection {
             RejectionKind::Protocol => {
                 if self.error.code == "ROUTE_NOT_FOUND" {
                     404
-                } else if is_conflict(&self.error.code) {
-                    409
                 } else {
-                    400
+                    http_status_for_rejection_code(&self.error.code)
                 }
             }
         }
+    }
+
+    /// Converts a recognized `protocol` rejection into a transport-neutral
+    /// [`RemoteProtocolRejection`], preserving `issues` in exact order.
+    ///
+    /// Returns `None` for `internal` rejections or malformed protocol rejections.
+    #[must_use]
+    pub fn to_protocol_rejection(&self) -> Option<RemoteProtocolRejection> {
+        if self.error.kind != RejectionKind::Protocol {
+            return None;
+        }
+        let path = self.error.path.as_deref()?;
+        let mut issues = Vec::with_capacity(self.error.issues.len());
+        for issue in &self.error.issues {
+            issues.push(HandoffValidationIssue::new(&issue.path, &issue.message).ok()?);
+        }
+        RemoteProtocolRejection::new(&self.error.code, path)
+            .and_then(|rejection| rejection.with_issues(issues))
+            .ok()
+    }
+
+    /// Maps this HTTP rejection to a transport-neutral [`HandoffTransportError`].
+    ///
+    /// Validated `protocol` rejections become `Rejected` (`NotStarted`);
+    /// `internal` or malformed rejections become `Transport(TransportFault)` (`Unknown`).
+    #[must_use]
+    pub fn to_handoff_transport_error(&self) -> HandoffTransportError {
+        self.to_protocol_rejection().map_or(
+            HandoffTransportError::Transport(TransportFault),
+            HandoffTransportError::Rejected,
+        )
+    }
+}
+
+impl From<&Rejection> for HandoffTransportError {
+    fn from(rejection: &Rejection) -> Self {
+        rejection.to_handoff_transport_error()
     }
 }
 
@@ -258,7 +297,7 @@ impl Rejection {
 /// caller bug.
 #[must_use]
 pub fn is_conflict(code: &str) -> bool {
-    code.starts_with("STALE_") || matches!(code, "INTERACTION_NOT_EXPOSED" | "MODE_NOT_EXPOSED")
+    is_conflict_rejection_code(code)
 }
 
 #[cfg(test)]

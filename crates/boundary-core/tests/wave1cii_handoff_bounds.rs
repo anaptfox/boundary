@@ -16,7 +16,7 @@ use boundary_core::{
         DEFAULT_MAX_CONTAINER_ENTRIES, DEFAULT_MAX_JSON_DEPTH, DEFAULT_MAX_PAYLOAD_BYTES,
         DEFAULT_MAX_STRING_LENGTH, DEFAULT_MAX_TOTAL_NODES, HandoffBoundsError,
         HandoffDiagnosticCode, HandoffInvocation, HandoffLimits, HandoffOutcome, HandoffTransport,
-        RemoteCallError, RemoteCaller, TransportFault, checked_handoff,
+        HandoffTransportError, RemoteCallError, RemoteCaller, TransportFault, checked_handoff,
         checked_handoff_with_limits, guard_raw_wire_bytes, guard_raw_wire_str,
         guard_untrusted_value, parse_bounded_json,
     },
@@ -450,10 +450,10 @@ impl HandoffTransport for OversizedResponseTransport {
     async fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
         let mut wire = serde_json::to_value(invocation).map_err(|_| TransportFault)?;
         let Some(object) = wire.as_object_mut() else {
-            return Err(TransportFault);
+            return Err(TransportFault.into());
         };
         object.remove("input");
         object.insert("certainty".to_owned(), json!("completed"));
@@ -461,7 +461,7 @@ impl HandoffTransport for OversizedResponseTransport {
             "result".to_owned(),
             json!({ "kind": "returned", "value": self.payload.clone() }),
         );
-        serde_json::from_value(wire).map_err(|_| TransportFault)
+        Ok(serde_json::from_value(wire).map_err(|_| TransportFault)?)
     }
 }
 

@@ -8,8 +8,8 @@ use std::sync::Mutex;
 use boundary_core::{
     Fault, Handler, Interaction, PortableFault,
     handoff::{
-        CheckedHandoff, HandoffInvocation, HandoffOutcome, HandoffTransport, RemoteCallError,
-        RemoteCaller, TransportFault, checked_handoff,
+        CheckedHandoff, HandoffInvocation, HandoffOutcome, HandoffTransport, HandoffTransportError,
+        RemoteCallError, RemoteCaller, TransportFault, checked_handoff,
     },
     lifecycle::{
         AdmitAll, BindResult, InstallationId, ProjectionModes, RealizationId, admit_all, bind,
@@ -60,12 +60,8 @@ impl HandoffTransport for Recording<'_> {
     async fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
-        let outcome = self
-            .checked
-            .invoke(invocation, &())
-            .await
-            .map_err(|_| TransportFault)?;
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
+        let outcome = self.checked.invoke(invocation, &()).await?;
         let wire = serde_json::to_value(&outcome).map_err(|_| TransportFault)?;
         self.results
             .lock()
