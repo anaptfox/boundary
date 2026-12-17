@@ -20,11 +20,16 @@ export type RevocationFenceOptions = Readonly<{
 }>;
 
 export type RevocationFence = Readonly<{
-  isRevoked(key: string): boolean;
+  isRevoked(key?: string): boolean;
   hasActiveRoot(key: string): boolean;
   registerRoot(key: string): boolean;
   revoke(key: string): Promise<RevokeResult>;
 }>;
+
+const activeRootFenceChecks = new WeakMap<
+  (revocationKey: string) => boolean,
+  () => boolean
+>();
 
 export function validateRevocationKey(
   value: unknown,
@@ -46,7 +51,11 @@ export function isControlKeyRevoked(
   isRevoked: ((revocationKey: string) => boolean) | undefined,
   revocationKey: string | undefined,
 ): boolean {
-  if (revocationKey === undefined || isRevoked === undefined) return false;
+  if (isRevoked === undefined) return false;
+  if (revocationKey === undefined) {
+    const enforcesActiveRoots = activeRootFenceChecks.get(isRevoked);
+    return enforcesActiveRoots ? enforcesActiveRoots() : false;
+  }
   try {
     return isRevoked(revocationKey) !== false;
   } catch {
@@ -103,12 +112,14 @@ export function createRevocationFence(
   const activeRoots = new Set<string>();
   let enforceActiveRoots = options.requireActiveRoot ?? false;
 
-  const isRevoked = (key: string): boolean => {
+  const isRevoked = (key?: string): boolean => {
+    if (key === undefined) return enforceActiveRoots;
     if (!isPrintableNonWhitespaceAsciiKey(key)) return true;
     if (revokedRoots.has(key)) return true;
     if (enforceActiveRoots && !activeRoots.has(key)) return true;
     return false;
   };
+  activeRootFenceChecks.set(isRevoked, () => enforceActiveRoots);
 
   const hasActiveRoot = (key: string): boolean => {
     if (!isPrintableNonWhitespaceAsciiKey(key)) return false;

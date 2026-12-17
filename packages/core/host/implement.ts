@@ -1,4 +1,4 @@
-import { stampDiagnosticProvenance } from "@foxworth/boundary/program";
+import { stampDiagnosticProvenance } from "#program/internal";
 import { snapshotDefinitions } from "./definition-snapshot";
 import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import type {

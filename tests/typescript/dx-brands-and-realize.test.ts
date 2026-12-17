@@ -22,14 +22,16 @@ import {
   type InteractionInstallation,
 } from "@foxworth/boundary";
 import {
-  DIAGNOSTIC_PROVENANCE_SYMBOL,
-  LOCAL_INSTANCE_ID,
   b,
   portableSchema,
-  readForeignProvenance,
   type JsonValue,
   type Sha256Digest,
 } from "@foxworth/boundary/program";
+import {
+  DIAGNOSTIC_PROVENANCE_SYMBOL,
+  LOCAL_INSTANCE_ID,
+  readForeignProvenance,
+} from "../../packages/core/program/instance-diagnostic";
 import {
   createControlCapabilities,
   digestControlRealization,

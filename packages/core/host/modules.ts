@@ -4,6 +4,7 @@ import { HostError } from "./errors";
 import type { HostFaultListener } from "./fault-diagnostics";
 import { installInteractions } from "./install";
 import { snapshotObserver, type InvocationObserver } from "./observation";
+import type { AuditSink, SeamTap, TapTiming } from "./seam-tap";
 import { realizeDirect, realizeRequest, type DirectRealization, type RequestRealization } from "./realizations";
 import {
   createControlRequestContributions,
@@ -172,6 +173,11 @@ export function createModuleHost<const Installs extends ModuleInstalls,
     /** @deprecated Use `tap` and/or `audit` instead. */
     observation?: InvocationObserver<NoInfer<HostContext<Installs>>>;
     onFault?: HostFaultListener<NoInfer<HostContext<Installs>>>;
+    isRevoked?: (context: NoInfer<HostContext<Installs>>) => boolean;
+    tap?: SeamTap;
+    tapTiming?: TapTiming;
+    audit?: AuditSink<NoInfer<HostContext<Installs>>>;
+    trustTier?: string;
     contributeRequests?: (
       context: ModuleHostContributeRequestsContext<Installs, NoInfer<HostContext<Installs>>>,
     ) => ControlRequestContributions<any, NoInfer<HostContext<Installs>>> | undefined;
@@ -318,6 +324,12 @@ export function createModuleHost<const Installs extends ModuleInstalls,
             ? { decision: "allow" as const } : { decision: "deny" as const, reason: "denied" },
         ...(observation === undefined ? {} : { observation }),
         ...(onFault === undefined ? {} : { onFault }),
+        ...(options.isRevoked === undefined ? {} : { isRevoked: options.isRevoked }),
+        ...(options.tap === undefined ? {} : { tap: options.tap }),
+        ...(options.tapTiming === undefined ? {} : { tapTiming: options.tapTiming }),
+        ...(options.audit === undefined ? {} : { audit: options.audit }),
+        ...(options.trustTier === undefined ? {} : { trustTier: options.trustTier }),
+        callerName,
       });
       if (bound.status === "unrealized") throw new TypeError(`caller ${callerName}.${moduleName} selects unavailable modes`);
       callerBindings[moduleName] = bound.binding;

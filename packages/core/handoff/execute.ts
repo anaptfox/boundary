@@ -266,25 +266,11 @@ export async function createHandoffInvocation(
   interactionId: string,
   mode: InteractionMode,
   input: JsonValue,
-  limits?: Partial<HandoffLimits> | Readonly<{ limits?: Partial<HandoffLimits>; requestMeta?: HandoffRequestMeta }>,
+  limits?: Partial<HandoffLimits>,
   options?: Readonly<{ requestMeta?: HandoffRequestMeta }>,
 ): Promise<HandoffInvocation> {
-  let resolvedLimits: Partial<HandoffLimits> | undefined;
-  let requestMeta: HandoffRequestMeta | undefined = options?.requestMeta;
-  if (
-    options === undefined &&
-    limits !== null &&
-    typeof limits === "object" &&
-    !Array.isArray(limits) &&
-    (Object.hasOwn(limits, "requestMeta") || Object.hasOwn(limits, "limits"))
-  ) {
-    const parsed = exact(limits, "options", [], ["limits", "requestMeta"], "invocation");
-    resolvedLimits = parsed.limits as Partial<HandoffLimits> | undefined;
-    requestMeta = parsed.requestMeta as HandoffRequestMeta | undefined;
-  } else {
-    resolvedLimits = limits as Partial<HandoffLimits> | undefined;
-  }
-  const manifest = validateProjectionBindingManifest(manifestValue, resolvedLimits);
+  const manifest = validateProjectionBindingManifest(manifestValue, limits);
+  const requestMeta = options?.requestMeta;
   const interaction = validatedManifests.get(manifest)!.interactions.get(interactionId)?.get(mode);
   if (!interaction) {
     throw new HandoffError("MODE_NOT_EXPOSED", "interaction", "Binding does not expose the requested interaction mode");
@@ -300,7 +286,7 @@ export async function createHandoffInvocation(
     realizationId: interaction.realizationId,
     input,
     ...(requestMeta === undefined ? {} : { requestMeta }),
-  }, resolvedLimits);
+  }, limits);
 }
 
 /** Bind the checked seam while keeping context invocation-scoped. */

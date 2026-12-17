@@ -15,6 +15,7 @@ import {
   RemoteExecutionError,
   RemoteInvocationError,
   RemoteProtocolError,
+  RemoteProtocolRejection,
 } from "@foxworth/boundary/handoff";
 import {
   useCallback,
@@ -100,7 +101,11 @@ export function describeInteractionError(error: unknown): DescribedInteractionEr
       message: `Declared domain error: ${JSON.stringify(error.value)}`,
     };
   }
-  if (error instanceof RemoteProtocolError || error instanceof AdapterError) {
+  if (
+    error instanceof RemoteProtocolRejection ||
+    error instanceof RemoteProtocolError ||
+    error instanceof AdapterError
+  ) {
     return { kind: "protocol", message: error.message };
   }
   if (error instanceof RemoteExecutionError) {

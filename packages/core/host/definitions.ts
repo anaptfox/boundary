@@ -2,12 +2,12 @@ import {
   cloneJson,
   normalizeJson,
   portableSchema,
-  stampDiagnosticProvenance,
   type JsonObject,
   type JsonValue,
   type PortableSchema,
   type Sha256Digest,
 } from "@foxworth/boundary/program";
+import { stampDiagnosticProvenance } from "#program/internal";
 import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import type {
   AnyInteractionDefinition,

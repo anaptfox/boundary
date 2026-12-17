@@ -206,14 +206,16 @@ export function exposeBoundaryOnWaist<Context>(
         "waist.packet.bindingDigest",
       );
     }
-    if (options.requireClaim && packet.cap === null) {
+    if (packet.cap == null) {
+      if (options.requireClaim) {
+        return invalidPacketReceipt(packetId, "INVALID_REQUEST", "waist.cap");
+      }
+    } else if (typeof packet.cap !== "object") {
       return invalidPacketReceipt(packetId, "INVALID_REQUEST", "waist.cap");
-    }
-    if (
-      packet.cap !== null &&
-      (packet.cap.bindingDigest !== activeManifest.bindingDigest ||
-        (invocationBindingDigest !== undefined &&
-          packet.cap.bindingDigest !== invocationBindingDigest))
+    } else if (
+      packet.cap.bindingDigest !== activeManifest.bindingDigest ||
+      (invocationBindingDigest !== undefined &&
+        packet.cap.bindingDigest !== invocationBindingDigest)
     ) {
       return invalidPacketReceipt(
         packetId,

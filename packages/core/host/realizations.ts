@@ -1,4 +1,4 @@
-import { stampDiagnosticProvenance } from "@foxworth/boundary/program";
+import { stampDiagnosticProvenance } from "#program/internal";
 import type { ControlRequestContributions } from "./request-contributions";
 import { metadataForControlRequestContributions } from "./request-contributions";
 import type { AnyInteractionDefinition, InteractionDefinitions, RealizationId } from "./types";
@@ -143,19 +143,6 @@ export function isDirectRealization(value: unknown): value is DirectRealization 
 
 export function isRequestRealization(value: unknown): value is RequestRealization {
   return value !== null && typeof value === "object" && requestRealizations.has(value);
-}
-
-export function isRealizationPair(value: unknown): value is { direct?: unknown; request?: unknown } {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  if (isDirectRealization(value) || isRequestRealization(value)) return false;
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return false;
-    const keys = Reflect.ownKeys(value);
-    return keys.length > 0 && keys.every((key) => key === "direct" || key === "request");
-  } catch {
-    return false;
-  }
 }
 
 export function inspectPlainDataRecord(

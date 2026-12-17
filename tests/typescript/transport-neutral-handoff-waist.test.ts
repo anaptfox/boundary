@@ -563,6 +563,7 @@ describe("handoff-rejection.json conformance vectors", () => {
         "notes.publish",
         "request",
         { id: "n1", text: "hi" },
+        undefined,
         { requestMeta: { idempotencyKey: "k-conflict" } },
       );
       const res = await handler(

@@ -384,7 +384,8 @@ export function createRemoteSession(
           interaction.interactionId,
           interaction.mode,
           input,
-          ...(requestMeta === undefined ? [] : [{ requestMeta }]),
+          undefined,
+          requestMeta === undefined ? undefined : { requestMeta },
         ),
       );
     } catch {

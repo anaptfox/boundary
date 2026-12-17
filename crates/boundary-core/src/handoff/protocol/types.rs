@@ -6,8 +6,6 @@ use thiserror::Error;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum HandoffDiagnosticCode {
-    /// Legacy alias for an invalid wire envelope or certainty/result law.
-    InvalidEnvelope,
     /// The invocation envelope, `requestMeta`, or syntax is invalid.
     InvalidInvocation,
     /// The wire envelope specified a Handoff protocol version other than 1.
@@ -45,7 +43,7 @@ impl HandoffDiagnosticCode {
     #[must_use]
     pub const fn wire_code(&self) -> &'static str {
         match self {
-            Self::InvalidEnvelope | Self::InvalidInvocation => "INVALID_INVOCATION",
+            Self::InvalidInvocation => "INVALID_INVOCATION",
             Self::UnsupportedVersion => "UNSUPPORTED_VERSION",
             Self::InvalidRequest => "INVALID_REQUEST",
             Self::StaleBinding => "STALE_BINDING",

@@ -1,10 +1,12 @@
 import {
   BoundaryErrorBase,
-  formatDuplicateBoundaryInstanceMessage,
-  readForeignProvenance,
   type InvocationCertainty,
   type JsonValue,
 } from "@foxworth/boundary/program";
+import {
+  formatDuplicateBoundaryInstanceMessage,
+  readForeignProvenance,
+} from "#program/internal";
 
 export type HostDiagnosticCode =
   | "INVALID_DECLARATION"

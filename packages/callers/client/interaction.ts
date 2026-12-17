@@ -7,7 +7,7 @@ import type {
   ProjectedInteractionHandle,
 } from "@foxworth/boundary";
 import type { ProjectionClient } from "./client";
-import { AdapterError, type RemoteInteractionError } from "@foxworth/boundary/handoff";
+import { AdapterError, RemoteProtocolRejection, type RemoteInteractionError } from "@foxworth/boundary/handoff";
 import { portableInput } from "./input";
 import { invalidateReadsForChange, type InteractionCacheScope } from "./cache";
 import { snapshotProjectedHandle, type AnyProjectedInteractionHandle } from "@foxworth/boundary/handoff";
@@ -141,8 +141,11 @@ export function createInvocationState<
         return value;
       } catch (caught) {
         const error = asError(caught) as RemoteInteractionError<Handle> | Error;
-        const phase = (error as { certainty?: unknown }).certainty === "unknown" ? "uncertain" : error instanceof AdapterError && (
-          error.code === "STALE_BINDING" || error.code === "STALE_CONTRACT" || error.code === "STALE_REFERENCE"
+        const phase = (error as { certainty?: unknown }).certainty === "unknown" ? "uncertain" : (
+          (error instanceof RemoteProtocolRejection && error.isConflict) ||
+          (error instanceof AdapterError && (
+            error.code === "STALE_BINDING" || error.code === "STALE_CONTRACT" || error.code === "STALE_REFERENCE"
+          ))
         ) ? "stale" : "failed";
         const availability = phase === "stale" && current.availability === "available" ? "stale" : current.availability;
         publish(snapshot<Handle, Mode>(phase, current.result, error, availability));

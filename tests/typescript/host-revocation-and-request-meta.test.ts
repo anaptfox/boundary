@@ -438,6 +438,7 @@ describe("Optional Handoff requestMeta & Host request contribution threading", (
       "waist.submit",
       "request",
       { value: "wire" },
+      undefined,
       { requestMeta: { idempotencyKey: "cmd-wire-1", preconditions: { expectedRevision: 3 } } },
     );
     expect(inv.requestMeta).toEqual({ idempotencyKey: "cmd-wire-1", preconditions: { expectedRevision: 3 } });
@@ -521,7 +522,7 @@ describe("Optional Handoff requestMeta & Host request contribution threading", (
 
     // 1. Supplied on mode === "direct"
     await expect(
-      createHandoffInvocation(manifest, "waist.ping", "direct", { value: "x" }, {
+      createHandoffInvocation(manifest, "waist.ping", "direct", { value: "x" }, undefined, {
         requestMeta: { idempotencyKey: "k-1" },
       }),
     ).rejects.toMatchObject({ code: "INVALID_INVOCATION", path: "invocation.requestMeta" });
@@ -547,7 +548,7 @@ describe("Optional Handoff requestMeta & Host request contribution threading", (
 
     // 3. preconditions === null rejected
     await expect(
-      createHandoffInvocation(manifest, "waist.submit", "request", { value: "x" }, {
+      createHandoffInvocation(manifest, "waist.submit", "request", { value: "x" }, undefined, {
         requestMeta: { preconditions: null },
       }),
     ).rejects.toMatchObject({ code: "INVALID_INVOCATION", path: "invocation.requestMeta.preconditions" });
@@ -556,13 +557,13 @@ describe("Optional Handoff requestMeta & Host request contribution threading", (
     for (const c of idempotencyConforming.idempotencyKeyValidation.cases) {
       const key = c.repeat ? c.repeat.char.repeat(c.repeat.count) : c.value!;
       if (c.valid) {
-        const created = await createHandoffInvocation(manifest, "waist.submit", "request", { value: "x" }, {
+        const created = await createHandoffInvocation(manifest, "waist.submit", "request", { value: "x" }, undefined, {
           requestMeta: { idempotencyKey: key },
         });
         expect(created.requestMeta?.idempotencyKey, c.name).toBe(key);
       } else {
         await expect(
-          createHandoffInvocation(manifest, "waist.submit", "request", { value: "x" }, {
+          createHandoffInvocation(manifest, "waist.submit", "request", { value: "x" }, undefined, {
             requestMeta: { idempotencyKey: key },
           }),
           c.name,

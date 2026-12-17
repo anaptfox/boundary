@@ -1,11 +1,13 @@
 import {
-  formatDuplicateBoundaryInstanceMessage,
   isPortableSchema,
-  readForeignProvenance,
   type PortableSchema,
   type SchemaCompilation,
 } from "@foxworth/boundary/program";
-import { compileSchema } from "#program/internal";
+import {
+  compileSchema,
+  formatDuplicateBoundaryInstanceMessage,
+  readForeignProvenance,
+} from "#program/internal";
 import { HostError } from "./errors";
 import type { CompileInteractionsOptions, SchemaAdapter } from "./types";
 

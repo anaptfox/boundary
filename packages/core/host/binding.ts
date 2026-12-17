@@ -17,7 +17,8 @@ import {
   type SnapshottedAuditSink,
   type TapTiming,
 } from "./seam-tap";
-import { createCatalog, createProgram, hashJson, stampDiagnosticProvenance, type CatalogEntry, type JsonObject } from "@foxworth/boundary/program";
+import { createCatalog, createProgram, hashJson, type CatalogEntry, type JsonObject } from "@foxworth/boundary/program";
+import { stampDiagnosticProvenance } from "#program/internal";
 import { compareUtf8 } from "#program/internal";
 import { HostError } from "./errors";
 import { metadataForInstallation } from "./install";

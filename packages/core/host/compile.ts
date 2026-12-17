@@ -1,4 +1,5 @@
-import { composePrograms, createInteractionDescriptor, createProgram, diffPrograms, portableSchema, stampDiagnosticProvenance, type JsonObject, type PortableSchema, type Program } from "@foxworth/boundary/program";
+import { composePrograms, createInteractionDescriptor, createProgram, diffPrograms, portableSchema, type JsonObject, type PortableSchema, type Program } from "@foxworth/boundary/program";
+import { stampDiagnosticProvenance } from "#program/internal";
 import { declaredErrorSchema, isInteractionDefinition } from "./definitions";
 import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import type { AnyInteractionDefinition, CompileInteractionsOptions, CompiledInteractions, InteractionDefinitions, InteractionHandle, InteractionLowering, SchemaAdapter } from "./types";

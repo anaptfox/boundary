@@ -1,14 +1,9 @@
 import {
-  DIAGNOSTIC_PROVENANCE_SYMBOL,
   formatDuplicateBoundaryInstanceMessage,
-  LOCAL_INSTANCE_ID,
   readForeignProvenance,
   stampDiagnosticProvenance,
-} from "@foxworth/boundary/program";
+} from "#program/internal";
 import { controlError, type ControlDiagnosticCode, type ControlError } from "./errors";
-
-export const INSTANCE_DIAGNOSTIC_SYMBOL = DIAGNOSTIC_PROVENANCE_SYMBOL;
-export { LOCAL_INSTANCE_ID };
 
 export type InstanceDiagnosticKind = "ControlRequester" | "ResolvedControl";
 

@@ -2,13 +2,12 @@ import {
   cloneJson,
   isSha256Digest,
   normalizeJson,
-  stampDiagnosticProvenance,
   validatePortableSchema,
   type JsonSchema,
   type JsonValue,
   type Sha256Digest,
 } from "@foxworth/boundary/program";
-import { exactObject } from "#program/internal";
+import { exactObject, stampDiagnosticProvenance } from "#program/internal";
 import { metadataForCompiled, metadataForHandle } from "./compile";
 import { HostError, InteractionFault, rejectWithForeignInstanceCheck } from "./errors";
 import type {

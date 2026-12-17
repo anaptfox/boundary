@@ -164,7 +164,7 @@ function rejectionFromError(
  */
 export function rejectionToError(
   rejection: Extract<HandoffRejection, { readonly kind: "protocol" }>,
-  options: Readonly<{ httpStatus?: 400 | 409 }> = {},
+  options: Readonly<{ httpStatus?: 400 | 404 | 409 | 413 }> = {},
 ): RemoteProtocolRejection {
   return new RemoteProtocolRejection({
     code: rejection.code,

@@ -1,4 +1,5 @@
-import { createProgram, hashJson, stampDiagnosticProvenance, type JsonObject } from "@foxworth/boundary/program";
+import { createProgram, hashJson, type JsonObject } from "@foxworth/boundary/program";
+import { stampDiagnosticProvenance } from "#program/internal";
 import { compareUtf8 } from "#program/internal";
 import {
   metadataForCompiled,

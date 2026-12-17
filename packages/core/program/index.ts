@@ -171,13 +171,3 @@ export {
 export type { ProjectionPresentation, PresentedInteraction, InteractionPresentationOverride } from "./presentation";
 export { bindingDescriptions, type BindingInteractionDescription } from "./binding-description";
 export { isInvocationFaultLegal } from "./invocation-fault";
-export {
-  DIAGNOSTIC_PROVENANCE_SYMBOL,
-  LOCAL_BOUNDARY_VERSION,
-  LOCAL_INSTANCE_ID,
-  formatDuplicateBoundaryInstanceMessage,
-  readForeignProvenance,
-  recordDiagnosticProvenance,
-  stampDiagnosticProvenance,
-  type DiagnosticProvenance,
-} from "./instance-diagnostic";

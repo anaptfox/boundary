@@ -61,7 +61,13 @@ function uniqueSorted(values: readonly string[]): readonly string[] {
 }
 
 function isEarlyExitOutcome(outcome: FootprintOutcomeHint | undefined): boolean {
-  return outcome !== undefined && (outcome.kind === "denied" || outcome.kind === "declared-error" || outcome.kind === "fault");
+  return (
+    outcome !== undefined &&
+    (outcome.kind === "proposed" ||
+      outcome.kind === "denied" ||
+      outcome.kind === "declared-error" ||
+      outcome.kind === "fault")
+  );
 }
 
 /**

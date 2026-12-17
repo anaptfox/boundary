@@ -1,11 +1,11 @@
 import {
   createCatalog,
   hashJson,
-  stampDiagnosticProvenance,
   type CatalogEntry,
   type JsonObject,
   type JsonValue,
 } from "@foxworth/boundary/program";
+import { stampDiagnosticProvenance } from "#program/internal";
 import {
   metadataForCompiled,
   metadataForHandle,

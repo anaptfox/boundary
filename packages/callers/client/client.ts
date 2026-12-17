@@ -171,7 +171,8 @@ export function createProjectionClient(transport: ClientTransport): ProjectionCl
       interactionId,
       mode,
       input,
-      ...(requestMeta === undefined ? [] : [{ requestMeta }]),
+      undefined,
+      requestMeta === undefined ? undefined : { requestMeta },
     );
     let raw: unknown;
     try {

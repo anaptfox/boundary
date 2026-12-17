@@ -318,10 +318,6 @@ fn conflict_rule_and_diagnostic_codes_match_reviewed_vector() -> Result<(), Box<
         HandoffDiagnosticCode::InvalidOutcome.wire_code(),
         "INVALID_OUTCOME"
     );
-    assert_eq!(
-        HandoffDiagnosticCode::InvalidEnvelope.wire_code(),
-        "INVALID_INVOCATION"
-    );
     Ok(())
 }
 
