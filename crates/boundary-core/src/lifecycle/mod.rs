@@ -3,6 +3,7 @@
 mod artifact;
 mod authorized;
 mod binding;
+mod builder;
 mod compiled;
 mod drafts;
 mod identity;
@@ -15,6 +16,7 @@ pub use authorized::{
     AuthorizedBound, AuthorizedCaller, Authorizer, AuthorizerFn, authorize_fn, bind_authorized,
 };
 pub(crate) use binding::PortableInvocationOutcome;
+pub use builder::{HostBuildError, HostBuilder, Module, NativeHost, handle, selected_interactions};
 // Shared between sibling lifecycle modules; not public API.
 pub use binding::{
     Admission, AdmissionDecision, AdmissionRequest, AdmitAll, BindResult, Binding,

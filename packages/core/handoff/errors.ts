@@ -39,25 +39,10 @@ export class HandoffError extends BoundaryErrorBase {
   }
 }
 
-export function failHandoffWithIssues(
-  code: HandoffDiagnosticCode,
-  path: string,
-  message: string,
-  issues: readonly HandoffValidationIssue[],
-): never {
-  throw new HandoffError(code, path, message, { issues });
+export function manifestError(path: string, message: string, cause?: unknown): HandoffError {
+  return new HandoffError("INVALID_MANIFEST", path, message, { cause });
 }
 
-export function failHandoff(
-  code: HandoffDiagnosticCode,
-  path: string,
-  message: string,
-  cause?: unknown,
-): never {
-  throw new HandoffError(
-    code,
-    path,
-    message,
-    cause === undefined ? {} : { cause },
-  );
+export function outcomeError(path: string, message: string): HandoffError {
+  return new HandoffError("INVALID_OUTCOME", path, message);
 }

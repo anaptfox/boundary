@@ -42,14 +42,6 @@ export type ProjectionResolution = Readonly<{
   interactions: ReadonlyMap<string, ResolvedProjectionInteraction>;
 }>;
 
-function fail(
-  code: ConstructorParameters<typeof AdapterError>[0],
-  path: string,
-  message: string,
-): never {
-  throw new AdapterError(code, path, message);
-}
-
 export function interactionKey(interactionId: string, mode: InteractionMode): string {
   return `${interactionId}\u0000${mode}`;
 }
@@ -61,27 +53,27 @@ export function snapshotProjectedHandle<
   Handle extends AnyProjectedInteractionHandle,
 >(value: Handle, path = "interaction"): Handle {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return fail("INVALID_DECLARATION", path, "a projected interaction handle is required");
+    throw new AdapterError("INVALID_DECLARATION", path, "a projected interaction handle is required");
   }
   if (projectedHandles.has(value)) {
     return value;
   }
   const owned = snapshotJson(value, {
     path,
-    fail: (failure) => fail("INVALID_DECLARATION", failure.path, failure.message),
+    error: (failure) => new AdapterError("INVALID_DECLARATION", failure.path, failure.message),
   }) as JsonObject;
   const interactionId = owned.interactionId;
   const contractDigest = owned.contractDigest;
   const inputArity = owned.inputArity;
   const modes = owned.modes;
   if (!isInteractionId(interactionId)) {
-    return fail("INVALID_DECLARATION", `${path}.interactionId`, "interactionId is invalid");
+    throw new AdapterError("INVALID_DECLARATION", `${path}.interactionId`, "interactionId is invalid");
   }
   if (!isSha256Digest(contractDigest)) {
-    return fail("INVALID_DECLARATION", `${path}.contractDigest`, "contractDigest is invalid");
+    throw new AdapterError("INVALID_DECLARATION", `${path}.contractDigest`, "contractDigest is invalid");
   }
   if (inputArity !== 0 && inputArity !== 1) {
-    return fail("INVALID_DECLARATION", `${path}.inputArity`, "inputArity must be 0 or 1");
+    throw new AdapterError("INVALID_DECLARATION", `${path}.inputArity`, "inputArity must be 0 or 1");
   }
   if (
     !Array.isArray(modes) ||
@@ -89,7 +81,7 @@ export function snapshotProjectedHandle<
     modes.some((mode) => mode !== "direct" && mode !== "request") ||
     new Set(modes).size !== modes.length
   ) {
-    return fail("INVALID_DECLARATION", `${path}.modes`, "modes must be a non-empty unique direct/request list");
+    throw new AdapterError("INVALID_DECLARATION", `${path}.modes`, "modes must be a non-empty unique direct/request list");
   }
   const snapshot = Object.freeze({
     interactionId,
@@ -108,12 +100,12 @@ export function modeForHandle(
 ): InteractionMode {
   if (requested !== undefined) {
     if (!handle.modes.includes(requested)) {
-      return fail("INTERACTION_NOT_EXPOSED", path, `${requested} mode is not selected by this handle`);
+      throw new AdapterError("INTERACTION_NOT_EXPOSED", path, `${requested} mode is not selected by this handle`);
     }
     return requested;
   }
   if (handle.modes.length !== 1) {
-    return fail("INVALID_DECLARATION", path, "mode is required when a handle exposes both direct and request");
+    throw new AdapterError("INVALID_DECLARATION", path, "mode is required when a handle exposes both direct and request");
   }
   return handle.modes[0]!;
 }
@@ -131,20 +123,20 @@ export async function compileBindingResolution(
   for (const [index, declaration] of selected.entries()) {
     const handle = snapshotProjectedHandle(declaration.handle, `interactions[${index}].handle`);
     if (!handle.modes.includes(declaration.mode)) {
-      fail("INTERACTION_NOT_EXPOSED", `interactions[${index}].mode`, "mode is absent from the projected handle");
+      throw new AdapterError("INTERACTION_NOT_EXPOSED", `interactions[${index}].mode`, "mode is absent from the projected handle");
     }
     const description = descriptions.find(
       (candidate) => candidate.interactionId === handle.interactionId && candidate.mode === declaration.mode,
     );
     if (!description) {
-      fail("INTERACTION_NOT_EXPOSED", `interactions[${index}]`, `${handle.interactionId} ${declaration.mode} is absent from this Binding`);
+      throw new AdapterError("INTERACTION_NOT_EXPOSED", `interactions[${index}]`, `${handle.interactionId} ${declaration.mode} is absent from this Binding`);
     }
     const { expected: expectedDescriptor, actual: actualDescriptor, ...binding } = description;
     if (
       handle.contractDigest !== binding.expectedContractDigest ||
       handle.inputArity !== binding.inputArity
     ) {
-      fail("STALE_REFERENCE", `interactions[${index}]`, "projected handle does not match the Binding's expected contract and arity");
+      throw new AdapterError("STALE_REFERENCE", `interactions[${index}]`, "projected handle does not match the Binding's expected contract and arity");
     }
     const key = interactionKey(handle.interactionId, declaration.mode);
     if (interactions.has(key)) {
@@ -169,7 +161,7 @@ export async function compileProjectionResolution(
   }>[],
 ): Promise<ProjectionResolution> {
   if (!projection || typeof projection !== "object" || !projection.manifest) {
-    return fail("INVALID_DECLARATION", "projection", "an authentic Projection is required");
+    throw new AdapterError("INVALID_DECLARATION", "projection", "an authentic Projection is required");
   }
   const descriptors = new Map(
     projection.program.interactions.map((descriptor) => [descriptor.contract.id, descriptor]),
@@ -181,7 +173,7 @@ export async function compileProjectionResolution(
   const interactions = new Map<string, ResolvedProjectionInteraction>();
   for (const [index, declaration] of selected.entries()) {
     if (!authenticHandles.has(declaration.handle)) {
-      fail("INVALID_DECLARATION", `interactions[${index}].handle`, "handle must belong to this Projection");
+      throw new AdapterError("INVALID_DECLARATION", `interactions[${index}].handle`, "handle must belong to this Projection");
     }
     const handle = snapshotProjectedHandle(declaration.handle, `interactions[${index}].handle`);
     const interaction = projectionInteractions.get(handle.interactionId);
@@ -193,7 +185,7 @@ export async function compileProjectionResolution(
       interaction.inputArity !== handle.inputArity ||
       !interaction.modes.includes(declaration.mode)
     ) {
-      fail("INTERACTION_NOT_EXPOSED", `interactions[${index}]`, "handle and mode are absent from this Projection");
+      throw new AdapterError("INTERACTION_NOT_EXPOSED", `interactions[${index}]`, "handle and mode are absent from this Projection");
     }
     const key = interactionKey(handle.interactionId, declaration.mode);
     if (interactions.has(key)) {

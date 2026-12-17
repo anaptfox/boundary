@@ -1,5 +1,5 @@
 import { metadataForHandle } from "./compiled-state";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import type { ProjectedInteractionHandle, ProjectionInteraction } from "./types";
 
 export const PROJECTION_DOMAIN = "boundary.projection/v1";
@@ -28,7 +28,7 @@ export const projectedHandleMetadata = new WeakMap<
 
 export function metadataForProjection(value: unknown): ProjectionMetadata {
   if (value === null || typeof value !== "object") {
-    return failHost(
+    throw new HostError(
       "INVALID_PROJECTION",
       "projection",
       "an authentic Projection value is required",
@@ -36,7 +36,7 @@ export function metadataForProjection(value: unknown): ProjectionMetadata {
   }
   const metadata = projectionMetadata.get(value);
   if (!metadata) {
-    return failHost(
+    throw new HostError(
       "INVALID_PROJECTION",
       "projection",
       "an authentic Projection value is required",

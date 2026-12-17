@@ -5,6 +5,7 @@ import { createProtocolHandler } from "../../packages/adapters/http/protocol";
 import {
   createControlCapabilities,
   createControlReader,
+  createControlRequester,
   digestControlRealization,
   normalizePublicProposal,
   type ControlHook,
@@ -108,6 +109,23 @@ function host(): ControlHost<Context> {
 }
 
 describe("Control capabilities", () => {
+  it("constructs a requester with a proposal writer and no executor or admin policy", async () => {
+    const journal = new MemoryJournal();
+    const requester = createControlRequester({
+      policy: { identify: allow.identify, request: allow.request },
+      journal: {
+        nextId: journal.nextId.bind(journal),
+        createProposal: journal.createProposal.bind(journal),
+      },
+      clock: new TestClock(100),
+    }, host());
+    const proposal = await requester.request({
+      actor: { id: "requester" }, context: { tenant: "article-1" }, target, input: { body: "Draft" },
+    });
+    expect(await journal.getProposal(proposal.id)).toMatchObject({ requestedBy: "requester" });
+    expect(Object.keys(requester)).toEqual(["request"]);
+  });
+
   it("separates request, observation, and administration while preserving lifecycle", async () => {
     const journal = new MemoryJournal();
     const capabilities = createControlCapabilities(
@@ -167,6 +185,13 @@ describe("Control capabilities", () => {
       value: { published: "Ship it" },
       receipt: { version: 1, installationId: target.installationId },
     });
+
+    const key = { id: proposal.id, proposalDigest: proposal.proposalDigest };
+    const lookup = capabilities.reader.status(key);
+    key.proposalDigest = digest("0");
+    await expect(lookup).resolves.toMatchObject({ receipt: { proposalDigest: proposal.proposalDigest } });
+    await expect(capabilities.reader.status(key)).rejects.toMatchObject({ code: "CONTROL_UNKNOWN_PROPOSAL" });
+    await expect(capabilities.reader.status(proposal.id)).resolves.toMatchObject({ proposal });
 
     const hostileJournal = new Proxy(journal, {
       get(source, property) {

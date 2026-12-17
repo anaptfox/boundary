@@ -71,10 +71,11 @@ function valueTypeMatches(type: string, value: JsonValue): boolean {
   }
 }
 
+// The tuple lets ScriptC 0.6 validate heterogeneous nested JSON without
+// specializing the recursive validator to the first literal shape.
 function valueIssues(
   compiled: CompiledSchema,
-  value: JsonValue,
-  path: string,
+  ...[value, path]: [value: JsonValue, path: string]
 ): SchemaValueIssue[] {
   const { schema } = compiled;
   const issues: SchemaValueIssue[] = [];

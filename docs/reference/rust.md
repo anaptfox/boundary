@@ -230,6 +230,33 @@ pins the Projection's expected selected Program and the Installation's actual
 selected Program independently. It never exposes a partial Caller and never
 follows a replacement Installation.
 
+For a native host that wants the same checks with less assembly, `Module` builds
+the audience's typed selection and `HostBuilder` installs the selected direct
+and request realizations before binding them atomically:
+
+```rust
+let selection = Module::new()
+    .direct("receipt", &receipt_interaction)?
+    .request("save", &save_interaction)?
+    .project()?;
+let host = HostBuilder::new(InstallationId::new("lists:host:1")?)
+    .contribute(direct_realization(&receipt_interaction, receipt_id, receipt_reader))
+    .contribute(identified_request_realization(
+        &save_interaction,
+        save_request_id,
+        request_identity,
+        save_requester,
+    ))
+    .build(&selection, admit_all())?;
+let receipt = handle(&selection, "receipt", &receipt_interaction)?;
+let saved = host.binding().caller().call(&context, &receipt, receipt_input).await?;
+```
+
+The request contribution still needs its explicit control identity and preview
+schema. `HostBuilder` delegates to the existing atomic `install` and `bind`
+paths; it does not invent a request realization or share handler state between
+hosts. The focused consumer example is `crates/boundary-core/tests/native_builder.rs`.
+
 Only the host-held controller can revoke the live Binding; code receiving the
 Binding cannot. Its serializable version 1 manifest pins the
 Projection, Installation, expected and actual contract identities, modes,
@@ -287,6 +314,16 @@ is the `{ code, details }` error envelope itself and declares exactly the
 `errorSchema` TypeScript builds from `errors`; see the
 [`boundary-macros` README](../../crates/boundary-macros/README.md). `NoError` remains the uninhabited choice for interactions
 without declared failures.
+
+```rust
+#[derive(Debug, Serialize, Deserialize, JsonSchema, Fault)]
+#[serde(tag = "code", content = "details")]
+enum TodoError {
+    #[fault(code = "item_not_found")]
+    #[serde(rename = "item_not_found")]
+    ItemNotFound { id: String },
+}
+```
 
 ## Portable seams
 

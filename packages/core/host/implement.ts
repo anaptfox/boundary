@@ -1,5 +1,5 @@
 import { snapshotDefinitions } from "./definition-snapshot";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import type {
   AnyInteractionDefinition,
   ImplementationMap,
@@ -36,7 +36,7 @@ export function implementInteractions<
     typeof implementations !== "object" ||
     Array.isArray(implementations)
   ) {
-    return failHost(
+    throw new HostError(
       "INVALID_IMPLEMENTATION",
       "implementations",
       "implementations must be a plain closed record",
@@ -46,7 +46,7 @@ export function implementInteractions<
   const definitionKeys = Object.keys(snapshot);
   const invalidKey = implementationKeys.find((key) => typeof key !== "string");
   if (invalidKey !== undefined) {
-    failHost(
+    throw new HostError(
       "INVALID_IMPLEMENTATION",
       "implementations",
       "implementation keys must be strings",
@@ -56,7 +56,7 @@ export function implementInteractions<
   const missing = definitionKeys.filter((key) => !actualKeys.includes(key));
   const extra = actualKeys.filter((key) => !definitionKeys.includes(key));
   if (missing.length > 0 || extra.length > 0) {
-    failHost(
+    throw new HostError(
       "IMPLEMENTATION_COVERAGE_MISMATCH",
       "implementations",
       `implementation coverage mismatch (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"})`,
@@ -66,14 +66,14 @@ export function implementInteractions<
   for (const key of definitionKeys) {
     const descriptor = Object.getOwnPropertyDescriptor(implementations, key);
     if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
-      failHost(
+      throw new HostError(
         "INVALID_IMPLEMENTATION",
         `implementations.${key}`,
         "implementations must be enumerable data properties",
       );
     }
     if (typeof descriptor.value !== "function") {
-      failHost(
+      throw new HostError(
         "INVALID_IMPLEMENTATION",
         `implementations.${key}`,
         "each interaction implementation must be a function",
@@ -96,7 +96,7 @@ export function metadataForImplementations(
   value: unknown,
 ): ImplementationMetadata {
   if (value === null || typeof value !== "object") {
-    return failHost(
+    throw new HostError(
       "FOREIGN_IMPLEMENTATIONS",
       "implementations",
       "an authentic InteractionImplementations value is required",
@@ -104,7 +104,7 @@ export function metadataForImplementations(
   }
   const metadata = implementationMetadata.get(value);
   if (!metadata) {
-    return failHost(
+    throw new HostError(
       "FOREIGN_IMPLEMENTATIONS",
       "implementations",
       "an authentic InteractionImplementations value is required",

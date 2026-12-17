@@ -3,7 +3,7 @@ import { type InvocationCoordinator } from "./coordination";
 import { snapshotObserver, type InvocationObserver } from "./observation";
 import { createCatalog, createProgram, hashJson, type CatalogEntry, type JsonObject } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import { metadataForInstallation } from "./install";
 import { metadataForProjection } from "./projection";
 import type { Admission, BindResult, BindingController, BindingInvocation, InteractionInstallation, InteractionMode, Projection, ProjectionBinding, ProjectionBindingManifest, ProjectionBindingInteraction, ProjectionSelections, ResolvedBindingMode, ResolvedBindingInteraction, UnrealizedIssue } from "./types";
@@ -19,7 +19,7 @@ export function assertProjectionBinding(value: unknown): void {
     typeof value !== "object" ||
     !bindingMetadata.has(value)
   ) {
-    failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       "binding",
       "an authentic successful ProjectionBinding is required",
@@ -48,7 +48,7 @@ export function bindProjection<
     throw new TypeError("Binding coordinator must be a function");
   }
   if (typeof admission !== "function") {
-    return failHost(
+    throw new HostError(
       "INVALID_ADMISSION",
       "bindProjection.admit",
       "Binding requires an explicit admission function",
@@ -119,7 +119,7 @@ export function restrictBinding<
   const admission = options.admit;
   const projectionMeta = metadataForProjection(projection);
   if (typeof admission !== "function") {
-    return failHost(
+    throw new HostError(
       "INVALID_ADMISSION", "restrictBinding.admit",
       "Binding requires an explicit admission function",
     );
@@ -315,7 +315,7 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
         typeof invocation !== "object" ||
         (invocation.mode !== "direct" && invocation.mode !== "request")
       ) {
-        return failHost(
+        throw new HostError(
           "INVALID_INVOCATION",
           "invocation",
           "raw invocation requires a resolved interaction, mode, and input",
@@ -400,5 +400,5 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
       interactionId: entry.interaction.interactionId,
     });
   }
-  return Object.freeze({ status: "bound", binding, controller }) as never;
+  return Object.freeze({ status: "bound", binding, controller });
 }

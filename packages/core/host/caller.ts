@@ -1,3 +1,4 @@
+import { outcomeRecord } from "./caller-outcomes";
 import { restoreDeclaredInteractionError } from "./definitions";
 import { InteractionFault } from "./errors";
 import { metadataForProjectedHandle } from "./projection";
@@ -5,18 +6,9 @@ import type { ProjectedInteractionHandle, ProjectionBinding, RawInvocationOutcom
 import { BindingMetadata, bindingMetadata } from "./binding-state";
 import { rawInvoke } from "./dispatch";
 
-function outcomeRecord(raw: RawInvocationOutcome) {
-  const result = raw.result;
-  if (result.kind === "returned") return Object.freeze({ kind: "ok", value: result.value, certainty: "completed" });
-  if (result.kind === "proposed") return Object.freeze({ kind: "ok", proposal: result.proposal, certainty: "completed" });
-  if (result.kind === "declared-error") return Object.freeze({ ...result, certainty: "completed" });
-  if (result.kind === "denied") return Object.freeze({ kind: "denied", certainty: "not-started" });
-  return Object.freeze({ kind: "fault", cause: result.cause, certainty: raw.certainty === "completed" ? "unknown" : raw.certainty, message: "interaction invocation failed" });
-}
-
-function throwTyped(outcome: RawInvocationOutcome): never {
+function invocationError(outcome: RawInvocationOutcome): Error {
   if (outcome.result.kind === "declared-error") {
-    throw restoreDeclaredInteractionError(
+    return restoreDeclaredInteractionError(
       outcome.interactionId,
       outcome.expectedContractDigest,
       outcome.result.code,
@@ -24,7 +16,7 @@ function throwTyped(outcome: RawInvocationOutcome): never {
     );
   }
   if (outcome.result.kind === "denied") {
-    throw new InteractionFault(
+    return new InteractionFault(
       "denied",
       "not-started",
       "interaction admission was denied",
@@ -45,7 +37,7 @@ function throwTyped(outcome: RawInvocationOutcome): never {
   // A fault's certainty passes through unchanged. Collapsing `not-completed`
   // into `not-started` would claim the effect never began when the
   // dispatcher proved only that it did not finish.
-  throw new InteractionFault(
+  return new InteractionFault(
     cause,
     outcome.certainty === "completed" ? "unknown" : outcome.certainty,
     "interaction invocation failed",
@@ -92,7 +84,7 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
         context as Context,
       );
       if (outcome.result.kind === "returned") return outcome.result.value;
-      return throwTyped(outcome);
+      throw invocationError(outcome);
     },
     async callRaw(
       interaction: ResolvedBindingInteraction,
@@ -120,7 +112,7 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
         const context = (zeroArity ? args[0] : args[1]) as Context;
         const outcome = await rawInvoke(binding, resolved, "direct", input, context);
         if (outcome.result.kind === "returned") return outcome.result.value;
-        return throwTyped(outcome);
+        throw invocationError(outcome);
       },
     });
     Object.defineProperty(tryDirect, alias, {
@@ -169,7 +161,7 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
         context as Context,
       );
       if (outcome.result.kind === "proposed") return outcome.result.proposal;
-      return throwTyped(outcome);
+      throw invocationError(outcome);
     };
     caller.requestRaw = async (
       interaction: ResolvedBindingInteraction,
@@ -194,7 +186,7 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
           const context = (zeroArity ? args[0] : args[1]) as Context;
           const outcome = await rawInvoke(binding, resolved, "request", input, context);
           if (outcome.result.kind === "proposed") return outcome.result.proposal;
-          return throwTyped(outcome);
+          throw invocationError(outcome);
         },
       });
       Object.defineProperty(tryRequests, alias, {

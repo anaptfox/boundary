@@ -1,6 +1,6 @@
 // Loaded by plugin workers as plain TypeScript: relative imports carry extensions
 // and nothing here may depend on SDK internals.
-import { atom, descriptor, fail, identifier, name, optionalDescriptor, type Atom, type Form } from "./component-wat.ts";
+import { atom, descriptor, identifier, inspectionError, name, optionalDescriptor, type Atom, type Form } from "./component-wat.ts";
 
 type Kind = "type" | "func" | "instance" | "component" | "value" |
   "core-type" | "core-func" | "core-instance" | "core-module" | "core-table" |
@@ -25,11 +25,11 @@ class Scope {
   }
 
   add(kind: Kind, form: Form, entry: Entry): Entry {
-    if (entry.kind !== kind) fail(`expected ${kind}, received ${entry.kind}`);
+    if (entry.kind !== kind) throw inspectionError(`expected ${kind}, received ${entry.kind}`);
     const space: Space = this.spaces.get(kind) ?? { entries: [], names: new Map() };
     const id = identifier(form);
     if (id !== undefined) {
-      if (space.names.has(id)) fail(`duplicate printed ${kind} identifier ${id}`);
+      if (space.names.has(id)) throw inspectionError(`duplicate printed ${kind} identifier ${id}`);
       space.names.set(id, space.entries.length);
     }
     space.entries.push(entry);
@@ -42,7 +42,8 @@ class Scope {
     const index = reference?.startsWith("$") ? space?.names.get(reference)
       : reference !== undefined && /^\d+$/.test(reference) ? Number(reference) : undefined;
     const entry = index === undefined ? undefined : space?.entries[index];
-    return entry ?? fail(`unresolved ${kind} ${String(reference)}`);
+    if (entry === undefined) throw inspectionError(`unresolved ${kind} ${String(reference)}`);
+    return entry;
   }
 
   outer(reference: string | undefined): Scope {
@@ -57,7 +58,7 @@ class Scope {
       for (let count = Number(reference); count > 0 && scope !== undefined; count--) scope = scope.parent;
       if (scope !== undefined) return scope;
     }
-    return fail(`unresolved outer scope ${String(reference)}`);
+    throw inspectionError(`unresolved outer scope ${String(reference)}`);
   }
 }
 
@@ -71,7 +72,7 @@ function isKind(value: string | undefined): value is Kind {
 function kind(form: Form, core = false): Kind {
   const first = atom(form[0]);
   const value = first === "core" ? `core-${atom(form[1])}` : core ? `core-${first}` : first;
-  if (!isKind(value)) fail(`unsupported printed entity kind ${String(value)}`);
+  if (!isKind(value)) throw inspectionError(`unsupported printed entity kind ${String(value)}`);
   return value;
 }
 
@@ -81,19 +82,19 @@ function reference(form: Form): string | undefined {
 }
 
 function put(map: Map<string, Entry>, key: string, entry: Entry): void {
-  if (map.has(key)) fail(`duplicate printed import or export ${key}`);
+  if (map.has(key)) throw inspectionError(`duplicate printed import or export ${key}`);
   map.set(key, entry);
 }
 
 function shape(entry: Entry, expected: string): Scope {
-  if (entry.definition !== expected || entry.shape === undefined) fail(`expected ${expected} type shape`);
+  if (entry.definition !== expected || entry.shape === undefined) throw inspectionError(`expected ${expected} type shape`);
   return entry.shape;
 }
 
 function member(instance: Entry, key: string, expected: Kind): Entry {
   const entry = instance.shape?.exports.get(key);
-  if (entry === undefined) fail(`instance has no export ${key}`);
-  if (entry.kind !== expected) fail(`instance export ${key} is ${entry.kind}, expected ${expected}`);
+  if (entry === undefined) throw inspectionError(`instance has no export ${key}`);
+  if (entry.kind !== expected) throw inspectionError(`instance export ${key} is ${entry.kind}, expected ${expected}`);
   return entry;
 }
 
@@ -102,7 +103,7 @@ function typed(scope: Scope, form: Form): Entry {
   const entityKind = kind(form);
   const body = optionalDescriptor(form);
   if (entityKind === "type") {
-    if (body === undefined) fail("missing imported or exported type bound");
+    if (body === undefined) throw inspectionError("missing imported or exported type bound");
     if (atom(body[0]) === "eq") {
       const source = scope.get("type", atom(body[1]));
       // A type bound creates a distinct type identity. Aliasing that identity
@@ -110,13 +111,13 @@ function typed(scope: Scope, form: Form): Entry {
       return { ...source, source };
     }
     if (atom(body[0]) === "sub" && atom(body[1]) === "resource") return { kind: "type", definition: "resource" };
-    return fail("unsupported imported or exported type bound");
+    throw inspectionError("unsupported imported or exported type bound");
   }
   if (entityKind === "value") return { kind: entityKind };
-  if (body === undefined || atom(body[0]) !== "type") fail(`missing ${entityKind} type reference`);
+  if (body === undefined || atom(body[0]) !== "type") throw inspectionError(`missing ${entityKind} type reference`);
   const type = scope.get(entityKind === "core-module" ? "core-type" : "type", atom(body[1]));
   const expected = entityKind === "core-module" ? "module" : entityKind;
-  if (type.definition !== expected) fail(`expected ${expected} type, received ${String(type.definition)}`);
+  if (type.definition !== expected) throw inspectionError(`expected ${expected} type, received ${String(type.definition)}`);
   return { kind: entityKind, definition: expected, shape: type.shape, type };
 }
 
@@ -168,16 +169,16 @@ function alias(scope: Scope, form: Form, core = false): void {
   const targetKind = kind(target, core);
   let entry: Entry;
   if (atom(form[1]) === "outer") {
-    if (!["type", "component", "core-type", "core-module"].includes(targetKind)) fail("invalid outer alias kind");
+    if (!["type", "component", "core-type", "core-module"].includes(targetKind)) throw inspectionError("invalid outer alias kind");
     const outer = scope.outer(atom(form[2]));
     entry = outer.get(targetKind, atom(form[3]));
   } else if (atom(form[1]) === "export") {
-    if (!["type", "func", "instance", "component", "value", "core-module"].includes(targetKind)) fail("invalid instance alias kind");
+    if (!["type", "func", "instance", "component", "value", "core-module"].includes(targetKind)) throw inspectionError("invalid instance alias kind");
     entry = member(scope.get("instance", atom(form[2])), name(form), targetKind);
   } else if (atom(form[1]) === "core" && atom(form[2]) === "export") {
-    if (!["core-func", "core-table", "core-memory", "core-global", "core-tag"].includes(targetKind)) fail("invalid core instance alias kind");
+    if (!["core-func", "core-table", "core-memory", "core-global", "core-tag"].includes(targetKind)) throw inspectionError("invalid core instance alias kind");
     entry = member(scope.get("core-instance", atom(form[3])), name(form), targetKind);
-  } else return fail("unsupported printed alias");
+  } else throw inspectionError("unsupported printed alias");
   scope.add(targetKind, target, entry);
 }
 
@@ -190,14 +191,15 @@ function coreTypes(scope: Scope, form: Form): void {
 
 /** Match imported type identities to the actual argument's exported types. */
 function substitutions(expected: Entry, actual: Entry, replacements: Map<Entry, Entry>): void {
-  if (expected.kind !== actual.kind) fail(`instantiation argument is ${actual.kind}, expected ${expected.kind}`);
+  if (expected.kind !== actual.kind) throw inspectionError(`instantiation argument is ${actual.kind}, expected ${expected.kind}`);
   if (expected.kind === "type") replacements.set(expected, actual);
   // Only instance parameters register their exported type identities. Types
   // substitute as a whole; a component argument retains its declared shape.
   if (expected.kind === "instance" && expected.shape !== undefined) {
-    if (actual.shape === undefined) fail("unresolved instantiation argument shape");
+    if (actual.shape === undefined) throw inspectionError("unresolved instantiation argument shape");
     for (const [key, child] of expected.shape.exports) {
-      const supplied = actual.shape.exports.get(key) ?? fail(`instantiation argument has no export ${key}`);
+      const supplied = actual.shape.exports.get(key);
+      if (supplied === undefined) throw inspectionError(`instantiation argument has no export ${key}`);
       substitutions(child, supplied, replacements);
     }
   }
@@ -239,12 +241,13 @@ function instance(scope: Scope, form: Form, core = false): Entry {
   const statements = form.filter((item): item is Form => Array.isArray(item));
   const instantiate = statements.find((item) => atom(item[0]) === "instantiate");
   if (instantiate !== undefined) {
-    if (statements.length !== 1) fail("ambiguous printed instance definition");
+    if (statements.length !== 1) throw inspectionError("ambiguous printed instance definition");
     const component = scope.get(core ? "core-module" : "component", atom(instantiate[1]));
-    const definition = component.shape ?? fail("unresolved instantiated component or module shape");
+    const definition = component.shape;
+    if (definition === undefined) throw inspectionError("unresolved instantiated component or module shape");
     const args = new Map<string, Entry>();
     for (const item of instantiate.slice(2)) {
-      if (!Array.isArray(item) || atom(item[0]) !== "with") fail("unsupported instantiation argument");
+      if (!Array.isArray(item) || atom(item[0]) !== "with") throw inspectionError("unsupported instantiation argument");
       const target = descriptor(item);
       const entity = scope.get(kind(target, core), reference(target));
       put(args, name(item), entity);
@@ -252,11 +255,11 @@ function instance(scope: Scope, form: Form, core = false): Entry {
     const replacements = new Map<Entry, Entry>();
     for (const [key, expected] of definition.imports) {
       const actual = args.get(key);
-      if (actual === undefined || actual.kind !== expected.kind) fail(`unresolved instantiation argument ${key}`);
+      if (actual === undefined || actual.kind !== expected.kind) throw inspectionError(`unresolved instantiation argument ${key}`);
       substitutions(expected, actual, replacements);
     }
     for (const key of args.keys()) {
-      if (!definition.imports.has(key)) fail(`unknown instantiation argument ${key}`);
+      if (!definition.imports.has(key)) throw inspectionError(`unknown instantiation argument ${key}`);
     }
     // Imported eq types may be supplied with wider instance types. Follow the
     // actual identities, including their extra members, before reading aliases.
@@ -264,7 +267,7 @@ function instance(scope: Scope, form: Form, core = false): Entry {
   }
   const definition = new Scope();
   for (const item of statements) {
-    if (atom(item[0]) !== "export") fail("unsupported printed instance definition");
+    if (atom(item[0]) !== "export") throw inspectionError("unsupported printed instance definition");
     const target = descriptor(item);
     put(definition.exports, name(item), scope.get(kind(target, core), reference(target)));
   }
@@ -321,16 +324,17 @@ function project(form: Form, scope: Scope): Scope {
       put(scope.imports, name(item), entry);
     } else if (head === "export") {
       const targets = item.filter((entry): entry is Form => Array.isArray(entry) && !atom(entry[0])?.startsWith("@"));
-      const target = targets[0] ?? fail("missing printed export descriptor");
+      const target = targets[0];
+      if (target === undefined) throw inspectionError("missing printed export descriptor");
       // An export ascription changes its static shape; its single newly added
       // entity slot must use that shape, never the original entity's superset.
-      if (targets.length > 2) fail("ambiguous printed export descriptors");
+      if (targets.length > 2) throw inspectionError("ambiguous printed export descriptors");
       let entry = scope.typeContext ? typed(scope, target) : scope.get(kind(target), reference(target));
       const ascription = targets[1];
       if (ascription !== undefined) {
-        if (scope.typeContext) fail("unexpected type-context export ascription");
+        if (scope.typeContext) throw inspectionError("unexpected type-context export ascription");
         const ascribed = typed(scope, ascription);
-        if (ascribed.kind !== entry.kind) fail("export ascription kind mismatch");
+        if (ascribed.kind !== entry.kind) throw inspectionError("export ascription kind mismatch");
         entry = ascribed;
       }
       const exported = !scope.typeContext && entry.kind === "type" ? { ...entry, source: entry } : entry;
@@ -349,7 +353,7 @@ function project(form: Form, scope: Scope): Scope {
         scope.add(entityKind, item, { kind: entityKind, shape: coreModule(item, new Scope(scope, identifier(item))) });
       } else if (entityKind === "core-instance") scope.add(entityKind, item, instance(scope, item, true));
       else scope.add(entityKind, item, { kind: entityKind });
-    } else fail(`unsupported printed component declaration ${String(head)}`);
+    } else throw inspectionError(`unsupported printed component declaration ${String(head)}`);
   }
   return scope;
 }

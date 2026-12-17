@@ -40,6 +40,8 @@ import type {
   ControlCapabilities,
   ControlHost,
   ControlOptions,
+  ControlRequestOptions,
+  ProposalReference,
   ControlPart,
   ControlReader,
   ControlRecord,
@@ -61,7 +63,7 @@ const controlRequesters = new WeakMap<
   ControlRequester<unknown, unknown>["request"]
 >();
 
-function assertOptions<Actor>(options: ControlOptions<Actor>): void {
+function assertRequestOptions<Actor>(options: ControlRequestOptions<Actor>): void {
   if (!options || typeof options !== "object") {
     throw new TypeError("control options are required");
   }
@@ -74,6 +76,10 @@ function assertOptions<Actor>(options: ControlOptions<Actor>): void {
   if (!options.clock || typeof options.clock.now !== "function") {
     throw new TypeError("control clock is required");
   }
+}
+
+function assertOptions<Actor>(options: ControlOptions<Actor>): void {
+  assertRequestOptions(options);
   if (!options.executor?.owner?.trim()) {
     throw new TypeError("control executor owner is required");
   }
@@ -119,17 +125,21 @@ function runtimeFor<Actor, Context>(
 }
 
 export function createControlRequester<Actor, Context>(
-  options: ControlOptions<Actor>,
+  options: ControlRequestOptions<Actor>,
   host: ControlHost<Context>,
 ): ControlRequester<Actor, Context> {
-  const runtime = runtimeFor(options, host);
+  assertRequestOptions(options);
+  assertHost(host);
+  const runtime = Object.freeze({ journal: options.journal, policy: options.policy, clock: options.clock, host });
   const request = ((value: ControlRequest<Actor, Context>) =>
     publicControlAction(
       "CONTROL_INVALID_REALIZATION",
       "control.request",
       () => requestControl(runtime, value),
     )) as ControlRequester<Actor, Context>["request"];
-  const requester = Object.freeze({ request });
+  // Keep one object identity through ScriptC 0.6 native calls. A specialized
+  // record literal can be copied before the WeakMap lookup in the host.
+  const requester = Object.freeze(Object.assign({}, { request }));
   controlRequesters.set(
     requester,
     request as ControlRequester<unknown, unknown>["request"],
@@ -350,12 +360,20 @@ export function createControlReader(
         () => getRecord(options, scope, reference),
       );
     },
-    status(reference: Proposal | string) {
-      const proposalId = typeof reference === "string" ? reference : reference.id;
+    status(reference: ProposalReference | string) {
+      const byId = typeof reference === "string";
+      const proposalId = byId ? reference : reference.id;
+      const expected = byId ? undefined : reference.proposalDigest;
       return publicControlAction(
         "CONTROL_INVALID_RECORD",
         "control.reader.status",
-        () => statusControl(options.journal, proposalId, scope),
+        async () => {
+          const status = await statusControl(options.journal, proposalId, scope);
+          if (!byId && status.proposal.proposalDigest !== expected) {
+            throw controlError("CONTROL_UNKNOWN_PROPOSAL", "control.reader.status", "proposal was not found");
+          }
+          return status;
+        },
       );
     },
     page(query: import("./types").ControlPageQuery) {

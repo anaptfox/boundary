@@ -11,7 +11,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson, normalizeJson } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
-import { failHost } from "../errors";
+import { HostError } from "../errors";
 import {
   HOST_ARTIFACT_INVENTORY_PATH,
   assertHostArtifactSet,
@@ -26,7 +26,7 @@ import type {
 
 function destinationRoot(options: HostArtifactDestinationOptions): string {
   if (options === null || typeof options !== "object") {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT_DESTINATION",
       "options",
       "artifact destination options are required",
@@ -35,7 +35,7 @@ function destinationRoot(options: HostArtifactDestinationOptions): string {
   const value = options.destination;
   if (value instanceof URL) {
     if (value.protocol !== "file:") {
-      return failHost(
+      throw new HostError(
         "INVALID_ARTIFACT_DESTINATION",
         "destination",
         "artifact destinations must be filesystem paths or file URLs",
@@ -44,7 +44,7 @@ function destinationRoot(options: HostArtifactDestinationOptions): string {
     return fileURLToPath(value);
   }
   if (typeof value !== "string" || value.length === 0) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT_DESTINATION",
       "destination",
       "an explicit artifact destination is required",
@@ -65,7 +65,7 @@ async function pinnedDestinationRoot(
   try {
     const stat = await lstat(requested);
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      return failHost(
+      throw new HostError(
         "INVALID_ARTIFACT_DESTINATION",
         requested,
         "artifact destination must be a real directory, not a symlink",
@@ -81,7 +81,7 @@ async function pinnedDestinationRoot(
   while (true) {
     const parent = dirname(ancestor);
     if (parent === ancestor) {
-      return failHost(
+      throw new HostError(
         "INVALID_ARTIFACT_DESTINATION",
         requested,
         "artifact destination has no existing directory ancestor",
@@ -92,7 +92,7 @@ async function pinnedDestinationRoot(
     try {
       const stat = await lstat(ancestor);
       if (!stat.isDirectory() && !stat.isSymbolicLink()) {
-        return failHost(
+        throw new HostError(
           "INVALID_ARTIFACT_DESTINATION",
           ancestor,
           "artifact destination ancestor must be a directory",
@@ -108,7 +108,7 @@ async function pinnedDestinationRoot(
   await mkdir(pinned, { recursive: true });
   const stat = await lstat(pinned);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT_DESTINATION",
       pinned,
       "artifact destination changed while it was being created",
@@ -128,14 +128,14 @@ async function rejectManagedSymlinks(
     try {
       const stat = await lstat(current);
       if (stat.isSymbolicLink()) {
-        failHost(
+        throw new HostError(
           "INVALID_ARTIFACT_DESTINATION",
           managedPath,
           "managed artifact paths must not traverse symbolic links",
         );
       }
       if (index < parts.length - 1 && !stat.isDirectory()) {
-        failHost(
+        throw new HostError(
           "INVALID_ARTIFACT_DESTINATION",
           managedPath,
           "managed artifact parent must be a directory",
@@ -195,11 +195,11 @@ async function previousInventory(root: string): Promise<readonly string[]> {
   try {
     value = JSON.parse(new TextDecoder().decode(bytes));
   } catch (cause) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       HOST_ARTIFACT_INVENTORY_PATH,
       "existing host artifact inventory is not valid JSON",
-      cause,
+      { cause },
     );
   }
   if (
@@ -211,7 +211,7 @@ async function previousInventory(root: string): Promise<readonly string[]> {
     !Array.isArray((value as { files?: unknown }).files) ||
     !(value as { files: unknown[] }).files.every(validManagedPath)
   ) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       HOST_ARTIFACT_INVENTORY_PATH,
       "existing host artifact inventory is malformed",
@@ -219,7 +219,7 @@ async function previousInventory(root: string): Promise<readonly string[]> {
   }
   const files = (value as { files: string[] }).files;
   if (new Set(files).size !== files.length) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       HOST_ARTIFACT_INVENTORY_PATH,
       "existing host artifact inventory contains duplicate paths",
@@ -278,7 +278,7 @@ async function removeManagedFile(
   try {
     const stat = await lstat(path);
     if (!stat.isFile()) {
-      return failHost(
+      throw new HostError(
         "INVALID_ARTIFACT_DESTINATION",
         path,
         "an inventoried artifact path is not a file",

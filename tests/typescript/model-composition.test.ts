@@ -13,7 +13,7 @@ import { createProtocolHandler } from "../../packages/adapters/http/protocol";
 import { pinProjectionReferences } from "../../packages/callers/client/client";
 import { renderHostArtifacts } from "../../packages/core/host/build/index";
 import { stripTypeScriptTypes } from "node:module";
-import { createInteractionCacheScope, createInvocationState, mountRead, invalidateReadsForObservation, watchInteraction } from "../../packages/callers/client/index";
+import { invalidateReadsForChange, createInteractionCacheScope, createInvocationState, mountRead, invalidateReadsForObservation, watchInteraction } from "../../packages/callers/client/index";
 import type { InvocationObservation } from "../../packages/core/program/index";
 
 const laws = JSON.parse(readFileSync(new URL("../conformance/v1/composition.json", import.meta.url), "utf8"));
@@ -50,6 +50,7 @@ describe("interaction composition through public callers", () => {
     const compiled = compileInteractions(definitions);
     const all = projectAllDirect(compiled);
     let version = 1;
+    const written: string[] = [];
     const counts = { org1: 0, org2: 0, all: 0, billing: 0, unscoped: 0 };
     const installed = installInteractions(compiled, {
       installationId: "scoped:specs:1",
@@ -62,7 +63,7 @@ describe("interaction composition through public callers", () => {
         },
         listAll: () => { counts.all += 1; return `all:v${version}`; },
         billing: () => { counts.billing += 1; return "pro"; },
-        sync: () => { version += 1; return "synced"; },
+        sync: ({ orgId }) => { written.push(orgId); version += 1; return "synced"; },
         bulkRebuild: () => { version += 1; return "rebuilt"; },
       }),
     });
@@ -124,9 +125,34 @@ describe("interaction composition through public callers", () => {
     const stopQuiet1 = mountRead(quietClient, "specs.listByOrg", async () => { quietOrg1 += 1; }, quietScope, { orgId: "org-1" });
     const stopQuiet2 = mountRead(quietClient, "specs.listByOrg", async () => { quietOrg2 += 1; }, quietScope, { orgId: "org-2" });
     const quietSync = createInvocationState(quietClient, all.handles.sync, "direct", { scope: quietScope });
-    await quietSync.invoke({ specId: "spec-2", orgId: "org-1" });
+    const edit = { specId: "spec-2", orgId: "org-1" };
+    const pending = quietSync.invoke(edit);
+    edit.orgId = "org-2";
+    await pending;
+    expect(written.at(-1)).toBe("org-1");
     await expect.poll(() => quietOrg1).toBe(1);
     expect(quietOrg2).toBe(0);
+
+    edit.orgId = "org-1";
+    const unsubscribe = quietSync.subscribe(() => { edit.orgId = "org-2"; });
+    await quietSync.invoke(edit);
+    unsubscribe();
+    expect(written.at(-1)).toBe("org-1");
+    await expect.poll(() => quietOrg1).toBe(2);
+    edit.orgId = "org-1";
+    const refreshing = invalidateReadsForChange(quietClient, all.handles.sync, quietScope, edit);
+    edit.orgId = "org-2";
+    await refreshing;
+    expect([quietOrg1, quietOrg2]).toEqual([3, 0]);
+
+    const raw = quietClient.callRaw("specs.sync", edit);
+    edit.orgId = "org-1";
+    await raw;
+    expect(written.at(-1)).toBe("org-2");
+    await expect(quietSync.invoke({ ...edit, orgId: undefined } as never))
+      .rejects.toMatchObject({ code: "SCHEMA_MISMATCH" });
+    expect(quietSync.getSnapshot().phase).toBe("failed");
+    await expect(quietSync.invoke(edit)).resolves.toBe("synced");
 
     // Invalid input does not leak scoped footprints into observations.
     const invalidOutcome = await bound.binding.invoke({

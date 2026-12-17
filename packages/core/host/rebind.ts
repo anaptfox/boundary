@@ -1,5 +1,5 @@
 import { bindProjection } from "./binding";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import type { Admission, BindingController, InteractionInstallation, Projection, ProjectionBinding, ProjectionBindingManifest, ProjectionSelections, UnrealizedReport } from "./types";
 import type { InvocationCoordinator } from "./coordination";
 import type { InvocationObserver } from "./observation";
@@ -41,7 +41,7 @@ export function createBindingSlot<Handles extends Record<string, any>, Context>(
   const slot: BindingSlot<Handles, Context> = {
     get current() { return activeBinding; }, get projection() { return activeProjection; }, get manifest() { return activeBinding.manifest; }, get revoked() { return activeController.revoked; },
     revoke() { return activeController.revoke(); },
-    subscribe(listener) { if (typeof listener !== "function") return failHost("INVALID_INSTALLATION", "BindingSlot.subscribe", "listener must be a function"); listeners.add(listener); return () => listeners.delete(listener); },
+    subscribe(listener) { if (typeof listener !== "function") throw new HostError("INVALID_INSTALLATION", "BindingSlot.subscribe", "listener must be a function"); listeners.add(listener); return () => listeners.delete(listener); },
     rebind(installation, options) { return slot.rebindProjection(activeProjection, installation, options); },
     rebindProjection(nextProjection, installation, options) {
       const previousBindingDigest = activeBinding.manifest.bindingDigest;

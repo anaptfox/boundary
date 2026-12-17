@@ -27,11 +27,28 @@ Just as moving from arithmetic to algebra turns concrete calculations into symbo
 
 ---
 
+## Try a review with a lost reply
+
+An assistant requests a shortlist change. A reviewer approves it, the host saves it,
+and the approval reply disappears. What can the editor safely show?
+
+After installing the [workspace dependencies](#run-the-readme-example), run this example.
+
+```console
+pnpm exec tsx examples/concepts/typescript/checked-review/run.ts
+```
+
+Look for `writesBeforeApproval: 0`, an `unknown` delivery and one write. A read
+using the original proposal ID and digest finds the receipt. Only then does
+the app report `saved`. The [example](./examples/concepts/typescript/checked-review/README.md)
+uses SQLite and an injected transport. It can also hide the receipt to demonstrate
+why a caller must sometimes leave the result unconfirmed.
+
 ## 30 Seconds of Real Code
 
 Here is a document review workflow with three actions (`read`, `suggest`, `accept`) shared by an editor and an AI assistant.
 
-First, declare the actions with Boundary's built-in zero-dependency schema builder `b` *(already using Zod? Pass `z.strictObject(...)` directly—same portable contract)*:
+First, declare the actions with Boundary's built-in zero-dependency schema builder `b` (for Zod, [register the optional adapter](./docs/guides/concise-authoring.md)):
 
 <!-- snippet:examples/snippets/typescript/document-review-interactions.ts#hero-interactions -->
 ```ts
@@ -272,6 +289,8 @@ See [Use Boundary locally](./docs/guides/local-consumers.md) for digest verifica
 | Goal | Start here |
 | --- | --- |
 | Understand the model deeply (interactive walkthrough) | [Why interactions?](./docs/concepts/interaction-first-programming.md) · [Build the thumbnail tool](./docs/guides/getting-started.md) |
+| Assemble reusable libraries and mix direct calls with requests | [Modules](./docs/guides/modules.md) |
+| Connect to an HTTP installation | [Remote sessions](./docs/guides/remote-session.md) |
 | Shortest native TypeScript setup (`createHost`) | [Concise authoring](./docs/guides/concise-authoring.md) |
 | Add an HTTP API, CLI, React UI, or AI agent (MCP/WebMCP) | [Adding a caller](./docs/guides/adding-a-caller.md) · [Humans and agents](./docs/guides/humans-and-agents.md) |
 | Add proposals, approvals, and crash reconciliation | [Controlled effects](./docs/guides/controlled-effects.md) |

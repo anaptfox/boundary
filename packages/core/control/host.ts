@@ -14,7 +14,7 @@ import {
 } from "#host/control";
 
 export type { HostControlRequestContributions };
-import { cloneJson, isInteractionId, isSha256Digest, validatePortableSchema, type JsonObject, type JsonSchema } from "@foxworth/boundary/program";
+import { cloneJson, normalizeJson, isInteractionId, isSha256Digest, validatePortableSchema, type JsonObject, type JsonSchema } from "@foxworth/boundary/program";
 import { exactObject } from "#program/internal";
 import { controlError } from "./errors";
 import { requestForControlRequester } from "./controller";
@@ -93,7 +93,7 @@ function snapshotRequestPolicy(
 ): RequestInvocationPolicy {
   let candidate;
   try {
-    candidate = cloneJson(value as never, path);
+    candidate = normalizeJson(value, path);
   } catch (error) {
     throw controlError(
       "CONTROL_INVALID_REALIZATION",
@@ -118,13 +118,7 @@ function snapshotRequestPolicy(
       "actualContractDigest",
       "realizationId",
     ],
-    fail: (failure) => {
-      throw controlError(
-        "CONTROL_INVALID_REALIZATION",
-        failure.path,
-        failure.message,
-      );
-    },
+    error: (failure) => controlError("CONTROL_INVALID_REALIZATION", failure.path, failure.message),
   });
   if (policy.mode !== "request") {
     throw controlError(

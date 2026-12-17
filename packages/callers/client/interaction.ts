@@ -8,7 +8,7 @@ import type {
 } from "@foxworth/boundary";
 import type { ProjectionClient } from "./client";
 import { AdapterError, type RemoteInteractionError } from "@foxworth/boundary/handoff";
-import { normalizeJson, type JsonValue } from "@foxworth/boundary/program";
+import { portableInput } from "./input";
 import { invalidateReadsForChange, type InteractionCacheScope } from "./cache";
 import { snapshotProjectedHandle, type AnyProjectedInteractionHandle } from "@foxworth/boundary/handoff";
 
@@ -121,17 +121,17 @@ export function createInvocationState<
       }
       if (active) return Promise.reject(new Error("interaction interaction already has an invocation in flight"));
       active = true;
-      publish(snapshot<Handle, Mode>("pending", current.result, undefined, current.availability));
       try {
+        // Capture before pending listeners can change a form in place.
+        const input = portableInput(handle.interactionId, handle.inputArity, args);
+        const captured = handle.inputArity === 0 ? [] : [input];
+        publish(snapshot<Handle, Mode>("pending", current.result, undefined, current.availability));
         const value = (mode === "direct"
-          ? await (client.call as (...callArgs: readonly unknown[]) => Promise<unknown>)(handle, ...args)
-          : await (client.request as (...callArgs: readonly unknown[]) => Promise<unknown>)(handle, ...args)
+          ? await (client.call as (...callArgs: readonly unknown[]) => Promise<unknown>)(handle, ...captured)
+          : await (client.request as (...callArgs: readonly unknown[]) => Promise<unknown>)(handle, ...captured)
         ) as InteractionOutput<Handle, Mode>;
         if (mode === "direct") {
-          let changeInput: JsonValue | undefined;
-          if (handle.inputArity === 1 && args.length > 0) {
-            try { changeInput = normalizeJson(args[0], `${handle.interactionId}.input`); } catch { /* Unscoped fallback when input is non-portable. */ }
-          }
+          const changeInput = handle.inputArity === 0 ? undefined : input;
           void invalidateReadsForChange(client, handle, options.scope, changeInput).catch(() => {
             // A completed invocation remains completed if a later read refresh fails.
           });

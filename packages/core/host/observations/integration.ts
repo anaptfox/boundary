@@ -1,5 +1,5 @@
 import type { InteractionContract, JsonValue } from "@foxworth/boundary/program";
-import { failHost } from "../errors";
+import { HostError } from "../errors";
 import type { AnyInteractionDefinition } from "../types";
 import { createObservedExecutor } from "./runtime";
 import type { ObservedReadOptions } from "./types";
@@ -18,7 +18,7 @@ export function installObservedRead(
 ) {
   const metadata = observed.get(implementation);
   if (!metadata) return undefined;
-  if (metadata.definition !== definition) failHost("FOREIGN_IMPLEMENTATIONS", "observedRead", "observed definition differs from installed definition");
-  if (!pins.realizationId) failHost("REALIZATION_COVERAGE_MISMATCH", "observedRead", "direct realization requires an explicit identity");
+  if (metadata.definition !== definition) throw new HostError("FOREIGN_IMPLEMENTATIONS", "observedRead", "observed definition differs from installed definition");
+  if (!pins.realizationId) throw new HostError("REALIZATION_COVERAGE_MISMATCH", "observedRead", "direct realization requires an explicit identity");
   return createObservedExecutor(metadata.options, contract, pins);
 }

@@ -230,10 +230,21 @@ The result includes `compiled`, `installation`, `installationController`,
 same native values returned by the lower-level lifecycle, suitable for
 inspection and lifecycle management. Revoke one caller through its matching
 `bindingControllers` entry, or revoke all callers through
-`installationController`. The helper covers direct mode only. Continue using
-`projectInteractions`, `bindProjection`, and the Control bridge when a host
-needs independently managed projections or request mode. Rust and the portable
-contract laws are unchanged.
+`installationController`. The helper covers direct mode only. For mixed direct and request
+methods, use [reusable modules](../guides/modules.md). Use `projectInteractions`,
+`bindProjection` and the Control bridge when a host needs independently managed
+projections.
+
+## `defineModule` and `createModuleHost`
+
+Use `defineModule(definitions)` in a library to select audiences without
+installing handlers. The application calls `module.install<Actor>(options)`
+for each module and supplies the resulting records to `createModuleHost`.
+The authenticated actor passed to `host.connect(caller, actor)` must satisfy
+the context requirements of every installed module. Admission still runs
+on each invocation. When exposing a module remotely, give the transport
+only the chosen `host.bindings[caller][moduleName]`. Keep the host and its
+controllers private.
 
 ## `installInteractions`
 
@@ -598,3 +609,20 @@ propose only, `authorProjection` selects accept and reject in request mode,
 and `runnerProjection` selects nothing. No preset grants every Draft
 capability; a host that wants that composes its own Projection from
 `compiled.handles`.
+
+
+## Upgrading callers to 0.3
+
+- `caller.tryRequest.save(input)` now returns `kind: "proposed"` with
+  `certainty: "not-started"` when the proposal is ready. Match that case
+  instead of `"ok"`. The certainty describes the target effect. Direct
+  successes still use `"ok"`.
+- Pass the original local result to `unwrapOutcome`. It restores declared
+  errors with their interaction ID and contract digest. A copied or serialized
+  declared error lacks that provenance and throws `TypeError` on unwrap.
+  For portable outcomes, narrow on the result kind and inspect the data.
+- Use [modules](../guides/modules.md) for named direct and request selections.
+  Existing `createHost` callers continue to work for direct-only applications.
+- Import HTTP helpers from `@foxworth/boundary/http` and protocol errors
+  from `@foxworth/boundary/handoff`. See [remote sessions](../guides/remote-session.md)
+  for conditional discovery and cancellation.

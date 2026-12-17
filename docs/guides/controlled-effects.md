@@ -152,3 +152,26 @@ In TypeScript, `AttemptRef<Output>` preserves the grant's exact output type acro
 ---
 
 **Next:** Read the [Control foundation reference](../reference/control.md) for record formats and state-machine laws.
+
+
+## Checking a decision after a lost reply
+
+Keep review state in the host app. A recorded approval establishes the
+reviewer's decision. Show the change as applied only when the scoped reader
+finds a matching verified receipt. The [shortlist example](../../examples/concepts/typescript/checked-review/host.ts)
+uses a separate reviewer action and requester lookup.
+
+```ts
+const status = await reader.status({ id, proposalDigest });
+if (status.receipt) showSaved(status.receipt.output);
+```
+
+Pass both values from the original preview. A mismatched digest or an invisible
+proposal yields `CONTROL_UNKNOWN_PROPOSAL`. Leave an uncertain save unconfirmed
+when no receipt is visible. Looking up a proposal by ID alone remains available
+for browsing.
+
+For proposal-only hosts, `createControlRequester` accepts a clock, a journal
+with `nextId` and `createProposal`, and a policy with `identify` and `request`.
+The host still resolves the current target and supplies the planning hook.
+Execution requires a separately configured administrator.

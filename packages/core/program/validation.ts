@@ -85,14 +85,6 @@ export function isPortableSchema(value: unknown): value is PortableSchema {
   return value !== null && typeof value === "object" && portableSchemas.has(value);
 }
 
-function fail(
-  code: PortableSchemaDiagnosticCode,
-  path: string,
-  message: string,
-): never {
-  throw new PortableSchemaError(code, path, message);
-}
-
 export function isObject(value: JsonValue): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -109,7 +101,7 @@ function expectObject(
   label: string,
 ): JsonObject {
   if (value === undefined || !isObject(value)) {
-    fail("SCHEMA_CONTRACT_INVALID", path, `${label} must be a schema object`);
+    throw new PortableSchemaError("SCHEMA_CONTRACT_INVALID", path, `${label} must be a schema object`);
   }
   return value;
 }
@@ -120,7 +112,7 @@ function expectArray(
   label: string,
 ): JsonArray {
   if (!Array.isArray(value)) {
-    fail("SCHEMA_CONTRACT_INVALID", path, `${label} must be an array`);
+    throw new PortableSchemaError("SCHEMA_CONTRACT_INVALID", path, `${label} must be an array`);
   }
   return value;
 }
@@ -130,7 +122,7 @@ function expectNonnegativeInteger(
   path: string,
 ): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    fail(
+    throw new PortableSchemaError(
       "SCHEMA_CONTRACT_INVALID",
       path,
       "keyword value must be a non-negative integer",
@@ -146,7 +138,7 @@ function validateAlternatives(
 ): void {
   const alternatives = expectArray(value, path, keyword);
   if (alternatives.length === 0) {
-    fail(
+    throw new PortableSchemaError(
       "SCHEMA_CONTRACT_INVALID",
       path,
       `${keyword} must contain at least one schema`,
@@ -172,7 +164,7 @@ export function validatePortableSchema(
   }
   for (const keyword of Object.keys(schema)) {
     if (!KEYWORDS.has(keyword)) {
-      fail(
+      throw new PortableSchemaError(
         "SCHEMA_UNSUPPORTED_KEYWORD",
         propertyPath(path, keyword),
         `${keyword} is not in Boundary's portable schema profile`,
@@ -182,7 +174,7 @@ export function validatePortableSchema(
 
   if (schema.type !== undefined) {
     if (typeof schema.type !== "string" || !TYPES.has(schema.type)) {
-      fail(
+      throw new PortableSchemaError(
         "SCHEMA_CONTRACT_INVALID",
         `${path}.type`,
         "type must be one supported JSON type name",
@@ -207,7 +199,7 @@ export function validatePortableSchema(
     const seen = new Set<string>();
     for (const [index, name] of required.entries()) {
       if (typeof name !== "string" || seen.has(name)) {
-        fail(
+        throw new PortableSchemaError(
           "SCHEMA_CONTRACT_INVALID",
           `${path}.required[${index}]`,
           "required entries must be unique strings",
@@ -254,7 +246,7 @@ export function validatePortableSchema(
     schema.uniqueItems !== undefined &&
     typeof schema.uniqueItems !== "boolean"
   ) {
-    fail(
+    throw new PortableSchemaError(
       "SCHEMA_CONTRACT_INVALID",
       `${path}.uniqueItems`,
       "uniqueItems must be a boolean",
@@ -264,13 +256,13 @@ export function validatePortableSchema(
   if (schema.enum !== undefined) {
     const values = expectArray(schema.enum, `${path}.enum`, "enum");
     if (values.length === 0) {
-      fail("SCHEMA_CONTRACT_INVALID", `${path}.enum`, "enum must not be empty");
+      throw new PortableSchemaError("SCHEMA_CONTRACT_INVALID", `${path}.enum`, "enum must not be empty");
     }
     const seen = new Set<string>();
     for (const [index, value] of values.entries()) {
       const key = canonicalJson(value);
       if (seen.has(key)) {
-        fail(
+        throw new PortableSchemaError(
           "SCHEMA_CONTRACT_INVALID",
           `${path}.enum[${index}]`,
           "enum values must be unique",
@@ -300,7 +292,7 @@ export function validatePortableSchema(
     "exclusiveMaximum",
   ] as const) {
     if (schema[keyword] !== undefined && typeof schema[keyword] !== "number") {
-      fail(
+      throw new PortableSchemaError(
         "SCHEMA_CONTRACT_INVALID",
         `${path}.${keyword}`,
         `${keyword} must be a finite number`,
@@ -321,7 +313,7 @@ export function validatePortableSchema(
 
   if (schema.pattern !== undefined) {
     if (typeof schema.pattern !== "string") {
-      fail(
+      throw new PortableSchemaError(
         "SCHEMA_CONTRACT_INVALID",
         `${path}.pattern`,
         "pattern must be a string",
@@ -330,7 +322,7 @@ export function validatePortableSchema(
     try {
       new RegExp(schema.pattern, "u");
     } catch {
-      fail(
+      throw new PortableSchemaError(
         "SCHEMA_CONTRACT_INVALID",
         `${path}.pattern`,
         "pattern must be a valid Unicode ECMAScript regular expression",
@@ -343,7 +335,7 @@ export function validatePortableSchema(
     typeof schema.maxLength === "number" &&
     schema.minLength > schema.maxLength
   ) {
-    fail(
+    throw new PortableSchemaError(
       "SCHEMA_CONTRACT_INVALID",
       path,
       "minLength must not exceed maxLength",
@@ -354,7 +346,7 @@ export function validatePortableSchema(
     typeof schema.maxItems === "number" &&
     schema.minItems > schema.maxItems
   ) {
-    fail(
+    throw new PortableSchemaError(
       "SCHEMA_CONTRACT_INVALID",
       path,
       "minItems must not exceed maxItems",
@@ -378,7 +370,7 @@ export function portableSchema<Value extends JsonValue = JsonValue>(
 ): PortableSchema<Value> {
   const normalized = normalizeJson(schema, path);
   if (!isObject(normalized)) {
-    fail("SCHEMA_CONTRACT_INVALID", path, "schema must be an object");
+    throw new PortableSchemaError("SCHEMA_CONTRACT_INVALID", path, "schema must be an object");
   }
   validatePortableSchema(normalized, path);
   portableSchemas.add(normalized);

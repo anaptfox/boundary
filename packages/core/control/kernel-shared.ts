@@ -8,11 +8,16 @@ import type {
   ControlDecision,
   ControlHost,
   ControlOptions,
+  ControlRequestOptions,
   ControlTarget,
   CreateRecordResult,
   Proposal,
   ProposalRecord,
 } from "./types";
+
+export type RequestRuntime<Actor, Context> = ControlRequestOptions<Actor> & {
+  readonly host: ControlHost<Context>;
+};
 
 export type ControlRuntime<Actor, Context> = ControlOptions<Actor> & {
   readonly host: ControlHost<Context>;
@@ -54,7 +59,7 @@ export function beforeAttempt(
 }
 
 export function clockNow<Actor, Context>(
-  runtime: ControlRuntime<Actor, Context>,
+  runtime: RequestRuntime<Actor, Context>,
   path: string,
 ): number {
   let value: number;
@@ -79,7 +84,7 @@ export function clockNow<Actor, Context>(
 }
 
 export async function nextId<Actor, Context>(
-  runtime: ControlRuntime<Actor, Context>,
+  runtime: RequestRuntime<Actor, Context>,
   kind: Parameters<ControlRuntime<Actor, Context>["journal"]["nextId"]>[0],
 ): Promise<string> {
   let value: string;
@@ -104,7 +109,7 @@ export async function nextId<Actor, Context>(
 }
 
 export function actorId<Actor, Context>(
-  runtime: ControlRuntime<Actor, Context>,
+  runtime: RequestRuntime<Actor, Context>,
   actor: Actor,
 ): string {
   let value: string;

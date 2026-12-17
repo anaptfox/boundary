@@ -71,12 +71,3 @@ export class InteractionFault extends Error {
     this.details = details;
   }
 }
-
-export function failHost(
-  code: HostDiagnosticCode,
-  path: string,
-  message: string,
-  cause?: unknown,
-): never {
-  throw new HostError(code, path, message, cause === undefined ? {} : { cause });
-}

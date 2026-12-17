@@ -5,18 +5,22 @@ const segment = /^[A-Za-z0-9_-]+$/u;
 const placeholder = /\{input\.([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\}/gu;
 
 export function validateFootprint(value: string, path = "footprint"): string {
-  const invalid = () => { throw new ProgramError("INVALID_FOOTPRINT", path, "footprint must be trimmed text with valid {input.path} placeholders"); };
-  if (typeof value !== "string" || !value || value.trim() !== value) return invalid();
+  const invalid = () => new ProgramError(
+    "INVALID_FOOTPRINT",
+    path,
+    "footprint must be trimmed text with valid {input.path} placeholders",
+  );
+  if (typeof value !== "string" || !value || value.trim() !== value) throw invalid();
   let cursor = 0;
   for (const match of value.matchAll(placeholder)) {
     const index = match.index!;
     const between = value.slice(cursor, index);
-    if (/[{}]/u.test(between)) return invalid();
+    if (/[{}]/u.test(between)) throw invalid();
     const pathValue = match[1]!;
-    if (pathValue.split(".").some((part) => !segment.test(part))) return invalid();
+    if (pathValue.split(".").some((part) => !segment.test(part))) throw invalid();
     cursor = index + match[0].length;
   }
-  if (/[{}]/u.test(value.slice(cursor))) return invalid();
+  if (/[{}]/u.test(value.slice(cursor))) throw invalid();
   return value;
 }
 

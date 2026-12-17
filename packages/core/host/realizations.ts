@@ -1,7 +1,7 @@
 import type { ControlRequestContributions } from "./request-contributions";
 import { metadataForControlRequestContributions } from "./request-contributions";
 import type { AnyInteractionDefinition, InteractionDefinitions, RealizationId } from "./types";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 
 const directTag = Symbol("boundary.direct-realization");
 const requestTag = Symbol("boundary.request-realization");
@@ -31,7 +31,7 @@ export function realizeDirect<Definition extends AnyInteractionDefinition = AnyI
 
 export function realizeRequest<Definition extends AnyInteractionDefinition = AnyInteractionDefinition, Context = void>(contribution: ControlRequestContributions<any, Context>, realizationId: RealizationId): RequestRealization<Definition, Context> {
   const metadata = metadataForControlRequestContributions<Context>(contribution);
-  if (metadata.entries.size !== 1) return failHost("INVALID_REQUEST_BINDING", "realizeRequest", "request realization requires contributions for exactly one interaction");
+  if (metadata.entries.size !== 1) throw new HostError("INVALID_REQUEST_BINDING", "realizeRequest", "request realization requires contributions for exactly one interaction");
   return Object.freeze({ kind: "request", contribution: metadata.entries.values().next().value!, realizationId, [requestTag]: true as const });
 }
 

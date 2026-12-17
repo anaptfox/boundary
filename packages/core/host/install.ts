@@ -9,9 +9,8 @@ import {
   metadataForCompiled,
   metadataForHandle,
 } from "./compile";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import {
-  captureNativeDispatchOutcome,
   createNativeDispatchOutcomes,
 } from "./native-outcome";
 import { metadataForImplementations } from "./implement";
@@ -93,7 +92,7 @@ function validOpaqueId(value: unknown): value is string {
 
 function requireInstallationId(value: unknown): InstallationId {
   if (!validOpaqueId(value)) {
-    return failHost(
+    throw new HostError(
       "INVALID_INSTALLATION_ID",
       "installationId",
       "installationId must be a non-empty stable ASCII token",
@@ -107,7 +106,7 @@ function requireRealizationId(
   path: string,
 ): RealizationId {
   if (!validOpaqueId(value)) {
-    return failHost(
+    throw new HostError(
       "INVALID_REALIZATION_ID",
       path,
       "realizationId must be a non-empty stable ASCII token",
@@ -118,7 +117,7 @@ function requireRealizationId(
 
 function realizationRecord(value: unknown): RealizationIds {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return failHost(
+    throw new HostError(
       "INVALID_REALIZATION_ID",
       "realizationIds",
       "realizationIds must be a record keyed by compiled alias",
@@ -150,7 +149,7 @@ function aliasForHandle(
 ): string {
   const metadata = metadataForHandle(handle);
   if (!metadata || metadata.compiled !== compiled) {
-    return failHost(
+    throw new HostError(
       "FOREIGN_HANDLE",
       path,
       "installation entries require a handle from this compilation",
@@ -180,7 +179,7 @@ export function installInteractions<
 ): InstalledInteractions<Context> {
   const compiledMeta = metadataForCompiled(compiled);
   if (options === null || typeof options !== "object") {
-    return failHost(
+    throw new HostError(
       "INVALID_INSTALLATION",
       "installInteractions.options",
       "installation options must be an object",
@@ -199,13 +198,17 @@ export function installInteractions<
   if (colocated) {
     const generated: Record<string, { direct?: string; request?: string }> = Object.create(null);
     for (const [alias, raw] of Object.entries(options.realizations)) {
-      const directCandidate = isDirectRealization(raw) ? raw : isRealizationPair(raw) ? raw.direct : undefined;
-      const requestCandidate = isRequestRealization(raw) ? raw : isRealizationPair(raw) ? raw.request : undefined;
-      const directPart = directCandidate === undefined ? undefined : isDirectRealization(directCandidate) ? directCandidate : failHost("INVALID_INSTALLATION", `realizations.${alias}.direct`, "direct entry must be created by realizeDirect");
-      const requestPart = requestCandidate === undefined ? undefined : isRequestRealization(requestCandidate) ? requestCandidate : failHost("INVALID_INSTALLATION", `realizations.${alias}.request`, "request entry must be created by realizeRequest");
+      const directPart = isDirectRealization(raw) ? raw : isRealizationPair(raw) ? raw.direct : undefined;
+      const requestPart = isRequestRealization(raw) ? raw : isRealizationPair(raw) ? raw.request : undefined;
+      if (directPart !== undefined && !isDirectRealization(directPart)) {
+        throw new HostError("INVALID_INSTALLATION", `realizations.${alias}.direct`, "direct entry must be created by realizeDirect");
+      }
+      if (requestPart !== undefined && !isRequestRealization(requestPart)) {
+        throw new HostError("INVALID_INSTALLATION", `realizations.${alias}.request`, "request entry must be created by realizeRequest");
+      }
       if (directPart) {
         const definition = compiledMeta.definitions[alias];
-        if (!definition || typeof directPart.handler !== "function") failHost("INVALID_INSTALLATION", `realizations.${alias}.direct`, "direct realization requires a compiled alias and handler");
+        if (!definition || typeof directPart.handler !== "function") throw new HostError("INVALID_INSTALLATION", `realizations.${alias}.direct`, "direct realization requires a compiled alias and handler");
         const observed = installObservedRead(directPart.handler, definition, compiledMeta.descriptors.get(definition.id)!.contract, { installationId, realizationId: directPart.realizationId });
         if (observed) observedExecutors.push(observed);
         direct.set(alias, observed?.execute ?? implementationExecutor(definition, directPart.handler));
@@ -213,7 +216,7 @@ export function installInteractions<
         generated[alias]!.direct = directPart.realizationId;
       }
       if (requestPart) {
-        if (!compiledMeta.definitions[alias]) failHost("INVALID_INSTALLATION", `realizations.${alias}.request`, "request realization requires a compiled alias");
+        if (!compiledMeta.definitions[alias]) throw new HostError("INVALID_INSTALLATION", `realizations.${alias}.request`, "request realization requires a compiled alias");
         requests.set(alias, requestPart.contribution as ControlRequestEntry<Context>);
         generated[alias] ??= {};
         generated[alias]!.request = requestPart.realizationId;
@@ -227,7 +230,7 @@ export function installInteractions<
     )) {
       const compiledAlias = compiledMeta.aliasesByDefinition.get(definition);
       if (compiledAlias === undefined || compiledAlias !== alias) {
-        failHost(
+        throw new HostError(
           "FOREIGN_IMPLEMENTATIONS",
           `implementations.${alias}`,
           "implementation definitions must be members of this compilation under the same alias",
@@ -242,7 +245,7 @@ export function installInteractions<
     }
   } else if ("bindings" in options && options.bindings !== undefined) {
     if (!Array.isArray(options.bindings)) {
-      failHost(
+      throw new HostError(
         "INVALID_INSTALLATION",
         "bindings",
         "native bindings must be an array",
@@ -258,7 +261,7 @@ export function installInteractions<
         typeof binding !== "object" ||
         typeof dispatch !== "function"
       ) {
-        failHost(
+        throw new HostError(
           "INVALID_INSTALLATION",
           `bindings[${index}]`,
           "native binding requires interaction, target, and dispatch",
@@ -270,7 +273,7 @@ export function installInteractions<
         `bindings[${index}].interaction`,
       );
       if (direct.has(alias)) {
-        failHost(
+        throw new HostError(
           "DUPLICATE_REALIZATION",
           `bindings[${index}]`,
           `duplicate direct realization for ${alias}`,
@@ -282,7 +285,7 @@ export function installInteractions<
       // other receiver state remains ordinary live Host-owned state.
       const invoke = dispatch.bind(binding);
       direct.set(alias, async (input, context) => {
-        const outcomes = createNativeDispatchOutcomes();
+        const { outcomes, capture } = createNativeDispatchOutcomes();
         const result = await invoke(
           Object.freeze({
             interaction,
@@ -292,11 +295,11 @@ export function installInteractions<
             outcomes,
           }) as never,
         );
-        return captureNativeDispatchOutcome(result, outcomes) ?? result;
+        return capture(result) ?? result;
       });
     }
   } else {
-    failHost(
+    throw new HostError(
       "INVALID_INSTALLATION",
       "installInteractions.options",
       "installation requires implementations or native bindings",
@@ -307,7 +310,7 @@ export function installInteractions<
   const actualIdKeys = Object.keys(ids);
   const extraIds = actualIdKeys.filter((key) => !expectedIdKeys.has(key));
   if (extraIds.length > 0) {
-    failHost(
+    throw new HostError(
       "REALIZATION_COVERAGE_MISMATCH",
       "realizationIds",
       `realization IDs name unavailable interactions: ${extraIds.join(", ")}`,
@@ -322,28 +325,28 @@ export function installInteractions<
     const requestBinding = requests.get(alias);
     const idEntry = ids[alias];
     if (directExecution && idEntry?.direct === undefined) {
-      failHost(
+      throw new HostError(
         "REALIZATION_COVERAGE_MISMATCH",
         `realizationIds.${alias}.direct`,
         "direct realization requires a host-issued realization ID",
       );
     }
     if (!directExecution && idEntry?.direct !== undefined) {
-      failHost(
+      throw new HostError(
         "REALIZATION_COVERAGE_MISMATCH",
         `realizationIds.${alias}.direct`,
         "direct realization ID has no direct implementation",
       );
     }
     if (requestBinding && idEntry?.request === undefined) {
-      failHost(
+      throw new HostError(
         "REALIZATION_COVERAGE_MISMATCH",
         `realizationIds.${alias}.request`,
         "request realization requires a host-issued realization ID",
       );
     }
     if (!requestBinding && idEntry?.request !== undefined) {
-      failHost(
+      throw new HostError(
         "REALIZATION_COVERAGE_MISMATCH",
         `realizationIds.${alias}.request`,
         "request realization ID has no Control contribution",
@@ -464,7 +467,7 @@ export function metadataForInstallation<Context>(
 ): InstallationMetadata<Context> {
   const metadata = installationMetadata.get(value);
   if (!metadata) {
-    return failHost(
+    throw new HostError(
       "INVALID_INSTALLATION",
       "installation",
       "an authentic InteractionInstallation value is required",

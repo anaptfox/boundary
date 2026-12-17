@@ -23,11 +23,13 @@ import {
   snapshotCreateResult,
   targetOf,
   type ControlRuntime,
+  type RequestRuntime,
 } from "./kernel-shared";
 import { CONTROL_RECORD_VERSION } from "./types";
 import type {
   Approval,
   ControlDecision,
+  ControlPlan,
   ControlRequest,
   Grant,
   Proposal,
@@ -35,7 +37,7 @@ import type {
 } from "./types";
 
 export async function requestControl<Actor, Context>(
-  runtime: ControlRuntime<Actor, Context>,
+  runtime: RequestRuntime<Actor, Context>,
   request: ControlRequest<Actor, Context>,
 ): Promise<Proposal> {
   const target = requireTarget(request.target, "control.request.target");
@@ -55,7 +57,7 @@ export async function requestControl<Actor, Context>(
       error,
     );
   }
-  let rawPlan: unknown;
+  let rawPlan: ControlPlan;
   try {
     rawPlan = await control.hook.plan({
       input,
@@ -70,7 +72,7 @@ export async function requestControl<Actor, Context>(
     );
   }
   const plan = normalizeControlPlan(
-    rawPlan as never,
+    rawPlan,
     `${target.interactionId}.control.plan`,
   );
   let parsedState: unknown;

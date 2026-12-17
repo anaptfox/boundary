@@ -1,4 +1,3 @@
-import { sha256 as nobleSha256 } from "@noble/hashes/sha2.js";
 import { BoundaryErrorBase } from "./errors";
 
 // Only snapshots created here can be trusted by internal identity caches.
@@ -51,14 +50,6 @@ const encoder = new TextEncoder();
 // Unicode mode reads valid surrogate pairs as one supplementary code point.
 const unpairedSurrogate = /[\ud800-\udfff]/u;
 
-function fail(
-  code: JsonDiagnosticCode,
-  path: string,
-  message: string,
-): never {
-  throw new JsonError(code, path, message);
-}
-
 /** Compare strings by UTF-8 bytes, independent of locale and runtime. */
 export function compareUtf8(left: string, right: string): number {
   if (left === right) return 0;
@@ -87,7 +78,7 @@ function propertyPath(path: string, key: string): string {
 
 function assertUnicodeScalarString(value: string, path: string): void {
   if (unpairedSurrogate.test(value)) {
-    fail(
+    throw new JsonError(
       "JSON_INVALID_UNICODE",
       path,
       "strings must not contain an unpaired UTF-16 surrogate",
@@ -99,7 +90,7 @@ function prototypeOf(value: object, path: string): object | null {
   try {
     return Object.getPrototypeOf(value) as object | null;
   } catch {
-    return fail(
+    throw new JsonError(
       "JSON_INSPECTION_FAILED",
       path,
       "object prototype could not be inspected",
@@ -111,7 +102,7 @@ function ownKeys(value: object, path: string): readonly (string | symbol)[] {
   try {
     return Reflect.ownKeys(value);
   } catch {
-    return fail(
+    throw new JsonError(
       "JSON_INSPECTION_FAILED",
       path,
       "object properties could not be inspected",
@@ -119,42 +110,53 @@ function ownKeys(value: object, path: string): readonly (string | symbol)[] {
   }
 }
 
-function descriptorOf(
-  value: object,
-  key: PropertyKey,
-  path: string,
-): PropertyDescriptor {
+function dataValue(value: object, key: string, path: string): unknown {
+  let descriptor: PropertyDescriptor | undefined;
   try {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (descriptor) return descriptor;
+    descriptor = Reflect.getOwnPropertyDescriptor(value, key);
   } catch {
-    // Report a stable diagnostic rather than proxy/runtime wording.
+    // A missing descriptor and a failed inspection share the same diagnostic.
   }
-  return fail(
-    "JSON_INSPECTION_FAILED",
-    path,
-    "object property could not be inspected",
-  );
-}
-
-function assertDataProperty(
-  descriptor: PropertyDescriptor,
-  path: string,
-): asserts descriptor is PropertyDescriptor & { value: unknown } {
+  if (!descriptor) {
+    throw new JsonError(
+      "JSON_INSPECTION_FAILED",
+      path,
+      "object property could not be inspected",
+    );
+  }
   if (!("value" in descriptor)) {
-    fail(
+    throw new JsonError(
       "JSON_ACCESSOR_PROPERTY",
       path,
       "JSON properties must be data properties, not getters or setters",
     );
   }
   if (!descriptor.enumerable) {
-    fail(
+    throw new JsonError(
       "JSON_NON_ENUMERABLE_PROPERTY",
       path,
       "JSON properties must be enumerable",
     );
   }
+  return descriptor.value;
+}
+
+// Both normalization and fresh copies must preserve "__proto__" as data.
+function defineEntry(result: Record<string, JsonValue>, key: string, value: JsonValue): void {
+  Object.defineProperty(result, key, { value, enumerable: true, configurable: false, writable: false });
+}
+
+function freezeArray(result: JsonValue[]): JsonArray {
+  Object.freeze(result);
+  ownedJson.add(result);
+  return result;
+}
+
+function freezeObject(result: Record<string, JsonValue>, keys: readonly string[]): JsonObject {
+  Object.freeze(result);
+  ownedJson.add(result);
+  ownedObjectKeys.set(result, keys);
+  return result;
 }
 
 function normalizeArray(
@@ -163,7 +165,7 @@ function normalizeArray(
   active: WeakSet<object>,
 ): JsonArray {
   if (prototypeOf(value, path) !== Array.prototype) {
-    fail(
+    throw new JsonError(
       "JSON_NON_PLAIN_OBJECT",
       path,
       "JSON arrays must use the built-in Array prototype",
@@ -173,7 +175,7 @@ function normalizeArray(
   const elementKeys = new Set<string>();
   for (const key of keys) {
     if (typeof key === "symbol") {
-      fail(
+      throw new JsonError(
         "JSON_SYMBOL_KEY",
         path,
         "JSON arrays must not have symbol-keyed properties",
@@ -181,7 +183,7 @@ function normalizeArray(
     }
     if (key === "length") continue;
     if (!/^(0|[1-9][0-9]*)$/u.test(key) || Number(key) >= value.length) {
-      fail(
+      throw new JsonError(
         "JSON_UNSUPPORTED_PROPERTY",
         propertyPath(path, key),
         "JSON arrays must not have properties other than their elements",
@@ -194,15 +196,12 @@ function normalizeArray(
   for (let index = 0; index < value.length; index += 1) {
     const itemPath = `${path}[${index}]`;
     if (!elementKeys.has(String(index))) {
-      fail("JSON_ARRAY_HOLE", itemPath, "JSON arrays must not contain holes");
+      throw new JsonError("JSON_ARRAY_HOLE", itemPath, "JSON arrays must not contain holes");
     }
-    const descriptor = descriptorOf(value, String(index), itemPath);
-    assertDataProperty(descriptor, itemPath);
-    result.push(normalize(descriptor.value, itemPath, active));
+    const item = dataValue(value, String(index), itemPath);
+    result.push(normalize(item, itemPath, active));
   }
-  Object.freeze(result);
-  ownedJson.add(result);
-  return result;
+  return freezeArray(result);
 }
 
 function normalizeObject(
@@ -212,42 +211,34 @@ function normalizeObject(
 ): JsonObject {
   const prototype = prototypeOf(value, path);
   if (prototype !== Object.prototype && prototype !== null) {
-    fail(
+    throw new JsonError(
       "JSON_NON_PLAIN_OBJECT",
       path,
       "JSON objects must be plain objects",
     );
   }
 
-  const keys = ownKeys(value, path);
-  for (const key of keys) {
+  const keys: string[] = [];
+  for (const key of ownKeys(value, path)) {
     if (typeof key === "symbol") {
-      fail(
+      throw new JsonError(
         "JSON_SYMBOL_KEY",
         path,
         "JSON objects must not have symbol-keyed properties",
       );
     }
     assertUnicodeScalarString(key, propertyPath(path, key));
+    keys.push(key);
   }
 
-  const sortedKeys = Object.freeze([...(keys as readonly string[])].sort(compareUtf8));
+  const sortedKeys = Object.freeze(keys.sort(compareUtf8));
   const result: Record<string, JsonValue> = {};
   for (const key of sortedKeys) {
     const itemPath = propertyPath(path, key);
-    const descriptor = descriptorOf(value, key, itemPath);
-    assertDataProperty(descriptor, itemPath);
-    Object.defineProperty(result, key, {
-      value: normalize(descriptor.value, itemPath, active),
-      enumerable: true,
-      configurable: false,
-      writable: false,
-    });
+    const item = dataValue(value, key, itemPath);
+    defineEntry(result, key, normalize(item, itemPath, active));
   }
-  Object.freeze(result);
-  ownedJson.add(result);
-  ownedObjectKeys.set(result, sortedKeys);
-  return result;
+  return freezeObject(result, sortedKeys);
 }
 
 /** Copy data proved by this module without changing fresh-copy semantics. */
@@ -258,29 +249,21 @@ function copyOwned(value: JsonValue): JsonValue {
     for (let index = 0; index < value.length; index += 1) {
       result.push(copyOwned(value[index]!));
     }
-    Object.freeze(result);
-    ownedJson.add(result);
-    return result;
+    return freezeArray(result);
   }
   const object = value as JsonObject;
   const keys = ownedObjectKeys.get(object)!;
   const result: Record<string, JsonValue> = {};
   for (const key of keys) {
-    Object.defineProperty(result, key, {
-      value: copyOwned(object[key]!),
-      enumerable: true,
-      configurable: false,
-      writable: false,
-    });
+    defineEntry(result, key, copyOwned(object[key]!));
   }
-  Object.freeze(result);
-  ownedJson.add(result);
-  ownedObjectKeys.set(result, keys);
-  return result;
+  return freezeObject(result, keys);
 }
 
+// The default keeps this recursive parameter dynamic in ScriptC 0.6. A
+// specialization for the first object shape cannot also handle nested arrays.
 function normalize(
-  value: unknown,
+  value: unknown = undefined,
   path: string,
   active: WeakSet<object>,
 ): JsonValue {
@@ -291,15 +274,15 @@ function normalize(
   }
   if (typeof value === "number") {
     if (!Number.isFinite(value)) {
-      fail("JSON_NON_FINITE_NUMBER", path, "JSON numbers must be finite");
+      throw new JsonError("JSON_NON_FINITE_NUMBER", path, "JSON numbers must be finite");
     }
     return value === 0 ? 0 : value;
   }
   if (value === undefined) {
-    return fail("JSON_UNDEFINED", path, "undefined is not a JSON value");
+    throw new JsonError("JSON_UNDEFINED", path, "undefined is not a JSON value");
   }
   if (typeof value !== "object") {
-    return fail(
+    throw new JsonError(
       "JSON_UNSUPPORTED_TYPE",
       path,
       `${typeof value} is not a JSON value`,
@@ -307,7 +290,7 @@ function normalize(
   }
   if (ownedJson.has(value)) return copyOwned(value as JsonValue);
   if (active.has(value)) {
-    return fail(
+    throw new JsonError(
       "JSON_CYCLIC_REFERENCE",
       path,
       "cyclic references are not JSON values",
@@ -356,34 +339,4 @@ export function cloneJson<T extends JsonValue>(value: T, path = "$"): T {
 
 export function isSha256Digest(value: unknown): value is Sha256Digest {
   return typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value);
-}
-
-const HEX_BYTES = Array.from({ length: 256 }, (_, byte) =>
-  byte.toString(16).padStart(2, "0"),
-);
-
-/** Hash canonical JSON in an explicit domain separated by a NUL byte. */
-export function hashJson(
-  domain: string,
-  value: JsonValue,
-): Sha256Digest {
-  if (!domain.trim() || domain.includes("\0")) {
-    fail(
-      "HASH_INVALID_DOMAIN",
-      "domain",
-      "hash domain must be non-empty and cannot contain NUL",
-    );
-  }
-  const bytes = encoder.encode(`${domain}\0${canonicalJson(value)}`);
-  const digest = nobleSha256(bytes);
-  let hex = "sha256:";
-  for (let i = 0; i < digest.length; i += 1) {
-    hex += HEX_BYTES[digest[i]!];
-  }
-  return hex as Sha256Digest;
-}
-
-/** Generic canonical-JSON hash; Boundary protocol identities use explicit domains. */
-export function sha256(value: JsonValue): Sha256Digest {
-  return hashJson("canonical-json/v1", value);
 }

@@ -218,8 +218,7 @@ async function createHost(journal: SqliteJournal, options: HostOptions) {
 
   async function original(reference: InferSchema<typeof proposalReference>) {
     try {
-      const status = await capabilities.reader.status(reference.id);
-      return status.proposal.proposalDigest === reference.proposalDigest ? status : undefined;
+      return await capabilities.reader.status(reference);
     } catch (error) {
       if (error instanceof ControlError && error.code === "CONTROL_UNKNOWN_PROPOSAL") return undefined;
       throw error;

@@ -26,8 +26,8 @@
  * not this comment.
  */
 import { BoundaryErrorBase } from "./errors";
+import { hashJson } from "./json-hash";
 import {
-  hashJson,
   type DomainHasher,
   type JsonObject,
   type Sha256Digest,
@@ -52,10 +52,6 @@ export class DraftError extends BoundaryErrorBase {
     super(code, path, message);
     this.name = "DraftError";
   }
-}
-
-function fail(code: DraftDiagnosticCode, path: string, message: string): never {
-  throw new DraftError(code, path, message);
 }
 
 /** Inputs for {@link createDraft}. The contract is validated the same way
@@ -164,17 +160,17 @@ export function createDraft(
 ): Draft {
   const gap = source.gap;
   if (gap.trim() === "") {
-    fail("EMPTY_GAP", "draft.gap", "a draft's gap explanation must not be empty");
+    throw new DraftError("EMPTY_GAP", "draft.gap", "a draft's gap explanation must not be empty");
   }
 
   const proposer = source.proposer;
   if (proposer.trim() === "") {
-    fail("EMPTY_PROPOSER", "draft.proposer", "a draft's proposer must not be empty");
+    throw new DraftError("EMPTY_PROPOSER", "draft.proposer", "a draft's proposer must not be empty");
   }
 
   const createdAt = source.createdAt;
   if (!isValidDraftTimestamp(createdAt)) {
-    fail(
+    throw new DraftError(
       "INVALID_CREATED_AT",
       "draft.createdAt",
       "a draft's createdAt must be a valid ISO-8601 timestamp",
@@ -215,7 +211,7 @@ export function verifyDraft(
     draftIdentity(draft.contract, draft.gap, draft.proposer, draft.createdAt),
   );
   if (recomputed !== draft.draftDigest) {
-    fail(
+    throw new DraftError(
       "DIGEST_MISMATCH",
       "draft.draftDigest",
       `draft digest mismatch: recorded ${draft.draftDigest}, recomputed ${recomputed}`,

@@ -192,6 +192,7 @@ fn reviewed_error_pairs_validate_and_reconstruct_without_retry() -> Result<(), B
             match result {
                 Err(RemoteCallError::Declared(error)) => {
                     assert_eq!(error.code(), case["value"]["code"]);
+                    assert_eq!(FaultCodec::encode(&error)?, case["value"]["details"]);
                 }
                 other => return Err(format!("accepted pair lost declared error: {other:?}").into()),
             }

@@ -1,4 +1,5 @@
 import {
+  cloneJson,
   normalizeJson,
   portableSchema,
   type JsonObject,
@@ -6,7 +7,7 @@ import {
   type PortableSchema,
   type Sha256Digest,
 } from "@foxworth/boundary/program";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import type {
   AnyInteractionDefinition,
   AuthoringSchema,
@@ -57,18 +58,18 @@ type NoInputDefinitionSource<
 function ownData(source: object, key: string): unknown {
   let descriptor: PropertyDescriptor | undefined;
   try {
-    descriptor = Object.getOwnPropertyDescriptor(source, key);
+    descriptor = Reflect.getOwnPropertyDescriptor(source, key);
   } catch (cause) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       `defineInteraction.${key}`,
       "interaction declaration could not be inspected",
-      cause,
+      { cause },
     );
   }
   if (!descriptor) return undefined;
   if (!("value" in descriptor) || !descriptor.enumerable) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       `defineInteraction.${key}`,
       "interaction declaration fields must be enumerable data properties",
@@ -80,7 +81,7 @@ function ownData(source: object, key: string): unknown {
 function stringList(value: unknown, path: string): readonly string[] {
   if (value === undefined) return Object.freeze([]);
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       path,
       "interaction footprints must be arrays of strings",
@@ -101,7 +102,7 @@ function errorSchemas(
     return Object.freeze({});
   }
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       "defineInteraction.errors",
       "declared errors must be a record of authoring schemas",
@@ -110,7 +111,7 @@ function errorSchemas(
   const result: Record<string, AuthoringSchema> = {};
   for (const key of Object.keys(value).sort()) {
     if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(key)) {
-      failHost(
+      throw new HostError(
         "INVALID_DECLARATION",
         `defineInteraction.errors.${key}`,
         "declared error codes must be stable ASCII tokens",
@@ -135,7 +136,7 @@ function definitionAnnotations(explicit: unknown): JsonObject | undefined {
       typeof normalized !== "object" ||
       Array.isArray(normalized)
     ) {
-      failHost(
+      throw new HostError(
         "INVALID_DECLARATION",
         "defineInteraction.annotations",
         "annotations must be a portable JSON object",
@@ -143,7 +144,7 @@ function definitionAnnotations(explicit: unknown): JsonObject | undefined {
     }
     const interaction = normalized as JsonObject;
     if (Object.hasOwn(interaction, "schemas")) {
-      failHost(
+      throw new HostError(
         "INVALID_DECLARATION",
         "defineInteraction.annotations.schemas",
         "schemas is reserved for compiler-produced schema annotations",
@@ -187,7 +188,7 @@ export function defineInteraction(
   source: Readonly<Record<string, unknown>>,
 ): AnyInteractionDefinition {
   if (source === null || typeof source !== "object" || Array.isArray(source)) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       "defineInteraction",
       "interaction declaration must be an object",
@@ -210,7 +211,7 @@ export function defineInteraction(
     (key) => typeof key !== "string" || !allowed.has(key),
   );
   if (unexpected !== undefined) {
-    failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       "defineInteraction",
       `unsupported interaction declaration field: ${String(unexpected)}`,
@@ -223,7 +224,7 @@ export function defineInteraction(
     ? ownData(source, "input") as AuthoringSchema
     : absentInputSchema;
   if (typeof id !== "string") {
-    failHost("INVALID_DECLARATION", "defineInteraction.id", "id must be a string");
+    throw new HostError("INVALID_DECLARATION", "defineInteraction.id", "id must be a string");
   }
   const summary = ownData(source, "summary");
   const description = ownData(source, "description");
@@ -231,21 +232,21 @@ export function defineInteraction(
   const idempotencyKey = ownData(source, "idempotencyKey");
   const compensates = ownData(source, "compensates");
   if (idempotencyKey !== undefined && typeof idempotencyKey !== "string") {
-    failHost("INVALID_DECLARATION", "defineInteraction.idempotencyKey", "idempotencyKey must be a string");
+    throw new HostError("INVALID_DECLARATION", "defineInteraction.idempotencyKey", "idempotencyKey must be a string");
   }
   if (compensates !== undefined && typeof compensates !== "string") {
-    failHost("INVALID_DECLARATION", "defineInteraction.compensates", "compensates must be a string");
+    throw new HostError("INVALID_DECLARATION", "defineInteraction.compensates", "compensates must be a string");
   }
   const authoredErrors = errorSchemas(ownData(source, "errors"));
   if (summary !== undefined && typeof summary !== "string") {
-    failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       "defineInteraction.summary",
       "summary must be a string",
     );
   }
   if (description !== undefined && typeof description !== "string") {
-    failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       "defineInteraction.description",
       "description must be a string",
@@ -304,6 +305,9 @@ const declaredErrors = new WeakSet<object>();
 const declaredErrorDefinitions = new WeakMap<object, AnyInteractionDefinition>();
 const declaredErrorContractDigests = new WeakMap<object, Sha256Digest>();
 
+// Capture the intrinsic so ScriptC can freeze a constructed class instance.
+const freezeDeclaredError = Object.freeze;
+
 export class DeclaredInteractionError<
   Details extends JsonValue = JsonValue,
 > extends Error {
@@ -317,7 +321,7 @@ export class DeclaredInteractionError<
     this.interactionId = interactionId;
     this.code = code;
     this.details = details;
-    Object.freeze(this);
+    freezeDeclaredError(this);
   }
 }
 
@@ -330,34 +334,34 @@ export function declaredInteractionError<
   details: DefinitionErrorsFor<Definition>[Code],
 ): DeclaredInteractionError<DefinitionErrorsFor<Definition>[Code]> {
   if (!isInteractionDefinition(definition)) {
-    return failHost(
+    throw new HostError(
       "FORGED_DEFINITION",
       "declaredInteractionError.definition",
       "declared errors require an authentic interaction definition",
     );
   }
   if (!Object.hasOwn(definition.errors, code)) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARED_ERROR",
       `declaredInteractionError.${definition.id}.${code}`,
       "the interaction does not declare this error code",
     );
   }
-  let portable: JsonValue;
+  let portable: DefinitionErrorsFor<Definition>[Code];
   try {
-    portable = normalizeJson(details, `${definition.id}.errors.${code}`);
+    portable = cloneJson(details, `${definition.id}.errors.${code}`);
   } catch (cause) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARED_ERROR",
       `${definition.id}.errors.${code}`,
       "declared error details must be portable JSON",
-      cause,
+      { cause },
     );
   }
   const error = new DeclaredInteractionError(definition.id, code, portable);
   declaredErrors.add(error);
   declaredErrorDefinitions.set(error, definition);
-  return error as never;
+  return error;
 }
 
 /** Reconstructs a validated declared error for a typed local caller. */

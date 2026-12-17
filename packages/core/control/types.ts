@@ -1,3 +1,6 @@
+import type { ControlRequester, ProposalReference } from "./request-types";
+export type { ControlRequest, ControlRequester, ControlRequestOptions, ProposalReference } from "./request-types";
+
 import type {
   JsonObject,
   JsonValue,
@@ -535,21 +538,6 @@ export type ControlOptions<Actor> = {
   readonly lease?: LeaseOptions;
 };
 
-export type ControlRequest<Actor, Context> = {
-  readonly actor: Actor;
-  readonly context: Context;
-  readonly target: ControlTarget;
-  readonly input: unknown;
-};
-
-/** Atomic control phases over one host-neutral interaction binding. */
-/** Proposal-creation authority used by request-mode Host contributions. */
-export interface ControlRequester<Actor, Context = unknown> {
-  request<Preview extends JsonValue = JsonValue, Output = unknown>(
-    request: ControlRequest<Actor, Context>,
-  ): Promise<Proposal<Preview, Output>>;
-}
-
 export type ControlRecord =
   | Proposal
   | Approval
@@ -564,7 +552,8 @@ export type ControlRecordRef = Readonly<{
 
 export interface ControlReader<Status = unknown, Query = unknown> {
   get(reference: ControlRecordRef): Promise<ControlRecord | undefined>;
-  status(reference: Proposal | string): Promise<Status>;
+  /** Pass a reference to require the original proposal, or a string for an ID-only lookup. */
+  status(reference: ProposalReference | string): Promise<Status>;
   list(query?: Query): Promise<readonly Status[]>;
   page(query: ControlPageQuery): Promise<ControlPage<Status>>;
 }

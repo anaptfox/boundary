@@ -1,6 +1,6 @@
 import { composePrograms, createInteractionDescriptor, createProgram, diffPrograms, portableSchema, type JsonObject, type PortableSchema, type Program } from "@foxworth/boundary/program";
 import { declaredErrorSchema, isInteractionDefinition } from "./definitions";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import type { AnyInteractionDefinition, CompileInteractionsOptions, CompiledInteractions, InteractionDefinitions, InteractionHandle, InteractionLowering, SchemaAdapter } from "./types";
 import type { AsyncInteractionLowering } from "./async-lowering";
 import { dataEntries, descriptorAnnotations, snapshotDefinitions } from "./definition-snapshot";
@@ -109,7 +109,7 @@ function compileSnapshot<Definitions extends InteractionDefinitions>(
   const ids = new Set<string>();
   for (const descriptor of descriptors) {
     if (ids.has(descriptor.contract.id)) {
-      failHost(
+      throw new HostError(
         "DUPLICATE_INTERACTION_ID",
         `interactions.${descriptor.contract.id}`,
         `duplicate interaction id: ${descriptor.contract.id}`,
@@ -240,7 +240,7 @@ export function compileInteractions(
     typeof lowering !== "object" ||
     typeof lowering.lower !== "function"
   ) {
-    failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       "lowering",
       "interaction lowering must expose a lower function",
@@ -253,18 +253,18 @@ export function compileInteractions(
     try {
       definition = lowering.lower(native, Object.freeze({ alias }));
       if (definition !== null && typeof definition === "object" && "then" in definition) {
-        failHost("INVALID_DECLARATION", `lowering.${alias}`, "asynchronous lowering requires compileInteractionsAsync");
+        throw new HostError("INVALID_DECLARATION", `lowering.${alias}`, "asynchronous lowering requires compileInteractionsAsync");
       }
     } catch (cause) {
-      failHost(
+      throw new HostError(
         "INVALID_DECLARATION",
         `lowering.${alias}`,
         "native interaction lowering failed",
-        cause,
+        { cause },
       );
     }
     if (!isInteractionDefinition(definition)) {
-      failHost(
+      throw new HostError(
         "FORGED_DEFINITION",
         `lowering.${alias}`,
         "interaction lowering must return an authentic interaction definition",
@@ -296,10 +296,10 @@ export async function compileInteractionsAsync<
     try {
       definition = await lowering.lower(value as Native[string], Object.freeze({ alias }));
     } catch (cause) {
-      failHost("INVALID_DECLARATION", `lowering.${alias}`, "native interaction lowering failed", cause);
+      throw new HostError("INVALID_DECLARATION", `lowering.${alias}`, "native interaction lowering failed", { cause });
     }
     if (!isInteractionDefinition(definition)) {
-      failHost("FORGED_DEFINITION", `lowering.${alias}`, "interaction lowering must return an authentic interaction definition");
+      throw new HostError("FORGED_DEFINITION", `lowering.${alias}`, "interaction lowering must return an authentic interaction definition");
     }
     definitions[alias] = definition;
     nativeTargets.set(alias, value);
@@ -328,7 +328,7 @@ export function composeCompiledInteractions<
     const metadata = metadataForCompiled(compiled);
     for (const [alias, definition] of Object.entries(metadata.definitions)) {
       if (Object.hasOwn(definitions, alias)) {
-        failHost(
+        throw new HostError(
           "DUPLICATE_INTERACTION_ALIAS",
           `interactions.${alias}`,
           `compiled interaction alias is duplicated: ${alias}`,

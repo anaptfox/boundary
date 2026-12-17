@@ -1,8 +1,8 @@
 import type { InteractionMode, ProjectionBindingManifest, RawInvocationOutcome, RawInvocationResult } from "@foxworth/boundary/program";
 import { type JsonValue } from "@foxworth/boundary/program";
-import { HandoffError, failHandoff } from "./errors";
+import { HandoffError, outcomeError } from "./errors";
 import type { CheckedHandoff, HandoffExecutable, HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffResult } from "./types";
-import { FAULT_CAUSES, exact, outcomeFailure, pinnedInteraction, snapshot, validatedManifests } from "./checks";
+import { FAULT_CAUSES, exact, pinnedInteraction, snapshot, validatedManifests } from "./checks";
 import { validateProjectionBindingManifest } from "./manifest";
 import { validateHandoffInvocation, validateHandoffOutcome, validateHandoffOutcomeAgainstManifest } from "./messages";
 
@@ -140,7 +140,7 @@ async function outcomeFromRaw(
     raw.mode === invocation.mode &&
     raw.realizationId === invocation.realizationId;
   if (!pinsMatch) {
-    return outcomeFailure("outcome", "host outcome does not echo the invocation identity pins");
+    throw outcomeError("outcome", "host outcome does not echo the invocation identity pins");
   }
   const outcome = validateHandoffOutcome({
     version: 1,
@@ -184,7 +184,7 @@ async function executeWithManifest<Context>(
   }
   const interaction = binding.resolve(invocation.interactionId);
   if (!interaction) {
-    failHandoff("INTERACTION_NOT_EXPOSED", "invocation.interactionId", "live Binding no longer resolves this interaction");
+    throw new HandoffError("INTERACTION_NOT_EXPOSED", "invocation.interactionId", "live Binding no longer resolves this interaction");
   }
   let raw: RawInvocationOutcome;
   try {
@@ -223,7 +223,7 @@ export async function createHandoffInvocation(
   const manifest = validateProjectionBindingManifest(manifestValue);
   const interaction = validatedManifests.get(manifest)!.interactions.get(interactionId)?.get(mode);
   if (!interaction) {
-    failHandoff("MODE_NOT_EXPOSED", "interaction", "Binding does not expose the requested interaction mode");
+    throw new HandoffError("MODE_NOT_EXPOSED", "interaction", "Binding does not expose the requested interaction mode");
   }
   return validateHandoffInvocation({
     version: 1,

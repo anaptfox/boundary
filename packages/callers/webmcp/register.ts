@@ -2,12 +2,12 @@ import { isWebMcpAvailable, resolveModelContext } from "./host";
 import type { ModelContextPort, ModelContextActivityEvent, WebMcpActivity, RegisterWebMcpBindingOptions, RegisterWebMcpTransportOptions, WebMcpContextRequest, WebMcpFrame, WebMcpRegistration, WebMcpSyncOptions, WebMcpToolSummary } from "./types";
 import { PreparedTool, hostNameConflict, prepareCatalog } from "./catalog";
 import { LiveTool, executeTool } from "./execute";
-import { fail } from "./tools";
+import { WebMcpError } from "./errors";
 
 function requireModelContext(modelContext?: ModelContextPort): ModelContextPort {
   const resolvedPort = resolveModelContext(modelContext);
   if (!resolvedPort || !isWebMcpAvailable(resolvedPort)) {
-    fail(
+    throw new WebMcpError(
       "UNSUPPORTED_HOST",
       "modelContext",
       "document.modelContext.registerTool is not available",
@@ -60,7 +60,7 @@ async function openWebMcpRegistration<Context>(
 
   async function apply(syncOptions: WebMcpSyncOptions<Context>): Promise<void> {
     if (disposed) {
-      fail("DISPOSED_REGISTRATION", "sync", "this WebMCP registration has been disposed");
+      throw new WebMcpError("DISPOSED_REGISTRATION", "sync", "this WebMCP registration has been disposed");
     }
     const assigned = generation;
     const desired = await prepareCatalog(syncOptions);
@@ -141,13 +141,13 @@ async function openWebMcpRegistration<Context>(
             return;
           }
           if (hostNameConflict(error)) {
-            fail(
+            throw new WebMcpError(
               "INCOMPATIBLE_LIVE_REPLACEMENT",
               `tools.${prepared.interactionId}.name`,
               `tool name ${prepared.name} is already registered and cannot be replaced until reload`,
             );
           }
-          fail(
+          throw new WebMcpError(
             "REGISTRATION_FAILED",
             `tools.${prepared.interactionId}`,
             error instanceof Error ? error.message : "tool registration failed",
@@ -184,7 +184,7 @@ async function openWebMcpRegistration<Context>(
     for (const controller of pending) controller.abort();
     const run = queue.then(async () => {
       if (disposed) {
-        fail("DISPOSED_REGISTRATION", path, "this WebMCP registration has been disposed");
+        throw new WebMcpError("DISPOSED_REGISTRATION", path, "this WebMCP registration has been disposed");
       }
       if (assigned !== generation) return;
       await runApply();
@@ -226,7 +226,7 @@ export async function registerWebMcpBinding<Context>(
   options: RegisterWebMcpBindingOptions<Context>,
 ): Promise<WebMcpRegistration<Context>> {
   if (typeof options.context !== "function") {
-    fail(
+    throw new WebMcpError(
       "INVALID_TOOL",
       "registerWebMcpBinding.context",
       "context must resolve invocation-scoped host context",

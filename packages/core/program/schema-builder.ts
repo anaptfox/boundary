@@ -3,7 +3,7 @@ import {
   type PortableSchema,
   type PortableSchemaValue,
 } from "./validation";
-import type { JsonValue } from "./json";
+import type { JsonSchema, JsonValue } from "./json";
 
 type Primitive = string | number | boolean | null;
 type Schema<T extends JsonValue = JsonValue> = PortableSchema<T>;
@@ -76,17 +76,11 @@ function isOptionalSchema(
   );
 }
 
-function make<T extends JsonValue>(
-  definition: Record<string, unknown>,
-): PortableSchema<T> {
-  return portableSchema<T>(definition as never);
-}
-
 function pickDefined(
-  opts: Readonly<Record<string, unknown>> | undefined,
-): Record<string, unknown> {
+  opts: Readonly<Record<string, JsonValue | undefined>> | undefined,
+): Record<string, JsonValue> {
   if (!opts) return {};
-  const result: Record<string, unknown> = {};
+  const result: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(opts)) {
     if (value !== undefined) result[key] = value;
   }
@@ -94,40 +88,40 @@ function pickDefined(
 }
 
 function string(opts?: StringSchemaOptions): PortableSchema<string> {
-  return make<string>({ type: "string", ...pickDefined(opts) });
+  return portableSchema<string>({ type: "string", ...pickDefined(opts) });
 }
 
 function number(opts?: NumberSchemaOptions): PortableSchema<number> {
-  return make<number>({ type: "number", ...pickDefined(opts) });
+  return portableSchema<number>({ type: "number", ...pickDefined(opts) });
 }
 
 function integer(opts?: NumberSchemaOptions): PortableSchema<number> {
-  return make<number>({ type: "integer", ...pickDefined(opts) });
+  return portableSchema<number>({ type: "integer", ...pickDefined(opts) });
 }
 
 function boolean(): PortableSchema<boolean> {
-  return make<boolean>({ type: "boolean" });
+  return portableSchema<boolean>({ type: "boolean" });
 }
 
 function nil(): PortableSchema<null> {
-  return make<null>({ type: "null" });
+  return portableSchema<null>({ type: "null" });
 }
 
 function literal<const T extends Primitive>(value: T): PortableSchema<T> {
-  return make<T>({ const: value });
+  return portableSchema<T>({ const: value });
 }
 
 function enumeration<const T extends readonly [Primitive, ...Primitive[]]>(
   values: T,
 ): PortableSchema<T[number]> {
-  return make<T[number]>({ enum: [...values] });
+  return portableSchema<T[number]>({ enum: [...values] });
 }
 
 function array<S extends AnySchema>(
   item: S,
   opts?: ArraySchemaOptions,
 ): PortableSchema<readonly PortableSchemaValue<S>[]> {
-  return make<readonly PortableSchemaValue<S>[]>({
+  return portableSchema<readonly PortableSchemaValue<S>[]>({
     type: "array",
     items: item,
     ...pickDefined(opts),
@@ -137,7 +131,7 @@ function array<S extends AnySchema>(
 function tuple<const T extends readonly AnySchema[]>(
   items: T,
 ): PortableSchema<TupleValue<T>> {
-  return make<TupleValue<T>>({
+  return portableSchema<TupleValue<T>>({
     type: "array",
     prefixItems: [...items],
     items: false,
@@ -156,9 +150,9 @@ function optional<S extends AnySchema>(
 function buildObject(
   properties: Readonly<Record<string, PropertySchema>>,
   additionalProperties: boolean,
-): Record<string, unknown> {
+): JsonSchema {
   const entries = Object.entries(properties);
-  const props: Record<string, unknown> = {};
+  const props: Record<string, JsonSchema> = {};
   const required: string[] = [];
   for (const [key, value] of entries) {
     if (isOptionalSchema(value)) {
@@ -179,19 +173,19 @@ function buildObject(
 function object<const P extends Readonly<Record<string, PropertySchema>>>(
   properties: P,
 ): PortableSchema<ObjectValue<P>> {
-  return make<ObjectValue<P>>(buildObject(properties, false));
+  return portableSchema<ObjectValue<P>>(buildObject(properties, false));
 }
 
 function openObject<const P extends Readonly<Record<string, PropertySchema>>>(
   properties: P,
 ): PortableSchema<OpenObjectValue<P>> {
-  return make<OpenObjectValue<P>>(buildObject(properties, true));
+  return portableSchema<OpenObjectValue<P>>(buildObject(properties, true));
 }
 
 function nullable<S extends AnySchema>(
   schema: S,
 ): PortableSchema<PortableSchemaValue<S> | null> {
-  return make<PortableSchemaValue<S> | null>({
+  return portableSchema<PortableSchemaValue<S> | null>({
     anyOf: [schema, { type: "null" }],
   });
 }
@@ -199,7 +193,7 @@ function nullable<S extends AnySchema>(
 function record<S extends AnySchema>(
   valueSchema: S,
 ): PortableSchema<Readonly<Record<string, PortableSchemaValue<S>>>> {
-  return make<Readonly<Record<string, PortableSchemaValue<S>>>>({
+  return portableSchema<Readonly<Record<string, PortableSchemaValue<S>>>>({
     type: "object",
     additionalProperties: valueSchema,
   });
@@ -208,7 +202,7 @@ function record<S extends AnySchema>(
 function union<const S extends readonly [AnySchema, ...AnySchema[]]>(
   schemas: S,
 ): PortableSchema<PortableSchemaValue<S[number]>> {
-  return make<PortableSchemaValue<S[number]>>({ anyOf: [...schemas] });
+  return portableSchema<PortableSchemaValue<S[number]>>({ anyOf: [...schemas] });
 }
 
 function discriminatedUnion<
@@ -246,11 +240,11 @@ function discriminatedUnion<
     }
     seen.add(tag);
   }
-  return make<PortableSchemaValue<S[number]>>({ oneOf: [...variants] });
+  return portableSchema<PortableSchemaValue<S[number]>>({ oneOf: [...variants] });
 }
 
 function json(): PortableSchema<JsonValue> {
-  return make<JsonValue>({});
+  return portableSchema<JsonValue>({});
 }
 
 /**

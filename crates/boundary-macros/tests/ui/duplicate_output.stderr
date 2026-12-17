@@ -1,0 +1,5 @@
+error: BOUNDARY_INTERACTION_DUPLICATE: `output` may only be specified once
+ --> tests/ui/duplicate_output.rs:4:40
+  |
+4 | #[interaction(id = "one", output = (), output = ())]
+  |                                        ^^^^^^

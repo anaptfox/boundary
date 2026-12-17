@@ -15,6 +15,8 @@ export {
 export { implementInteractions } from "./implement";
 export { bindNativeInteractions, type NativeDispatchers } from "./native-bindings";
 export { createHost, CreateHostError } from "./bind-interactions";
+export { defineModule, createModuleHost } from "./modules";
+export type { BoundaryModule, ModuleInstallation, ModuleSelection } from "./modules";
 export { bindAuthorizedProjection, type AuthorizedAdmission, type AuthorizedAdmissionDecision } from "./authorized";
 export { unwrapOutcome, type DeclaredErrorOutcome, type DirectOutcome, type RequestOutcome } from "./caller-outcomes";
 export type {

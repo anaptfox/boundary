@@ -57,6 +57,12 @@ const definitions = {
   }),
 } as const;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 describe("native dispatch outcomes", () => {
   it("preserves host-owned outcomes and never retries dispatch", async () => {
     const compiled = compileInteractions(definitions);
@@ -224,6 +230,50 @@ describe("native dispatch outcomes", () => {
     expect(outcome).toMatchObject({
       certainty: "unknown",
       result: { kind: "fault", cause: "invalid-realization-outcome" },
+    });
+  });
+
+  it("keeps simultaneous calls on one binding isolated until settlement", async () => {
+    const compiled = compileInteractions(definitions);
+    const pending = deferred<NativeDispatchOutcome<typeof definitions.create>>();
+    const release = deferred<void>();
+    const { installation } = installInteractions(compiled, {
+      installationId: "native:overlap",
+      bindings: [{
+        interaction: compiled.handles.create,
+        target: {},
+        async dispatch({ input, outcomes }) {
+          if (input.title === "first") {
+            const token = outcomes.declared("rejected", { title: input.title });
+            pending.resolve(token);
+            await release.promise;
+            return token;
+          }
+          return pending.promise;
+        },
+      }],
+      realizationIds: { create: { direct: "native:overlap:create" } },
+    });
+    const projection = projectInteractions(compiled, { create: "direct" });
+    const bound = bindProjection(projection, installation, {
+      admit: () => ({ decision: "allow" }),
+    });
+    if (bound.status !== "bound") throw new Error("expected bound caller");
+    const caller = bound.binding.connect();
+    const handle = bound.binding.resolve("native.outcome.create")!;
+    const first = caller.callRaw(handle, { title: "first" });
+    await pending.promise;
+    try {
+      await expect(caller.callRaw(handle, { title: "second" })).resolves.toMatchObject({
+        certainty: "unknown",
+        result: { kind: "fault", cause: "invalid-realization-outcome" },
+      });
+    } finally {
+      release.resolve();
+    }
+    await expect(first).resolves.toMatchObject({
+      certainty: "completed",
+      result: { kind: "declared-error", code: "rejected", details: { title: "first" } },
     });
   });
 

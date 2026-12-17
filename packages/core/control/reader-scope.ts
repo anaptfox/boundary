@@ -5,15 +5,15 @@ import type {
   ControlSubject,
 } from "./types";
 
-function invalidScope(path: string, message: string): never {
-  throw new TypeError(`${path}: ${message}`);
+function invalidScope(path: string, message: string): TypeError {
+  return new TypeError(`${path}: ${message}`);
 }
 
 function portableSnapshot(value: unknown, path: string): JsonValue {
   try {
     return cloneJson(value as JsonValue, path);
   } catch {
-    return invalidScope(path, "scope must be exact portable data");
+    throw invalidScope(path, "scope must be exact portable data");
   }
 }
 
@@ -25,25 +25,25 @@ function exactKeys(
   const keys = Object.keys(value);
   const unexpected = keys.find((key) => !expected.includes(key));
   if (unexpected !== undefined) {
-    invalidScope(`${path}.${unexpected}`, "unexpected scope field");
+    throw invalidScope(`${path}.${unexpected}`, "unexpected scope field");
   }
   const missing = expected.find((key) => !Object.hasOwn(value, key));
   if (missing !== undefined) {
-    invalidScope(`${path}.${missing}`, "required scope field is missing");
+    throw invalidScope(`${path}.${missing}`, "required scope field is missing");
   }
 }
 
 function subject(value: unknown, path: string): ControlSubject {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return invalidScope(path, "tenant must be an exact subject");
+    throw invalidScope(path, "tenant must be an exact subject");
   }
   const raw = value as Record<string, unknown>;
   exactKeys(raw, ["kind", "id"], path);
   if (typeof raw.kind !== "string" || raw.kind.trim().length === 0) {
-    invalidScope(`${path}.kind`, "tenant kind must be a non-empty string");
+    throw invalidScope(`${path}.kind`, "tenant kind must be a non-empty string");
   }
   if (typeof raw.id !== "string" || raw.id.trim().length === 0) {
-    invalidScope(`${path}.id`, "tenant id must be a non-empty string");
+    throw invalidScope(`${path}.id`, "tenant id must be a non-empty string");
   }
   return Object.freeze({ kind: raw.kind, id: raw.id });
 }
@@ -54,19 +54,19 @@ export function snapshotControlReaderScope(
 ): ControlReaderScope {
   const owned = portableSnapshot(value, "control.reader.scope");
   if (!owned || typeof owned !== "object" || Array.isArray(owned)) {
-    return invalidScope("control.reader.scope", "scope is required");
+    throw invalidScope("control.reader.scope", "scope is required");
   }
   const raw = owned as Record<string, unknown>;
   exactKeys(raw, ["interactionIds", "tenant"], "control.reader.scope");
   if (!Array.isArray(raw.interactionIds) || raw.interactionIds.length === 0) {
-    invalidScope(
+    throw invalidScope(
       "control.reader.scope.interactionIds",
       "at least one interaction id is required",
     );
   }
   const interactionIds = raw.interactionIds.map((interactionId, index) => {
     if (!isInteractionId(interactionId)) {
-      return invalidScope(
+      throw invalidScope(
         `control.reader.scope.interactionIds[${index}]`,
         "interaction id is invalid",
       );
@@ -74,7 +74,7 @@ export function snapshotControlReaderScope(
     return interactionId;
   });
   if (new Set(interactionIds).size !== interactionIds.length) {
-    invalidScope(
+    throw invalidScope(
       "control.reader.scope.interactionIds",
       "interaction ids must be unique",
     );

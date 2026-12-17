@@ -7,7 +7,7 @@ import {
   type Sha256Digest,
 } from "@foxworth/boundary/program";
 import { metadataForCompiled, metadataForHandle } from "./compile";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import type {
   AnyInteractionDefinition,
   CompiledInteractions,
@@ -99,7 +99,7 @@ export function createControlRequestContributions<
 ): ControlRequestContributions<Definitions, Context> {
   metadataForCompiled(compiled);
   if (sources === null || typeof sources !== "object" || Array.isArray(sources)) {
-    return failHost(
+    throw new HostError(
       "INVALID_REQUEST_BINDING",
       "control.requests",
       "control request contributions must be a record",
@@ -108,7 +108,7 @@ export function createControlRequestContributions<
   const entries = new Map<string, ControlRequestEntry<Context>>();
   for (const alias of Reflect.ownKeys(sources)) {
     if (typeof alias !== "string") {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${String(alias)}`,
         "control request contribution aliases must be strings",
@@ -116,7 +116,7 @@ export function createControlRequestContributions<
     }
     const property = Object.getOwnPropertyDescriptor(sources, alias);
     if (!property || !("value" in property) || !property.enumerable) {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${alias}`,
         "control request contributions must be enumerable data properties",
@@ -124,7 +124,7 @@ export function createControlRequestContributions<
     }
     const source = property.value as ControlRequestContributionSource;
     if (source === null || typeof source !== "object") {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${alias}`,
         "control request contribution must be an object",
@@ -133,7 +133,7 @@ export function createControlRequestContributions<
     const interaction = source.interaction;
     const handle = metadataForHandle(interaction);
     if (!handle || handle.compiled !== compiled || handle.alias !== alias) {
-      failHost(
+      throw new HostError(
         "FOREIGN_HANDLE",
         `control.requests.${alias}.interaction`,
         "control request contribution requires this compilation's handle under the same alias",
@@ -141,7 +141,7 @@ export function createControlRequestContributions<
     }
     const controlDigest = source.controlDigest;
     if (!isSha256Digest(controlDigest)) {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${alias}.controlDigest`,
         "control request contribution requires an exact control digest",
@@ -157,7 +157,7 @@ export function createControlRequestContributions<
     );
     const request = source.request;
     if (typeof request !== "function") {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${alias}.request`,
         "control request contribution must expose proposal creation",
@@ -185,7 +185,7 @@ export function metadataForControlRequestContributions<Context>(
   value: unknown,
 ): ControlRequestContributionMetadata<Context> {
   if (value === null || typeof value !== "object") {
-    return failHost(
+    throw new HostError(
       "INVALID_REQUEST_BINDING",
       "requests",
       "an authentic Host request contribution artifact is required",
@@ -193,7 +193,7 @@ export function metadataForControlRequestContributions<Context>(
   }
   const metadata = contributionMetadata.get(value);
   if (!metadata) {
-    return failHost(
+    throw new HostError(
       "INVALID_REQUEST_BINDING",
       "requests",
       "an authentic Host request contribution artifact is required",

@@ -11,8 +11,8 @@ class SnapshotTestError extends Error {
   }
 }
 
-function fail(failure: SnapshotFailure): never {
-  throw new SnapshotTestError(failure);
+function error(failure: SnapshotFailure): SnapshotTestError {
+  return new SnapshotTestError(failure);
 }
 
 function walk(
@@ -23,7 +23,7 @@ function walk(
     readonly optionalKeys?: readonly string[];
   },
 ): Record<string, unknown> {
-  return exactObject(value, { ...options, fail });
+  return exactObject(value, { ...options, error });
 }
 
 function expectSnapshotFailure(run: () => unknown, code: string, path?: string): void {
@@ -207,14 +207,14 @@ describe("exactObject", () => {
 
 describe("snapshotJson", () => {
   it("clones and freezes portable JSON", () => {
-    const result = snapshotJson({ a: [1, "x", null] }, { path: "$", fail });
+    const result = snapshotJson({ a: [1, "x", null] }, { path: "$", error });
     expect(result).toEqual({ a: [1, "x", null] });
     expect(Object.isFrozen(result)).toBe(true);
   });
 
-  it("routes JsonError diagnostics through the caller's fail callback", () => {
+  it("routes JsonError diagnostics through the caller's error factory", () => {
     expectSnapshotFailure(
-      () => snapshotJson({ value: undefined }, { path: "$", fail }),
+      () => snapshotJson({ value: undefined }, { path: "$", error }),
       "JSON_UNDEFINED",
       "$.value",
     );

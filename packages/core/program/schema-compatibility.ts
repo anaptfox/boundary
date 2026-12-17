@@ -148,10 +148,10 @@ function itemSlot(schema: JsonSchema, index: number): Slot {
   const prefix = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
   if (index < prefix.length) {
     const positional = prefix[index];
-    return isObject(positional as never) ? positional as JsonSchema : {};
+    return isObject(positional) ? positional : {};
   }
   if (schema.items === false) return false;
-  return isObject(schema.items as never) ? schema.items as JsonSchema : undefined;
+  return isObject(schema.items) ? schema.items : undefined;
 }
 
 /** The largest array length a schema admits, from maxItems and a closed tuple. */
@@ -236,22 +236,22 @@ function acceptsCombinators(
 ): ContractCompatibility {
   if (Array.isArray(narrower.anyOf)) {
     for (const [index, alternative] of narrower.anyOf.entries()) {
-      if (!isObject(alternative as never)) continue;
-      const nested = acceptsEvery(wider, alternative as JsonSchema, `${path}.anyOf[${index}]`, extras);
+      if (!isObject(alternative)) continue;
+      const nested = acceptsEvery(wider, alternative, `${path}.anyOf[${index}]`, extras);
       if (!nested.compatible) return nested;
     }
   }
   if (Array.isArray(narrower.oneOf)) {
     for (const [index, alternative] of narrower.oneOf.entries()) {
-      if (!isObject(alternative as never)) continue;
-      const nested = acceptsEvery(wider, alternative as JsonSchema, `${path}.oneOf[${index}]`, extras);
+      if (!isObject(alternative)) continue;
+      const nested = acceptsEvery(wider, alternative, `${path}.oneOf[${index}]`, extras);
       if (!nested.compatible) return nested;
     }
   }
   if (Array.isArray(narrower.allOf) && !Array.isArray(wider.allOf)) {
     for (const [index, alternative] of narrower.allOf.entries()) {
-      if (!isObject(alternative as never)) continue;
-      const nested = acceptsEvery(wider, alternative as JsonSchema, `${path}.allOf[${index}]`, extras);
+      if (!isObject(alternative)) continue;
+      const nested = acceptsEvery(wider, alternative, `${path}.allOf[${index}]`, extras);
       if (!nested.compatible) return nested;
     }
   }
@@ -261,8 +261,8 @@ function acceptsCombinators(
   if (Array.isArray(wider.anyOf) && !narrowerIsUnion) {
     const match = wider.anyOf.some(
       (alternative) =>
-        isObject(alternative as never) &&
-        acceptsEvery(alternative as JsonSchema, narrower, path, extras).compatible,
+        isObject(alternative) &&
+        acceptsEvery(alternative, narrower, path, extras).compatible,
     );
     if (!match) return incompatible("schema is not covered by anyOf", `${path}.anyOf`);
   }
@@ -273,15 +273,14 @@ function acceptsCombinators(
     const offeredType = schemaType(narrower);
     let matches = 0;
     for (const alternative of wider.oneOf) {
-      if (!isObject(alternative as never)) {
+      if (!isObject(alternative)) {
         return incompatible("oneOf exclusivity is not proven", `${path}.oneOf`);
       }
-      const branch = alternative as JsonSchema;
-      if (acceptsEvery(branch, narrower, path, extras).compatible) {
+      if (acceptsEvery(alternative, narrower, path, extras).compatible) {
         matches += 1;
         continue;
       }
-      const branchType = schemaType(branch);
+      const branchType = schemaType(alternative);
       if (offeredType === undefined || branchType === undefined ||
         typeSubtype(offeredType, branchType) || typeSubtype(branchType, offeredType)) {
         return incompatible("oneOf exclusivity is not proven", `${path}.oneOf`);
@@ -291,13 +290,13 @@ function acceptsCombinators(
   }
   if (Array.isArray(wider.allOf)) {
     for (const [index, alternative] of wider.allOf.entries()) {
-      if (!isObject(alternative as never)) continue;
-      const nested = acceptsEvery(alternative as JsonSchema, narrower, `${path}.allOf[${index}]`, extras);
+      if (!isObject(alternative)) continue;
+      const nested = acceptsEvery(alternative, narrower, `${path}.allOf[${index}]`, extras);
       if (!nested.compatible) return nested;
     }
   }
-  if (isObject(wider.not as never) || isObject(narrower.not as never)) {
-    if (!jsonEquals(wider.not as never, narrower.not as never)) {
+  if (isObject(wider.not) || isObject(narrower.not)) {
+    if (!jsonEquals(wider.not, narrower.not)) {
       return incompatible("not schemas are not compatible", `${path}.not`);
     }
   }

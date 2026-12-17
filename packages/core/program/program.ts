@@ -1,8 +1,8 @@
-import { ProgramError, type ProgramDiagnosticCode } from "./program-error";
+import { ProgramError } from "./program-error";
+import { hashJson } from "./json-hash";
 import {
   cloneJson,
   compareUtf8,
-  hashJson,
   isSha256Digest,
   normalizeJson,
   type DomainHasher,
@@ -86,14 +86,6 @@ export type ProgramDiff = {
 
 export { ProgramError, type ProgramDiagnosticCode } from "./program-error";
 
-function fail(
-  code: ProgramDiagnosticCode,
-  path: string,
-  message: string,
-): never {
-  throw new ProgramError(code, path, message);
-}
-
 function digest(
   hasher: DomainHasher,
   domain: string,
@@ -101,7 +93,7 @@ function digest(
 ): Sha256Digest {
   const result = hasher(domain, value);
   if (!isSha256Digest(result)) {
-    fail(
+    throw new ProgramError(
       "INVALID_HASHER_RESULT",
       domain,
       "hasher must return sha256:<64 lowercase hex>",
@@ -112,7 +104,7 @@ function digest(
 
 function validateInteractionId(id: string): void {
   if (!isInteractionId(id)) {
-    fail(
+    throw new ProgramError(
       "INVALID_INTERACTION_ID",
       `${id || "interaction"}.id`,
       `interaction id must be a stable ASCII token of at most 128 characters: ${id}`,
@@ -130,14 +122,14 @@ function normalizeEffects(
   try {
     value = normalizeJson(rawValue, path);
   } catch {
-    return fail(
+    throw new ProgramError(
       "INVALID_INTERACTION_FOOTPRINT",
       path,
       `${field} must be an own enumerable data-property array of strings`,
     );
   }
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
-    return fail(
+    throw new ProgramError(
       "INVALID_INTERACTION_FOOTPRINT",
       path,
       `${field} must be an own enumerable data-property array of strings`,
@@ -147,7 +139,7 @@ function normalizeEffects(
   const normalized = [...new Set(values.map((value) => validateFootprint(value, path)))].sort(compareUtf8);
   const empty = normalized.find((value) => !value.trim());
   if (empty !== undefined) {
-    fail(
+    throw new ProgramError(
       field === "reads" ? "EMPTY_READ" : "EMPTY_CHANGE",
       `${interactionId}.contract.${field}`,
       `${interactionId} has an empty ${field === "reads" ? "read" : "change"}`,
@@ -161,7 +153,7 @@ function normalizeTrait(id: string, field: "idempotencyKey" | "compensates", val
   if (typeof value !== "string" || (field === "idempotencyKey"
     ? !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/u.test(value)
     : !isInteractionId(value) || value === id)) {
-    fail("INVALID_CONTRACT_TRAIT", `${id}.contract.${field}`, field === "compensates" && value === id
+    throw new ProgramError("INVALID_CONTRACT_TRAIT", `${id}.contract.${field}`, field === "compensates" && value === id
       ? "an interaction cannot compensate itself"
       : `invalid ${field}`);
   }
@@ -170,7 +162,7 @@ function normalizeTrait(id: string, field: "idempotencyKey" | "compensates", val
 
 function normalizeContract(contract: InteractionContract): InteractionContract {
   if (contract.version !== 1) {
-    fail(
+    throw new ProgramError(
       "UNSUPPORTED_CONTRACT_VERSION",
       `${contract.id}.contract.version`,
       `${contract.id} must use interaction contract version 1`,
@@ -182,7 +174,7 @@ function normalizeContract(contract: InteractionContract): InteractionContract {
     path: `${id}.contract`,
     keys: ["version", "id", "inputSchema", "outputSchema", "reads", "changes"],
     optionalKeys: ["errorSchema", "idempotencyKey", "compensates"],
-    fail: (f) => fail("INVALID_INTERACTION_FOOTPRINT", f.path, f.message),
+    error: (f) => new ProgramError("INVALID_INTERACTION_FOOTPRINT", f.path, f.message),
   });
   validatePortableSchema(snapped.inputSchema as JsonSchema, `${id}.inputSchema`);
   validatePortableSchema(snapped.outputSchema as JsonSchema, `${id}.outputSchema`);
@@ -215,7 +207,7 @@ function normalizeDocumentation(
   try {
     const value = normalizeJson(docs, "descriptor.docs");
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      fail(
+      throw new ProgramError(
         "INVALID_DOCUMENTATION",
         "descriptor.docs",
         "interaction documentation must be an object",
@@ -224,7 +216,7 @@ function normalizeDocumentation(
     normalized = value as JsonObject;
   } catch (error) {
     if (error instanceof ProgramError) throw error;
-    fail(
+    throw new ProgramError(
       "INVALID_DOCUMENTATION",
       "descriptor.docs",
       "interaction documentation must be portable data",
@@ -234,7 +226,7 @@ function normalizeDocumentation(
     (key) => key !== "summary" && key !== "description",
   );
   if (unexpected !== undefined) {
-    fail(
+    throw new ProgramError(
       "INVALID_DOCUMENTATION",
       `descriptor.docs.${unexpected}`,
       `unsupported documentation field: ${unexpected}`,
@@ -242,7 +234,7 @@ function normalizeDocumentation(
   }
   for (const field of ["summary", "description"] as const) {
     if (normalized[field] !== undefined && typeof normalized[field] !== "string") {
-      fail(
+      throw new ProgramError(
         "INVALID_DOCUMENTATION",
         `descriptor.docs.${field}`,
         `${field} must be a string`,
@@ -333,7 +325,7 @@ function normalizeDescriptor(
   hasher: DomainHasher,
 ): InteractionDescriptor {
   if (descriptor.version !== 1) {
-    fail(
+    throw new ProgramError(
       "UNSUPPORTED_DESCRIPTOR_VERSION",
       `${descriptor.contract.id}.descriptor.version`,
       `${descriptor.contract.id} must use interaction descriptor version 1`,
@@ -348,7 +340,7 @@ function normalizeDescriptor(
     hasher,
   );
   if (normalized.contractDigest !== descriptor.contractDigest) {
-    fail(
+    throw new ProgramError(
       "CONTRACT_DIGEST_MISMATCH",
       `${descriptor.contract.id}.contractDigest`,
       `${descriptor.contract.id} contract digest does not match its contract`,
@@ -388,7 +380,7 @@ export function createProgram(
   for (let index = 1; index < normalized.length; index += 1) {
     const current = normalized[index]!;
     if (normalized[index - 1]!.contract.id === current.contract.id) {
-      fail(
+      throw new ProgramError(
         "DUPLICATE_INTERACTION_ID",
         `program.interactions.${current.contract.id}`,
         `duplicate interaction id: ${current.contract.id}`,
@@ -409,7 +401,7 @@ export function validateProgram(
   hasher: DomainHasher = hashJson,
 ): Program {
   if (program.version !== 1) {
-    fail(
+    throw new ProgramError(
       "UNSUPPORTED_PROGRAM_VERSION",
       "program.version",
       "program must use version 1",
@@ -417,7 +409,7 @@ export function validateProgram(
   }
   const normalized = createProgram(program.interactions, hasher);
   if (normalized.programDigest !== program.programDigest) {
-    fail(
+    throw new ProgramError(
       "PROGRAM_DIGEST_MISMATCH",
       "program.programDigest",
       "program digest does not match its interactions",

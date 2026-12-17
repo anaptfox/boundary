@@ -17,9 +17,12 @@ function run(command, args, cwd) {
 
 /** Reuse the actual tarball consumer; never resolve these proofs to TS source. */
 export function provePortableRuntimes(consumerRoot, workspaceRoot, includeOtherRuntimes) {
-  copyFileSync(new URL("../fixtures/portable-runtime/portable-control.mjs", import.meta.url),
-    path.join(consumerRoot, "portable-control.mjs"));
-  run(process.execPath, ["portable-control.mjs"], consumerRoot);
+  const fixtures = ["portable-json.mjs", "portable-control.mjs"];
+  for (const fixture of fixtures) {
+    copyFileSync(new URL(`../fixtures/portable-runtime/${fixture}`, import.meta.url),
+      path.join(consumerRoot, fixture));
+    run(process.execPath, [fixture], consumerRoot);
+  }
   if (!includeOtherRuntimes) return;
 
   // Bun executes JS/TS but delegates static TS checking to the TypeScript compiler.
@@ -28,7 +31,7 @@ export function provePortableRuntimes(consumerRoot, workspaceRoot, includeOtherR
     path.join(workspaceRoot, "node_modules/typescript/bin/tsc"),
     "--project", "tsconfig.proof.json", "--noEmit",
   ], consumerRoot);
-  for (const fixture of ["execute-reference.mjs", "portable-control.mjs"]) {
+  for (const fixture of ["execute-reference.mjs", ...fixtures]) {
     run("bun", [fixture], consumerRoot);
   }
   console.log("portable Node/Bun packed-consumer proof passed; native framework subpaths excluded");

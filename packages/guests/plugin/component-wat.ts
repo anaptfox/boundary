@@ -1,8 +1,8 @@
 export type Atom = Readonly<{ value: string; quoted: boolean; bytes?: Uint8Array }>;
 export type Form = (Atom | Form)[];
 
-export function fail(message: string): never {
-  throw new Error(`cannot inspect component imports: ${message}`);
+export function inspectionError(message: string): Error {
+  return new Error(`cannot inspect component imports: ${message}`);
 }
 
 /** Tokenize the printer's S-expressions, without interpreting Wasm grammar. */
@@ -40,7 +40,7 @@ export function forms(wat: string): Form {
         const digits = wat.slice(cursor + 1, end);
         const point = Number.parseInt(digits, 16);
         if (end < 0 || !/^[0-9a-fA-F]+$/.test(digits) || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) {
-          fail("invalid printed Unicode escape");
+          throw inspectionError("invalid printed Unicode escape");
         }
         bytes.push(...encoder.encode(String.fromCodePoint(point)));
         cursor = end + 1;
@@ -48,9 +48,9 @@ export function forms(wat: string): Form {
       else if (escape === "t") bytes.push(9);
       else if (escape === "n") bytes.push(10);
       else if (escape === "r") bytes.push(13);
-      else fail("unsupported printed string escape");
+      else throw inspectionError("unsupported printed string escape");
     }
-    return fail("unterminated printed string");
+    throw inspectionError("unterminated printed string");
   };
   while (cursor < wat.length) {
     const character = wat[cursor]!;
@@ -68,7 +68,7 @@ export function forms(wat: string): Form {
         else if (wat.startsWith(";)", cursor)) { depth--; cursor += 2; }
         else cursor++;
       }
-      if (depth !== 0) fail("unterminated printed comment");
+      if (depth !== 0) throw inspectionError("unterminated printed comment");
       continue;
     }
     const current = stack[stack.length - 1]!;
@@ -76,7 +76,7 @@ export function forms(wat: string): Form {
       const form: Form = [];
       current.push(form); stack.push(form); cursor++;
     } else if (character === ")") {
-      if (stack.length === 1) fail("unmatched printed parenthesis");
+      if (stack.length === 1) throw inspectionError("unmatched printed parenthesis");
       stack.pop(); cursor++;
     } else if (character === '"') {
       current.push(quoted());
@@ -90,10 +90,10 @@ export function forms(wat: string): Form {
       current.push({ value: wat.slice(start, cursor), quoted: false });
     }
   }
-  if (stack.length !== 1) fail("unclosed printed parenthesis");
+  if (stack.length !== 1) throw inspectionError("unclosed printed parenthesis");
   const root = roots[0];
   if (roots.length !== 1 || !Array.isArray(root) || atom(root[0]) !== "component") {
-    fail("expected a component binary");
+    throw inspectionError("expected a component binary");
   }
   return root;
 }
@@ -104,18 +104,20 @@ export function atom(value: Atom | Form | undefined): string | undefined {
 
 export function name(form: Form): string {
   const value = form.find((item): item is Atom => !Array.isArray(item) && item.quoted);
-  if (value === undefined) fail("missing printed import or export name");
+  if (value === undefined) throw inspectionError("missing printed import or export name");
   return new TextDecoder("utf-8", { fatal: true }).decode(value.bytes);
 }
 
 export function optionalDescriptor(form: Form): Form | undefined {
   const definitions = form.filter((item): item is Form => Array.isArray(item) && !atom(item[0])?.startsWith("@"));
-  if (definitions.length > 1) fail("ambiguous printed type or import descriptor");
+  if (definitions.length > 1) throw inspectionError("ambiguous printed type or import descriptor");
   return definitions[0];
 }
 
 export function descriptor(form: Form): Form {
-  return optionalDescriptor(form) ?? fail("missing printed type or import descriptor");
+  const definition = optionalDescriptor(form);
+  if (definition === undefined) throw inspectionError("missing printed type or import descriptor");
+  return definition;
 }
 
 /**

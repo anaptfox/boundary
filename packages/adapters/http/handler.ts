@@ -87,8 +87,8 @@ function requestFailure(path: string, message: string): AdapterError {
   return error;
 }
 
-function fail(path: string, message: string): never {
-  throw new AdapterError("INVALID_DECLARATION", path, message);
+function declarationError(path: string, message: string): AdapterError {
+  return new AdapterError("INVALID_DECLARATION", path, message);
 }
 
 function pathPattern(path: string): {
@@ -96,20 +96,20 @@ function pathPattern(path: string): {
   readonly parameters: readonly string[];
 } {
   if (!path.startsWith("/") || path.includes("?") || path.includes("#")) {
-    fail("route.path", "route paths must be absolute pathnames without query or fragment");
+    throw declarationError("route.path", "route paths must be absolute pathnames without query or fragment");
   }
   const parameters: string[] = [];
   const pieces = path.split("/").filter(Boolean).map((segment) => {
     if (segment.startsWith("{") && segment.endsWith("}")) {
       const name = segment.slice(1, -1);
       if (!PATH_SEGMENT.test(name) || parameters.includes(name)) {
-        fail("route.path", `invalid or duplicate route parameter: ${name}`);
+        throw declarationError("route.path", `invalid or duplicate route parameter: ${name}`);
       }
       parameters.push(name);
       return "([^/]+)";
     }
     if (segment.includes("{") || segment.includes("}")) {
-      fail("route.path", "route parameters must occupy a complete path segment");
+      throw declarationError("route.path", "route parameters must occupy a complete path segment");
     }
     return segment.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   });
@@ -127,14 +127,14 @@ export function route<Handle extends AnyProjectedInteractionHandle>(
   const mode = modeForHandle(handle, options.mode, "route.mode");
   const method = options.method?.toUpperCase() as HttpMethod;
   if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) {
-    fail("route.method", `unsupported HTTP method: ${String(options.method)}`);
+    throw declarationError("route.method", `unsupported HTTP method: ${String(options.method)}`);
   }
   const parsedPath = pathPattern(options.path);
   if (handle.inputArity === 0 && parsedPath.parameters.length > 0) {
-    fail("route.path", `${handle.interactionId} takes no input and cannot bind path parameters`);
+    throw declarationError("route.path", `${handle.interactionId} takes no input and cannot bind path parameters`);
   }
   if (handle.inputArity === 0 && options.input !== undefined) {
-    fail("route.input", `${handle.interactionId} takes no input and cannot declare an input mapping`);
+    throw declarationError("route.input", `${handle.interactionId} takes no input and cannot declare an input mapping`);
   }
   if (
     options.successStatus !== undefined &&
@@ -144,10 +144,10 @@ export function route<Handle extends AnyProjectedInteractionHandle>(
       options.successStatus === 204 ||
       options.successStatus === 205)
   ) {
-    fail("route.successStatus", "successStatus must be a body-bearing 2xx integer");
+    throw declarationError("route.successStatus", "successStatus must be a body-bearing 2xx integer");
   }
   if (options.input !== undefined && typeof options.input !== "function") {
-    fail("route.input", "input must be a function");
+    throw declarationError("route.input", "input must be a function");
   }
   const headers = Object.freeze({ ...options.headers });
   const declaration = Object.freeze({
@@ -253,7 +253,7 @@ function compileRoutes(routes: readonly HttpRoute[]): readonly RouteRuntime[] {
   const seen = new Set<string>();
   return Object.freeze(routes.map((declaration, index) => {
     const runtime = routeRuntimes.get(declaration);
-    if (!runtime) fail(`routes[${index}]`, "routes must be created by route()");
+    if (!runtime) throw declarationError(`routes[${index}]`, "routes must be created by route()");
     const key = `${runtime.method} ${runtime.path}`;
     if (seen.has(key)) {
       throw new AdapterError("DUPLICATE_DECLARATION", `routes[${index}]`, `duplicate route: ${key}`);
@@ -274,7 +274,7 @@ export function createHttpHandler<Context>(
   options: CreateHttpHandlerOptions<Context>,
 ): HttpHandler {
   if (!options || typeof options.context !== "function") {
-    fail("createHttpHandler.context", "context must resolve one invocation-scoped host value");
+    throw declarationError("createHttpHandler.context", "context must resolve one invocation-scoped host value");
   }
   const routes = compileRoutes(options.routes);
   const exposure = createCheckedHandoff(options.binding).then((handoff) =>

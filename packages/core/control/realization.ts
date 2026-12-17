@@ -90,13 +90,7 @@ function snapshotInteractionIdentity(value: unknown): ControlRealizationIdentity
   const object = exactObject(candidate, {
     path: "control.identity",
     keys: ["interactionId", "contractDigest"],
-    fail: (failure) => {
-      throw controlError(
-        "CONTROL_INVALID_REALIZATION",
-        failure.path,
-        failure.message,
-      );
-    },
+    error: (failure) => controlError("CONTROL_INVALID_REALIZATION", failure.path, failure.message),
   });
   if (!isInteractionId(object.interactionId)) {
     throw controlError(
@@ -159,13 +153,7 @@ function snapshotRuntimeIdentity(value: unknown): ControlRuntimeIdentity {
       "requestRealizationId",
       "executionRealizationId",
     ],
-    fail: (failure) => {
-      throw controlError(
-        "CONTROL_INVALID_REALIZATION",
-        failure.path,
-        failure.message,
-      );
-    },
+    error: (failure) => controlError("CONTROL_INVALID_REALIZATION", failure.path, failure.message),
   });
   for (const field of [
     "bindingDigest",
@@ -307,8 +295,8 @@ export function validateControlHook<Context = unknown>(
   const fields = exactObject(value, {
     path,
     keys: CONTROL_HOOK_FIELDS,
-    fail: (failure) => {
-      throw failure.code === "SNAPSHOT_INVALID_PROPERTY"
+    error: (failure) => {
+      return failure.code === "SNAPSHOT_INVALID_PROPERTY"
         ? controlError(
             "CONTROL_INVALID_REALIZATION",
             failure.path,

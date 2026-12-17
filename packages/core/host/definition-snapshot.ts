@@ -1,6 +1,6 @@
 import { type JsonObject } from "@foxworth/boundary/program";
 import { isInteractionDefinition } from "./definitions";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import type { AnyInteractionDefinition } from "./types";
 
 export function descriptorAnnotations(
@@ -37,7 +37,7 @@ export function descriptorAnnotations(
 
 function plainRecord(value: unknown, path: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return failHost(
+    throw new HostError(
       "INVALID_DEFINITION_COLLECTION",
       path,
       "interactions must be a plain record",
@@ -47,15 +47,15 @@ function plainRecord(value: unknown, path: string): Record<string, unknown> {
   try {
     prototype = Object.getPrototypeOf(value) as object | null;
   } catch (cause) {
-    return failHost(
+    throw new HostError(
       "INVALID_DEFINITION_COLLECTION",
       path,
       "interactions could not be inspected",
-      cause,
+      { cause },
     );
   }
   if (prototype !== Object.prototype && prototype !== null) {
-    return failHost(
+    throw new HostError(
       "INVALID_DEFINITION_COLLECTION",
       path,
       "interactions must use a plain-object prototype",
@@ -73,25 +73,32 @@ export function dataEntries(
   try {
     keys = Reflect.ownKeys(record);
   } catch (cause) {
-    return failHost(
+    throw new HostError(
       "INVALID_DEFINITION_COLLECTION",
       path,
       "interaction keys could not be inspected",
-      cause,
+      { cause },
     );
   }
   const entries: Array<readonly [string, unknown]> = [];
   for (const key of keys) {
-    if (typeof key !== "string" || !/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(key)) {
-      failHost(
+    if (typeof key !== "string") {
+      throw new HostError(
         "INVALID_DEFINITION_COLLECTION",
-        `${path}.${String(key)}`,
+        `${path}.${key.toString()}`,
+        "interaction aliases must be JavaScript identifier-like strings",
+      );
+    }
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(key)) {
+      throw new HostError(
+        "INVALID_DEFINITION_COLLECTION",
+        `${path}.${key}`,
         "interaction aliases must be JavaScript identifier-like strings",
       );
     }
     const descriptor = Object.getOwnPropertyDescriptor(record, key);
     if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
-      failHost(
+      throw new HostError(
         "INVALID_DEFINITION_COLLECTION",
         `${path}.${key}`,
         "interaction entries must be enumerable data properties",
@@ -109,7 +116,7 @@ export function snapshotDefinitions(
   const result: Record<string, AnyInteractionDefinition> = {};
   for (const [alias, definition] of dataEntries(value, path)) {
     if (!isInteractionDefinition(definition)) {
-      failHost(
+      throw new HostError(
         "FORGED_DEFINITION",
         `${path}.${alias}`,
         "interaction collections may contain only authentic defineInteraction values",

@@ -4,10 +4,8 @@ export {
   JsonError,
   canonicalJson,
   cloneJson,
-  hashJson,
   isSha256Digest,
   normalizeJson,
-  sha256,
   type DomainHasher,
   type JsonArray,
   type JsonDiagnosticCode,
@@ -17,6 +15,7 @@ export {
   type JsonValue,
   type Sha256Digest,
 } from "./json";
+export { hashJson, sha256 } from "./json-hash";
 
 export {
   jsonEquals,

@@ -10,6 +10,8 @@
     {"source": "docs/concepts/related-work.md", "route": "docs/concepts/related-work", "group": "Concepts", "order": 60},
     {"source": "docs/concepts/current-status.md", "route": "docs/status", "group": "Concepts", "order": 70},
     {"source": "docs/guides/getting-started.md", "route": "docs/getting-started", "group": "Guides", "order": 10},
+    {"source": "docs/guides/modules.md", "route": "docs/guides/modules", "group": "Guides", "order": 14},
+    {"source": "docs/guides/remote-session.md", "route": "docs/guides/remote-session", "group": "Guides", "order": 21},
     {"source": "docs/guides/concise-authoring.md", "route": "docs/guides/concise-authoring", "group": "Guides", "order": 15},
     {"source": "docs/guides/module-composition.md", "route": "docs/guides/module-composition", "group": "Guides", "order": 16},
     {"source": "docs/guides/crdt-snapshots.md", "route": "docs/guides/crdt-snapshots", "group": "Guides", "order": 17},

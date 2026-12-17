@@ -44,8 +44,8 @@ function compareUtf8(left: string, right: string): number {
   return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
 }
 
-function fail(message: string): never {
-  throw new Error(`Invalid Boundary package artifact: ${message}`);
+function integrityError(message: string): Error {
+  return new Error(`Invalid Boundary package artifact: ${message}`);
 }
 
 function exactObject(
@@ -54,7 +54,7 @@ function exactObject(
   pathName: string,
 ): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    fail(`${pathName} must be an object`);
+    throw integrityError(`${pathName} must be an object`);
   }
   const actual = Object.keys(value).sort(compareUtf8);
   const expected = [...keys].sort(compareUtf8);
@@ -62,7 +62,7 @@ function exactObject(
     actual.length !== expected.length ||
     actual.some((key, index) => key !== expected[index])
   ) {
-    fail(`${pathName} must contain exactly ${expected.join(", ")}`);
+    throw integrityError(`${pathName} must contain exactly ${expected.join(", ")}`);
   }
   return value as Record<string, unknown>;
 }
@@ -73,10 +73,10 @@ function packageIdentity(
 ): { name: string; version: string } {
   const identity = exactObject(value, ["name", "version"], pathName);
   if (typeof identity.name !== "string" || !identity.name.trim()) {
-    fail(`${pathName}.name must be a non-empty string`);
+    throw integrityError(`${pathName}.name must be a non-empty string`);
   }
   if (typeof identity.version !== "string" || !identity.version.trim()) {
-    fail(`${pathName}.version must be a non-empty string`);
+    throw integrityError(`${pathName}.version must be a non-empty string`);
   }
   return { name: identity.name, version: identity.version };
 }
@@ -91,14 +91,14 @@ function portablePath(value: unknown, pathName: string): string {
     path.posix.isAbsolute(value) ||
     value.split("/").some((piece) => piece === "" || piece === "." || piece === "..")
   ) {
-    fail(`${pathName} must be a safe relative UTF-8 path`);
+    throw integrityError(`${pathName} must be a safe relative UTF-8 path`);
   }
   return value;
 }
 
 function digest(value: unknown, pathName: string): ArtifactDigest {
   if (typeof value !== "string" || !SHA256_PATTERN.test(value)) {
-    fail(`${pathName} must be sha256:<64 lowercase hex>`);
+    throw integrityError(`${pathName} must be sha256:<64 lowercase hex>`);
   }
   return value as ArtifactDigest;
 }
@@ -138,7 +138,7 @@ async function filesBelow(root: string, directory = root): Promise<string[]> {
     ) continue;
     const file = path.join(directory, entry.name);
     if (entry.isSymbolicLink()) {
-      fail(`package content must not contain a symbolic link: ${path.relative(root, file)}`);
+      throw integrityError(`package content must not contain a symbolic link: ${path.relative(root, file)}`);
     }
     if (entry.isDirectory()) {
       files.push(...(await filesBelow(root, file)));
@@ -146,7 +146,7 @@ async function filesBelow(root: string, directory = root): Promise<string[]> {
       const relative = path.relative(root, file).split(path.sep).join("/");
       if (relative !== CONTENT_MANIFEST_FILE) files.push(relative);
     } else {
-      fail(`package content must contain only files and directories: ${path.relative(root, file)}`);
+      throw integrityError(`package content must contain only files and directories: ${path.relative(root, file)}`);
     }
   }
   return files.sort(compareUtf8);
@@ -159,17 +159,17 @@ function parseContentManifest(value: unknown): ContentManifest {
     CONTENT_MANIFEST_FILE,
   );
   if (manifest.version !== CONTENT_MANIFEST_VERSION) {
-    fail(`${CONTENT_MANIFEST_FILE}.version must be ${CONTENT_MANIFEST_VERSION}`);
+    throw integrityError(`${CONTENT_MANIFEST_FILE}.version must be ${CONTENT_MANIFEST_VERSION}`);
   }
   if (manifest.algorithm !== "sha256") {
-    fail(`${CONTENT_MANIFEST_FILE}.algorithm must be sha256`);
+    throw integrityError(`${CONTENT_MANIFEST_FILE}.algorithm must be sha256`);
   }
   const packageValue = packageIdentity(
     manifest.package,
     `${CONTENT_MANIFEST_FILE}.package`,
   );
   if (!Array.isArray(manifest.files)) {
-    fail(`${CONTENT_MANIFEST_FILE}.files must be an array`);
+    throw integrityError(`${CONTENT_MANIFEST_FILE}.files must be an array`);
   }
   const seen = new Set<string>();
   let previousPath: string | undefined;
@@ -183,14 +183,14 @@ function parseContentManifest(value: unknown): ContentManifest {
       entry.path,
       `${CONTENT_MANIFEST_FILE}.files[${index}].path`,
     );
-    if (seen.has(relative)) fail(`duplicate package path: ${relative}`);
+    if (seen.has(relative)) throw integrityError(`duplicate package path: ${relative}`);
     if (previousPath !== undefined && compareUtf8(previousPath, relative) >= 0) {
-      fail(`${CONTENT_MANIFEST_FILE}.files must be UTF-8 sorted`);
+      throw integrityError(`${CONTENT_MANIFEST_FILE}.files must be UTF-8 sorted`);
     }
     previousPath = relative;
     seen.add(relative);
     if (!Number.isSafeInteger(entry.bytes) || Number(entry.bytes) < 0) {
-      fail(`${CONTENT_MANIFEST_FILE}.files[${index}].bytes must be a non-negative safe integer`);
+      throw integrityError(`${CONTENT_MANIFEST_FILE}.files[${index}].bytes must be a non-negative safe integer`);
     }
     return {
       path: relative,
@@ -206,7 +206,7 @@ function parseContentManifest(value: unknown): ContentManifest {
     `${CONTENT_MANIFEST_FILE}.aggregateDigest`,
   );
   if (sha256(contentPayload({ package: packageValue, files })) !== aggregateDigest) {
-    fail(`${CONTENT_MANIFEST_FILE}.aggregateDigest does not match its content list`);
+    throw integrityError(`${CONTENT_MANIFEST_FILE}.aggregateDigest does not match its content list`);
   }
   return {
     version: CONTENT_MANIFEST_VERSION,
@@ -224,7 +224,7 @@ export async function readContentManifest(root: string): Promise<ContentManifest
       await readFile(path.join(root, CONTENT_MANIFEST_FILE), "utf8"),
     );
   } catch {
-    fail(`${CONTENT_MANIFEST_FILE} is missing or is not valid JSON`);
+    throw integrityError(`${CONTENT_MANIFEST_FILE} is missing or is not valid JSON`);
   }
   return parseContentManifest(value);
 }
@@ -264,19 +264,19 @@ export async function verifyContentManifest(
 ): Promise<ContentManifest> {
   const manifest = await readContentManifest(root);
   if (expected.name !== undefined && manifest.package.name !== expected.name) {
-    fail(`package name is ${manifest.package.name}, expected ${expected.name}`);
+    throw integrityError(`package name is ${manifest.package.name}, expected ${expected.name}`);
   }
   if (
     expected.version !== undefined &&
     manifest.package.version !== expected.version
   ) {
-    fail(`package version is ${manifest.package.version}, expected ${expected.version}`);
+    throw integrityError(`package version is ${manifest.package.version}, expected ${expected.version}`);
   }
   if (
     expected.aggregateDigest !== undefined &&
     manifest.aggregateDigest !== expected.aggregateDigest
   ) {
-    fail("content aggregate digest does not match the receipt");
+    throw integrityError("content aggregate digest does not match the receipt");
   }
 
   const actualPaths = await filesBelow(root);
@@ -285,13 +285,13 @@ export async function verifyContentManifest(
     actualPaths.length !== expectedPaths.length ||
     actualPaths.some((value, index) => value !== expectedPaths[index])
   ) {
-    fail("package file set does not match the content manifest");
+    throw integrityError("package file set does not match the content manifest");
   }
 
   for (const entry of manifest.files) {
     const bytes = await readFile(path.join(root, entry.path));
     if (bytes.byteLength !== entry.bytes || sha256(bytes) !== entry.sha256) {
-      fail(`package file does not match the content manifest: ${entry.path}`);
+      throw integrityError(`package file does not match the content manifest: ${entry.path}`);
     }
   }
   return manifest;
@@ -329,9 +329,9 @@ function parsePackReceipt(value: unknown): PackReceipt {
     "receipt",
   );
   if (receipt.version !== PACK_RECEIPT_VERSION) {
-    fail(`receipt.version must be ${PACK_RECEIPT_VERSION}`);
+    throw integrityError(`receipt.version must be ${PACK_RECEIPT_VERSION}`);
   }
-  if (receipt.algorithm !== "sha256") fail("receipt.algorithm must be sha256");
+  if (receipt.algorithm !== "sha256") throw integrityError("receipt.algorithm must be sha256");
   const packageValue = packageIdentity(receipt.package, "receipt.package");
   const tarball = exactObject(
     receipt.tarball,
@@ -343,16 +343,16 @@ function parsePackReceipt(value: unknown): PackReceipt {
     !tarball.filename.endsWith(".tgz") ||
     path.basename(tarball.filename) !== tarball.filename
   ) {
-    fail("receipt.tarball.filename must name one adjacent .tgz file");
+    throw integrityError("receipt.tarball.filename must name one adjacent .tgz file");
   }
   if (!Number.isSafeInteger(tarball.bytes) || Number(tarball.bytes) < 0) {
-    fail("receipt.tarball.bytes must be a non-negative safe integer");
+    throw integrityError("receipt.tarball.bytes must be a non-negative safe integer");
   }
   const expectedFilename = `${packageValue.name
     .replace(/^@/u, "")
     .replaceAll("/", "-")}-${packageValue.version}.tgz`;
   if (tarball.filename !== expectedFilename) {
-    fail(`receipt.tarball.filename must be ${expectedFilename}`);
+    throw integrityError(`receipt.tarball.filename must be ${expectedFilename}`);
   }
   return {
     version: PACK_RECEIPT_VERSION,
@@ -375,37 +375,37 @@ export async function verifyPackReceipt(
   try {
     value = JSON.parse(await readFile(receiptPath, "utf8"));
   } catch {
-    fail("receipt is missing or is not valid JSON");
+    throw integrityError("receipt is missing or is not valid JSON");
   }
   const receipt = parsePackReceipt(value);
   if (
     path.basename(receiptPath) !==
     `${receipt.tarball.filename}${PACK_RECEIPT_SUFFIX}`
   ) {
-    fail("receipt filename must identify its adjacent tarball");
+    throw integrityError("receipt filename must identify its adjacent tarball");
   }
   if (expected.name !== undefined && receipt.package.name !== expected.name) {
-    fail(`receipt package name is ${receipt.package.name}, expected ${expected.name}`);
+    throw integrityError(`receipt package name is ${receipt.package.name}, expected ${expected.name}`);
   }
   if (
     expected.version !== undefined &&
     receipt.package.version !== expected.version
   ) {
-    fail(`receipt package version is ${receipt.package.version}, expected ${expected.version}`);
+    throw integrityError(`receipt package version is ${receipt.package.version}, expected ${expected.version}`);
   }
   const tarballPath = path.join(path.dirname(receiptPath), receipt.tarball.filename);
   let metadata;
   try {
     metadata = await stat(tarballPath);
   } catch {
-    fail("the tarball named by the receipt is missing");
+    throw integrityError("the tarball named by the receipt is missing");
   }
   if (!metadata.isFile() || metadata.size !== receipt.tarball.bytes) {
-    fail("tarball byte length does not match the receipt");
+    throw integrityError("tarball byte length does not match the receipt");
   }
   const bytes = await readFile(tarballPath);
   if (sha256(bytes) !== receipt.tarball.sha256) {
-    fail("tarball SHA-256 does not match the receipt");
+    throw integrityError("tarball SHA-256 does not match the receipt");
   }
   return { receipt, tarballPath };
 }

@@ -5,7 +5,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
     Data, DeriveInput, Error, Fields, LitStr, Token, Type, parse_macro_input,
-    punctuated::Punctuated,
+    punctuated::Punctuated, spanned::Spanned,
 };
 
 #[derive(Default)]
@@ -21,6 +21,7 @@ struct InteractionArgs {
 
 fn parse_interaction_args(input: &DeriveInput) -> syn::Result<InteractionArgs> {
     let mut args = InteractionArgs::default();
+    let mut no_input = None;
     for attribute in input
         .attrs
         .iter()
@@ -28,19 +29,34 @@ fn parse_interaction_args(input: &DeriveInput) -> syn::Result<InteractionArgs> {
     {
         attribute.parse_nested_meta(|meta| {
             if meta.path.is_ident("id") {
-                args.id = Some(meta.value()?.parse()?);
+                set_once(&mut args.id, meta.value()?.parse()?, meta.path.span(), "id")?;
                 return Ok(());
             }
             if meta.path.is_ident("output") {
-                args.output = Some(meta.value()?.parse()?);
+                set_once(
+                    &mut args.output,
+                    meta.value()?.parse()?,
+                    meta.path.span(),
+                    "output",
+                )?;
                 return Ok(());
             }
             if meta.path.is_ident("error") {
-                args.error = Some(meta.value()?.parse()?);
+                set_once(
+                    &mut args.error,
+                    meta.value()?.parse()?,
+                    meta.path.span(),
+                    "error",
+                )?;
                 return Ok(());
             }
             if meta.path.is_ident("error_codec") {
-                args.error_codec = Some(meta.value()?.parse()?);
+                set_once(
+                    &mut args.error_codec,
+                    meta.value()?.parse()?,
+                    meta.path.span(),
+                    "error_codec",
+                )?;
                 return Ok(());
             }
             if meta.path.is_ident("reads") || meta.path.is_ident("changes") {
@@ -55,6 +71,11 @@ fn parse_interaction_args(input: &DeriveInput) -> syn::Result<InteractionArgs> {
                 return Ok(());
             }
             if meta.path.is_ident("no_input") {
+                if no_input.replace(meta.path.span()).is_some() {
+                    return Err(meta.error(
+                        "BOUNDARY_INTERACTION_DUPLICATE: `no_input` may only be specified once",
+                    ));
+                }
                 args.no_input = true;
                 return Ok(());
             }
@@ -62,6 +83,22 @@ fn parse_interaction_args(input: &DeriveInput) -> syn::Result<InteractionArgs> {
         })?;
     }
     Ok(args)
+}
+
+fn set_once<T>(
+    slot: &mut Option<T>,
+    value: T,
+    span: proc_macro2::Span,
+    name: &str,
+) -> syn::Result<()> {
+    if slot.is_some() {
+        return Err(Error::new(
+            span,
+            format!("BOUNDARY_INTERACTION_DUPLICATE: `{name}` may only be specified once"),
+        ));
+    }
+    *slot = Some(value);
+    Ok(())
 }
 
 fn documentation(input: &DeriveInput) -> (LitStr, LitStr) {
@@ -206,12 +243,13 @@ fn expand_interaction(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStre
 
 /// Derives a stable portable fault code for every enum variant.
 ///
-/// Each variant must declare `#[fault(code = "domain.code")]`.
+/// Each variant must declare a non-empty `#[fault(code = "...")]`.
 ///
 /// An enum marked `#[serde(tag = "code", content = "details")]` is the portable
-/// `{ code, details }` error envelope itself. Each of its variants must be
-/// serialized under its fault code, so name it `#[serde(rename = "domain.code")]`
-/// (or make the variant identifier equal the code).
+/// `{ code, details }` error envelope itself. Its fault codes must be ASCII
+/// tokens (for example, `item_not_found`), and each variant must serialize
+/// under exactly that code with `#[serde(rename = "item_not_found")]` (or have
+/// a matching variant identifier).
 #[proc_macro_derive(Fault, attributes(fault))]
 pub fn derive_fault(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

@@ -1,3 +1,4 @@
+import { portableInput } from "./input";
 import type {
   AnyInteractionDefinition,
   DefinitionArity,
@@ -16,7 +17,7 @@ import {
   type HandoffInvocation,
   type HandoffOutcome,
 } from "@foxworth/boundary/handoff";
-import { normalizeJson, type JsonValue } from "@foxworth/boundary/program";
+import type { JsonValue } from "@foxworth/boundary/program";
 import type { ClientTransport } from "./transport";
 import {
   AdapterError,
@@ -75,44 +76,29 @@ function assertTransport(transport: ClientTransport): void {
   }
 }
 
-function portableInput(interactionId: string, inputArity: 0 | 1, args: readonly unknown[]): JsonValue {
-  if (args.length !== inputArity) {
-    throw new AdapterError(
-      "INVALID_DECLARATION",
-      `${interactionId}.arguments`,
-      inputArity === 0 ? "this interaction accepts no input" : "this interaction requires one input",
-    );
-  }
-  try {
-    return inputArity === 0 ? null : normalizeJson(args[0], `${interactionId}.input`);
-  } catch (cause) {
-    throw new AdapterError("SCHEMA_MISMATCH", `${interactionId}.input`, "input is not portable JSON", { cause });
-  }
-}
-
-function throwFailure(
+function outcomeError(
   outcome: HandoffOutcome,
   expectedContractDigest: ProjectedInteractionHandle["contractDigest"],
-): never {
+): Error {
   const result = outcome.result;
   if (result.kind === "declared-error") {
-    throw new RemoteDomainError(outcome.interactionId, expectedContractDigest, Object.freeze({
+    return new RemoteDomainError(outcome.interactionId, expectedContractDigest, Object.freeze({
       code: result.code,
       details: result.details,
     }));
   }
   if (result.kind === "denied") {
-    throw new RemoteProtocolError(result.code, outcome.interactionId, "the interaction was denied", outcome.certainty);
+    return new RemoteProtocolError(result.code, outcome.interactionId, "the interaction was denied", outcome.certainty);
   }
   if (result.kind === "fault") {
-    throw new RemoteExecutionError(
+    return new RemoteExecutionError(
       outcome.interactionId,
       outcome.certainty,
       result.cause,
       result.issues,
     );
   }
-  throw new AdapterError("INVALID_RESPONSE", "response.result", "remote returned the wrong result kind");
+  return new AdapterError("INVALID_RESPONSE", "response.result", "remote returned the wrong result kind");
 }
 
 /** Build a client pinned to the first exact version 1 Binding handshake. */
@@ -190,7 +176,7 @@ export function createProjectionClient(transport: ClientTransport): ProjectionCl
     }
     if (outcome.result.kind === "returned") return outcome.result.value;
     if (outcome.result.kind === "proposed") return outcome.result.proposal;
-    return throwFailure(outcome, interaction.expectedContractDigest);
+    throw outcomeError(outcome, interaction.expectedContractDigest);
   }
 
   return Object.freeze({
@@ -214,20 +200,22 @@ export function createProjectionClient(transport: ClientTransport): ProjectionCl
       >;
     },
     async callRaw(interactionId: string, input?: unknown): Promise<JsonValue> {
+      const captured = input === undefined ? undefined : portableInput(interactionId, 1, [input]);
       const { interactions } = await handshake;
       const interaction = interactions.get(interactionKey(interactionId, "direct"));
       if (!interaction) {
         throw new AdapterError("INTERACTION_NOT_EXPOSED", interactionId, `${interactionId} direct is absent from the pinned Binding`);
       }
-      return invoke("direct", interactionId, portableInput(interactionId, interaction.inputArity, interaction.inputArity === 0 ? [] : [input]));
+      return invoke("direct", interactionId, portableInput(interactionId, interaction.inputArity, interaction.inputArity === 0 ? [] : [captured]));
     },
     async requestRaw(interactionId: string, input?: unknown): Promise<JsonValue> {
+      const captured = input === undefined ? undefined : portableInput(interactionId, 1, [input]);
       const { interactions } = await handshake;
       const interaction = interactions.get(interactionKey(interactionId, "request"));
       if (!interaction) {
         throw new AdapterError("INTERACTION_NOT_EXPOSED", interactionId, `${interactionId} request is absent from the pinned Binding`);
       }
-      return invoke("request", interactionId, portableInput(interactionId, interaction.inputArity, interaction.inputArity === 0 ? [] : [input]));
+      return invoke("request", interactionId, portableInput(interactionId, interaction.inputArity, interaction.inputArity === 0 ? [] : [captured]));
     },
   });
 }

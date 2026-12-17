@@ -6,7 +6,7 @@ import {
 } from "./observation";
 import { bindingDescriptions, normalizeJson, validateSchemaValue, type JsonValue } from "@foxworth/boundary/program";
 import { definitionForDeclaredError, isAuthenticDeclaredError } from "./definitions";
-import { failHost, InteractionFault } from "./errors";
+import { HostError, InteractionFault } from "./errors";
 import { nativeDispatchOutcomeRecord } from "./native-outcome";
 import type { InteractionMode, ProjectionBindingInteraction, RawInvocationOutcome, RequestInvocationPolicy, ResolvedBindingInteraction } from "./types";
 import { admitted } from "./admission";
@@ -162,7 +162,7 @@ async function rawInvokeUnobserved<Context>(
     | BindingMetadata<Context>
     | undefined;
   if (!metadata) {
-    return failHost(
+    throw new HostError(
       "INVALID_INVOCATION",
       "binding",
       "an authentic ProjectionBinding is required",

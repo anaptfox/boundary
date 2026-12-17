@@ -7,7 +7,8 @@ export function proveConciseAuthoringConsumer(consumerRoot) {
   const runtime = path.join(consumerRoot, "concise-authoring-consumer.mjs");
   writeFileSync(runtime, `
 import assert from "node:assert/strict";
-import { createHost, defineInteraction } from "@foxworth/boundary";
+import { createHost, defineInteraction, defineModule, createModuleHost } from "@foxworth/boundary";
+import { createRemoteSession, createProtocolHandler } from "@foxworth/boundary/http";
 import { portableSchema } from "@foxworth/boundary/program";
 
 const Point = portableSchema({
@@ -44,6 +45,24 @@ assert.deepEqual(await result.callers.editor.move({ x: 7, y: 11 }, human), { x: 
 assert.equal(await result.callers.assistant.capture(assistant), "{\\"x\\":7,\\"y\\":11}");
 assert.equal(await result.callers.editor.render(human), "frame:{\\"x\\":7,\\"y\\":11}");
 assert.equal(result.bindings.editor.manifest.interactions.length, 3);
+const canvas = defineModule({ move: definitions.move });
+const app = createModuleHost({
+  installationId: "canvas:remote", realizationVersion: "v1",
+  modules: { canvas: canvas.install({ handlers: { move: point => point } }) },
+  callers: { editor: { select: { canvas: canvas.select({ direct: ["move"] }) }, admit: () => true } },
+});
+const protocol = createProtocolHandler({
+  binding: app.bindings.editor.canvas, path: "/boundary", context: () => undefined,
+});
+const session = createRemoteSession({
+  baseUrl: "https://studio.example/boundary", expectedInstallationId: "canvas:remote", maxAgeMs: 0,
+  fetch: (url, init) => protocol(new Request(url, init)),
+});
+const moved = await session.invoke({ interactionId: "consumer.move", mode: "direct" }, { x: 2, y: 3 });
+assert.equal(moved.result.kind, "returned");
+assert.equal(moved.result.value.x, 2);
+session.close();
+app.revoke();
 result.bindingControllers.editor.revoke();
 await assert.rejects(result.callers.editor.capture(human), error => error.cause === "revoked" && error.certainty === "not-started");
 assert.equal(await result.callers.assistant.capture(assistant), "{\\"x\\":7,\\"y\\":11}");
@@ -55,7 +74,8 @@ console.log("Packed concise authoring composes and narrows native bindings.");
 
   const types = path.join(consumerRoot, "concise-authoring-consumer.types.ts");
   writeFileSync(types, `
-import { createHost, defineInteraction } from "@foxworth/boundary";
+import { createHost, defineInteraction, defineModule, createModuleHost } from "@foxworth/boundary";
+import { createRemoteSession, createProtocolHandler } from "@foxworth/boundary/http";
 import { portableSchema } from "@foxworth/boundary/program";
 type Actor = { readonly id: string; readonly role: "human" | "assistant" };
 const Point = portableSchema<{ readonly x: number; readonly y: number }>({
@@ -90,6 +110,22 @@ async function checkTypes() {
   // @ts-expect-error actor shape is checked
   bound.callers.editor.capture({ id: "fox", role: "robot" });
 }
+const canvas = defineModule({ move: definitions.move });
+const app = createModuleHost({
+  installationId: "canvas:types", realizationVersion: "v1",
+  modules: { canvas: canvas.install({ handlers: { move: point => point } }) },
+  callers: { editor: { select: { canvas: canvas.select({ direct: ["move"] }) }, admit: () => true } },
+});
+async function checkModule() {
+  const api = app.connect("editor", undefined);
+  const moved = await api.canvas.direct.move({ x: 1, y: 2 });
+  if (moved.kind === "ok") moved.value.x satisfies number;
+  // @ts-expect-error request mode was not selected
+  api.canvas.request.move;
+  const session = createRemoteSession({ baseUrl: "https://studio.example/boundary", expectedInstallationId: "canvas:types", maxAgeMs: 0 });
+  session.close();
+}
+void checkModule;
 void checkTypes;
 `);
   execFileSync(process.execPath, [

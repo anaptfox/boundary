@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-bus"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "boundary-reach",
  "serde",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "boundary-bus",
  "boundary-core",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-controlled-mutation-example"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "boundary-core",
  "schemars",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "boundary-macros",
  "futures",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "boundary-core",
  "futures",
@@ -225,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-macros"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "boundary-core",
  "proc-macro2",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-plugin"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "boundary-core",
  "futures",
@@ -260,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-reach"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "boundary-core",
  "rcgen",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "boundary-todo-example"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "boundary-core",
  "futures",

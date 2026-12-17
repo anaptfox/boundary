@@ -6,13 +6,13 @@ import {
   createCheckedHandoff,
   HandoffError,
   validateHandoffInvocation,
-  validateHandoffOutcome,
   type HandoffInvocation,
   type HandoffOutcome,
 } from "@foxworth/boundary/handoff";
-import { AdapterError, RemoteProtocolRejection } from "@foxworth/boundary/handoff";
+import { AdapterError } from "@foxworth/boundary/handoff";
 import type { HttpHandler } from "./handler";
 import { statusForRemoteResult } from "@foxworth/boundary/handoff";
+import { responseJson } from "./response-json";
 
 export type ProgramHandshake = ProjectionBindingManifest;
 
@@ -126,50 +126,6 @@ export type FetchTransportOptions = Readonly<{
   fetch?: typeof globalThis.fetch;
   headers?: HeadersInit;
 }>;
-
-async function responseJson(
-  response: Response,
-  path: string,
-  acceptOutcome = false,
-): Promise<unknown> {
-  let value: unknown;
-  try {
-    value = await response.json();
-  } catch {
-    throw new AdapterError("TRANSPORT_FAILURE", path, "transport returned invalid JSON");
-  }
-  if (!response.ok) {
-    if (acceptOutcome) {
-      try {
-        return validateHandoffOutcome(value);
-      } catch {
-        // Fall through to the sanitized transport diagnostic below.
-      }
-    }
-    const remote = value && typeof value === "object" && "error" in value
-      ? (value as { error?: { kind?: unknown; code?: unknown; path?: unknown } }).error
-      : undefined;
-    if (
-      acceptOutcome &&
-      (response.status === 400 || response.status === 409) &&
-      remote?.kind === "protocol" &&
-      typeof remote.code === "string" &&
-      typeof remote.path === "string"
-    ) {
-      throw new RemoteProtocolRejection(
-        response.status,
-        remote.code,
-        remote.path,
-      );
-    }
-    throw new AdapterError(
-      response.status === 409 ? "STALE_BINDING" : "TRANSPORT_FAILURE",
-      path,
-      typeof remote?.code === "string" ? `remote rejected the request: ${remote.code}` : `transport returned HTTP ${response.status}`,
-    );
-  }
-  return value;
-}
 
 /** Fetch transport for the exact two-endpoint version 1 protocol. */
 export function fetchTransport(options: FetchTransportOptions): ClientTransport {

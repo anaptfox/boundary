@@ -1,7 +1,7 @@
 import { cloneJson, jsonEquals, type JsonValue, type Sha256Digest } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
 import { controlReaderScopeIncludes } from "./reader-scope";
-import { controlError } from "./errors";
+import { controlError, type ControlError } from "./errors";
 import type {
   Approval,
   AttemptRecord,
@@ -28,8 +28,8 @@ function result<Value>(
   return { kind, record: snapshot(record, path) };
 }
 
-function journalConflict(path: string, message: string): never {
-  throw controlError("CONTROL_JOURNAL_CONFLICT", path, message);
+function journalConflict(path: string, message: string): ControlError {
+  return controlError("CONTROL_JOURNAL_CONFLICT", path, message);
 }
 
 function assertUnusedId<Value>(
@@ -38,7 +38,7 @@ function assertUnusedId<Value>(
   id: string,
 ): void {
   if (records.has(id)) {
-    journalConflict(
+    throw journalConflict(
       `${kind}.id`,
       `${kind} id already belongs to another record: ${id}`,
     );
@@ -227,7 +227,7 @@ export class MemoryJournal implements ControlJournal {
           candidate as unknown as JsonValue,
         )
       ) {
-        journalConflict(
+        throw journalConflict(
           `approval.${candidate.id}`,
           "approval already exists for this proposal and actor with different content",
         );
@@ -321,7 +321,7 @@ export class MemoryJournal implements ControlJournal {
       !Number.isInteger(expectedRecordRevision) ||
       candidate.recordRevision !== expectedRecordRevision + 1
     ) {
-      journalConflict(
+      throw journalConflict(
         "attempt.recordRevision",
         `attempt revision must advance exactly from ${expectedRecordRevision} to ${expectedRecordRevision + 1}`,
       );
@@ -329,7 +329,7 @@ export class MemoryJournal implements ControlJournal {
 
     for (const field of immutableAttemptFields) {
       if (candidate[field] !== current[field]) {
-        journalConflict(
+        throw journalConflict(
           `attempt.${field}`,
           `attempt ${field} is immutable after creation`,
         );

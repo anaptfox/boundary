@@ -1,6 +1,6 @@
 import type { JsonValue } from "@foxworth/boundary/program";
 import { isInteractionDefinition } from "../definitions";
-import { failHost } from "../errors";
+import { HostError } from "../errors";
 import type { AnyInteractionDefinition } from "../types";
 import { registerObservedRead } from "./integration";
 import type { ObservedReadImplementation, ObservedReadOptions } from "./types";
@@ -19,18 +19,18 @@ export function observedRead<
   definition: Definition,
   options: ObservedReadOptions<Definition, Context, Key, Point, Query, Rows>,
 ): ObservedReadImplementation<Definition, Context> {
-  if (!isInteractionDefinition(definition)) failHost("FORGED_DEFINITION", "observedRead", "an authentic definition is required");
-  if (definition.changes.length !== 0) failHost("INVALID_IMPLEMENTATION", "observedRead", "observed reads cannot realize changing interactions");
+  if (!isInteractionDefinition(definition)) throw new HostError("FORGED_DEFINITION", "observedRead", "an authentic definition is required");
+  if (definition.changes.length !== 0) throw new HostError("INVALID_IMPLEMENTATION", "observedRead", "observed reads cannot realize changing interactions");
   if (options === null || typeof options !== "object" ||
     typeof options.scope !== "function" || typeof options.authorize !== "function" ||
     typeof options.evaluate !== "function" || typeof options.snapshots?.withSnapshot !== "function" ||
     (options.diagnostic !== undefined && typeof options.diagnostic !== "function")) {
-    failHost("INVALID_IMPLEMENTATION", "observedRead", "snapshot, scope, authorization and evaluation functions are required");
+    throw new HostError("INVALID_IMPLEMENTATION", "observedRead", "snapshot, scope, authorization and evaluation functions are required");
   }
   const reuse = options.reuse ?? "off";
   const maxEntries = options.maxEntries ?? 128;
   if ((reuse !== "off" && reuse !== "validated") || !Number.isSafeInteger(maxEntries) || maxEntries < 0) {
-    failHost("INVALID_IMPLEMENTATION", "observedRead", "invalid reuse policy or retention bound");
+    throw new HostError("INVALID_IMPLEMENTATION", "observedRead", "invalid reuse policy or retention bound");
   }
   const snapshots = Object.freeze({ withSnapshot: options.snapshots.withSnapshot.bind(options.snapshots) });
   const owned = Object.freeze({ snapshots, scope: options.scope.bind(options),

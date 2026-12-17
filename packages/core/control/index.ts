@@ -91,6 +91,8 @@ export type {
   ControlStatusChain,
   ControlLease,
   ControlOptions,
+  ControlRequestOptions,
+  ProposalReference,
   ControlPart,
   ControlPartActor,
   ControlPlan,

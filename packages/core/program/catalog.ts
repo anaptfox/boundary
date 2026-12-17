@@ -62,21 +62,13 @@ export class CatalogError extends BoundaryErrorBase {
   }
 }
 
-function fail(
-  code: CatalogDiagnosticCode,
-  path: string,
-  message: string,
-): never {
-  throw new CatalogError(code, path, message);
-}
-
 function requireObject(
   value: unknown,
   path: string,
   label: string,
 ): JsonObject {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    fail("CATALOG_INVALID_AVAILABILITY", path, `${label} must be an object`);
+    throw new CatalogError("CATALOG_INVALID_AVAILABILITY", path, `${label} must be an object`);
   }
   return value as JsonObject;
 }
@@ -90,7 +82,7 @@ function requireExactKeys(
   const allowed = new Set([...required, ...optional]);
   const extra = Object.keys(value).find((key) => !allowed.has(key));
   if (extra !== undefined) {
-    fail(
+    throw new CatalogError(
       "CATALOG_INVALID_AVAILABILITY",
       `${path}.${extra}`,
       `${path} contains an unsupported field`,
@@ -98,7 +90,7 @@ function requireExactKeys(
   }
   const missing = required.find((key) => !Object.hasOwn(value, key));
   if (missing !== undefined) {
-    fail(
+    throw new CatalogError(
       "CATALOG_INVALID_AVAILABILITY",
       `${path}.${missing}`,
       `${path} requires ${missing}`,
@@ -108,7 +100,7 @@ function requireExactKeys(
 
 function requireRealizationId(value: unknown, path: string): string {
   if (typeof value !== "string" || !REALIZATION_ID_PATTERN.test(value)) {
-    fail(
+    throw new CatalogError(
       "CATALOG_INVALID_REALIZATION_ID",
       path,
       "realizationId must be a non-empty stable ASCII token",
@@ -137,7 +129,7 @@ function normalizeRequest(value: unknown, path: string): CatalogRequestMode {
   ]);
   const controlDigest = request["controlDigest"];
   if (!isSha256Digest(controlDigest)) {
-    fail(
+    throw new CatalogError(
       "CATALOG_INVALID_CONTROL_DIGEST",
       `${path}.controlDigest`,
       "controlDigest must be sha256:<64 lowercase hex>",
@@ -149,7 +141,7 @@ function normalizeRequest(value: unknown, path: string): CatalogRequestMode {
     typeof previewSchema !== "object" ||
     Array.isArray(previewSchema)
   ) {
-    fail(
+    throw new CatalogError(
       "CATALOG_INVALID_PREVIEW_SCHEMA",
       `${path}.previewSchema`,
       "previewSchema must be a portable schema object",
@@ -161,7 +153,7 @@ function normalizeRequest(value: unknown, path: string): CatalogRequestMode {
       `${path}.previewSchema`,
     );
   } catch {
-    fail(
+    throw new CatalogError(
       "CATALOG_INVALID_PREVIEW_SCHEMA",
       `${path}.previewSchema`,
       "previewSchema must use the portable schema profile",
@@ -183,7 +175,7 @@ function normalizeInteractions(
 ): readonly CatalogEntry[] {
   const safeSource = normalizeJson(source, "catalog.interactions");
   if (!Array.isArray(safeSource)) {
-    fail(
+    throw new CatalogError(
       "CATALOG_INVALID_AVAILABILITY",
       "catalog.interactions",
       "catalog interactions must be an array of interaction entries",
@@ -203,14 +195,14 @@ function normalizeInteractions(
     requireExactKeys(entry, path, ["interactionId"], ["direct", "request"]);
     const interactionId = entry["interactionId"];
     if (typeof interactionId !== "string" || !programIds.has(interactionId)) {
-      fail(
+      throw new CatalogError(
         "CATALOG_UNKNOWN_INTERACTION",
         `${path}.interactionId`,
         `catalog cannot advertise interaction absent from program: ${String(interactionId)}`,
       );
     }
     if (seenInteractions.has(interactionId)) {
-      fail(
+      throw new CatalogError(
         "CATALOG_DUPLICATE_INTERACTION",
         `${path}.interactionId`,
         `catalog contains duplicate interaction entry: ${interactionId}`,
@@ -230,7 +222,7 @@ function normalizeInteractions(
     ] as const) {
       if (realizationId === undefined) continue;
       if (seenRealizations.has(realizationId)) {
-        fail(
+        throw new CatalogError(
           "CATALOG_DUPLICATE_REALIZATION",
           `${path}.${mode}.realizationId`,
           "one realizationId cannot identify more than one interaction mode",
@@ -250,7 +242,7 @@ function normalizeInteractions(
 
   for (const interactionId of [...programIds].sort(compareUtf8)) {
     if (!seenInteractions.has(interactionId)) {
-      fail(
+      throw new CatalogError(
         "CATALOG_MISSING_INTERACTION",
         "catalog.interactions",
         `catalog must declare availability for program interaction: ${interactionId}`,
@@ -270,7 +262,7 @@ export function createCatalog(
   interactions: CatalogSource,
 ): Catalog {
   if (program.version !== 1 || !isSha256Digest(program.programDigest)) {
-    fail(
+    throw new CatalogError(
       "CATALOG_INVALID_PROGRAM_DIGEST",
       "catalog.programDigest",
       "catalog requires a valid program SHA-256 digest",
@@ -286,14 +278,14 @@ export function createCatalog(
 /** Revalidate a received catalog against the exact program it claims to expose. */
 export function validateCatalog(program: Program, catalog: Catalog): Catalog {
   if (catalog.version !== 1 || !isSha256Digest(catalog.programDigest)) {
-    fail(
+    throw new CatalogError(
       "CATALOG_INVALID_PROGRAM_DIGEST",
       "catalog.programDigest",
       "catalog must use version 1 with a valid program SHA-256 digest",
     );
   }
   if (catalog.programDigest !== program.programDigest) {
-    fail(
+    throw new CatalogError(
       "CATALOG_PROGRAM_MISMATCH",
       "catalog.programDigest",
       "catalog was produced for a different program",

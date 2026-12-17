@@ -38,8 +38,8 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 export function jsonValue(value: unknown, path: string): JsonValue {
   return snapshotJson(value, {
     path,
-    fail: (failure) => {
-      throw new SchemaCompilationError(
+    error: (failure) => {
+      return new SchemaCompilationError(
         failure.code === "JSON_NON_FINITE_NUMBER"
           ? "SCHEMA_NON_FINITE_NUMBER"
           : "SCHEMA_NON_JSON_VALUE",
