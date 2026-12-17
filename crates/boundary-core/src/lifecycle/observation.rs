@@ -6,9 +6,7 @@ use super::{
     BindingDigest, BindingManifest, BoundInteraction, InstallationDigest, InstallationId,
     InvocationCertainty, InvocationResultKind, ProjectionDigest, RealizationId,
 };
-use crate::{
-    ContractDigest, InteractionId, canonical_json, program::try_resolve_footprints,
-};
+use crate::{ContractDigest, InteractionId, canonical_json, program::try_resolve_footprints};
 
 /// Validated invocation evidence; neither authority nor a retry instruction.
 /// Hosts choose a delivery channel and explicitly redact correlation data.
