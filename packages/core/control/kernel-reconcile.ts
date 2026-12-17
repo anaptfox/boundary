@@ -21,7 +21,9 @@ import {
   publishReceipt,
   runVerification,
   uncertain,
+  type AttemptSession,
 } from "./kernel-effect";
+import { recordUncertainDiagnostic } from "./lease-diagnostics";
 import type {
   UntypedAttemptRef,
   AttemptRecord,
@@ -31,6 +33,28 @@ import type {
   Grant,
   ProposalRecord,
 } from "./types";
+
+async function containReconcileUncertain<Actor, Context>(
+  runtime: ControlRuntime<Actor, Context>,
+  session: AttemptSession,
+  message: string,
+  verificationState: AttemptRecord["verification"] = "pending",
+): Promise<EffectResult<never>> {
+  const outcome = await containFailure(
+    runtime,
+    session,
+    message,
+    verificationState,
+  );
+  const current = session.current();
+  recordUncertainDiagnostic(outcome, {
+    reason: "reconcile-uncertain",
+    attemptId: current.id,
+    leaseOwner: current.lease.owner,
+    leaseExpiresAt: current.lease.expiresAt,
+  });
+  return outcome;
+}
 
 export async function reconcileControl<Actor, Context, Output = unknown>(
   runtime: ControlRuntime<Actor, Context>,
@@ -115,7 +139,18 @@ export async function reconcileControl<Actor, Context, Output = unknown>(
   let leaseExpiresAt: number;
   try {
     now = clockNow(runtime, "control.reconcile.startedAt");
-    if (attempt.lease.expiresAt > now) return uncertain(attempt);
+    if (attempt.lease.expiresAt > now) {
+      const outcome = uncertain<Output>(attempt);
+      recordUncertainDiagnostic(outcome, {
+        reason: "attempt-lease-active",
+        attemptId: attempt.id,
+        leaseOwner: attempt.lease.owner,
+        leaseExpiresAt: attempt.lease.expiresAt,
+        leaseRemainingMs: attempt.lease.expiresAt - now,
+        reconcilableAt: attempt.lease.expiresAt,
+      });
+      return outcome;
+    }
     leaseExpiresAt = now + leaseDuration(runtime);
   } catch {
     return uncertain(attempt);
@@ -216,14 +251,14 @@ export async function reconcileControl<Actor, Context, Output = unknown>(
       context,
     });
   } catch (error) {
-    return containFailure(
+    return containReconcileUncertain(
       runtime,
       session,
       messageOf(error, "reconciliation outcome is uncertain"),
     );
   }
   if (!result || typeof result !== "object" || Array.isArray(result)) {
-    return containFailure(
+    return containReconcileUncertain(
       runtime,
       session,
       "reconciliation returned an invalid result",
@@ -235,7 +270,7 @@ export async function reconcileControl<Actor, Context, Output = unknown>(
       typeof classified["reason"] !== "string" ||
       !classified["reason"].trim()
     ) {
-      return containFailure(
+      return containReconcileUncertain(
         runtime,
         session,
         "reconciliation returned not-applied without a reason",
@@ -266,10 +301,14 @@ export async function reconcileControl<Actor, Context, Output = unknown>(
     }
   }
   if (classified["status"] === "uncertain") {
-    return containFailure(runtime, session, "reconciliation remains uncertain");
+    return containReconcileUncertain(
+      runtime,
+      session,
+      "reconciliation remains uncertain",
+    );
   }
   if (classified["status"] !== "completed" || !("value" in classified)) {
-    return containFailure(
+    return containReconcileUncertain(
       runtime,
       session,
       "reconciliation returned an invalid result",
@@ -290,7 +329,7 @@ export async function reconcileControl<Actor, Context, Output = unknown>(
       context,
     );
     if (!checked.ok) {
-      return containFailure(runtime, session, checked.message, "failed");
+      return containReconcileUncertain(runtime, session, checked.message, "failed");
     }
     const updatedAt = clockNow(runtime, "attempt.updatedAt");
     if (
@@ -306,7 +345,7 @@ export async function reconcileControl<Actor, Context, Output = unknown>(
       return uncertain(session.current());
     }
   } catch (error) {
-    return containFailure(
+    return containReconcileUncertain(
       runtime,
       session,
       messageOf(error, "reconciled output could not be verified"),
