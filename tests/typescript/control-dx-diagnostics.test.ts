@@ -5,6 +5,7 @@ import {
   defineInteraction,
   installInteractions,
   projectInteractions,
+  realizeDirect,
   realizeRequest,
 } from "../../packages/core/host/index";
 import {
@@ -709,5 +710,62 @@ describe("Control DX: WeakMap attempt-lease reconcile diagnostics", () => {
         "effectResult",
       ),
     ).toEqual([]);
+  });
+
+  it("shares one LOCAL_INSTANCE_ID across Program, Host, and Control (no false DUPLICATE_BOUNDARY_INSTANCE)", () => {
+    const scenario = setupLeaseScenario({ leaseDurationMs: 1_000 });
+    const compiled = compileInteractions({
+      deploy: defineInteraction({
+        id: "jobs.run",
+        input: b.object({ jobId: b.string() }),
+        output: b.object({ jobId: b.string(), ok: b.boolean() }),
+      }),
+    });
+    const control = digestControlRealization(
+      schemaCompiler,
+      {
+        interactionId: compiled.handles.deploy.interactionId,
+        contractDigest: compiled.handles.deploy.contractDigest,
+      },
+      makeHook(),
+    );
+    const directRealization = realizeDirect(async () => ({ released: true }), "rel:direct:v1");
+
+    // Host checks receiving a same-instance Control artifact must keep their fallback codes.
+    expect(() =>
+      realizeRequest(scenario.caps.requester as never, "rel:req:v1"),
+    ).toThrowError(expect.objectContaining({ code: "INVALID_REQUEST_BINDING" }));
+
+    expect(() =>
+      installInteractions(compiled, {
+        installationId: "install:mixup:v1",
+        realizations: {
+          deploy: control as never,
+        },
+      }),
+    ).toThrowError(expect.objectContaining({ code: "INVALID_INSTALLATION" }));
+
+    // Control checks receiving a same-instance Host artifact must keep CONTROL_INVALID_REALIZATION.
+    expect(() =>
+      contributeControlRequests(compiled, scenario.caps.requester, {
+        deploy: {
+          interaction: compiled.handles.deploy,
+          control: directRealization as never,
+          executionRealizationId: "rel:deploy:exec:v1",
+          actor: () => ({ id: "alice" }),
+        },
+      }),
+    ).toThrowError(expect.objectContaining({ code: "CONTROL_INVALID_REALIZATION" }));
+
+    expect(() =>
+      contributeControlRequests(compiled, directRealization as never, {
+        deploy: {
+          interaction: compiled.handles.deploy,
+          control,
+          executionRealizationId: "rel:deploy:exec:v1",
+          actor: () => ({ id: "alice" }),
+        },
+      }),
+    ).toThrowError(expect.objectContaining({ code: "CONTROL_INVALID_REALIZATION" }));
   });
 });

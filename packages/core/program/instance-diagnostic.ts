@@ -105,7 +105,13 @@ export function recordDiagnosticProvenance<T extends object>(
 
 function ownStringData(source: object, key: string): string | undefined {
   const desc = Reflect.getOwnPropertyDescriptor(source, key);
-  if (!desc || !("value" in desc) || typeof desc.value !== "string" || desc.value.length === 0) {
+  if (
+    !desc ||
+    !("value" in desc) ||
+    typeof desc.value !== "string" ||
+    desc.value.length === 0 ||
+    desc.value.length > 128
+  ) {
     return undefined;
   }
   return desc.value;
@@ -117,6 +123,7 @@ function extractForeignProvenance(raw: unknown): DiagnosticProvenance | undefine
   const version = ownStringData(raw, "version");
   const kind = ownStringData(raw, "kind");
   if (!instanceId || !version || !kind) return undefined;
+  if (!instanceId.startsWith("boundary:")) return undefined;
   // Anti-spoofing: if an attacker copied OUR OWN instanceId from a legitimate
   // object onto a forged object, treat it as same-instance forgery, not a duplicate copy.
   if (instanceId === LOCAL_INSTANCE_ID) return undefined;

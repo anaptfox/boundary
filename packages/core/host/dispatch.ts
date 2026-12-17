@@ -1,5 +1,5 @@
 import { checkedCoordinatedOutcome } from "./coordination";
-import { getHostFaultDiagnostic, recordHostFaultDiagnostic } from "./fault-diagnostics";
+import { copyHostFaultDiagnostic, getHostFaultDiagnostic, recordHostFaultDiagnostic } from "./fault-diagnostics";
 import { observationCorrelation, publishObservation, type HostObservationContext } from "./observation";
 import {
   INVALID_JSON_ISSUE,
@@ -386,7 +386,10 @@ async function rawInvokeCore<Context>(
       }
       const passedThrough = dispatchedOutcome !== undefined && coordinated === dispatchedOutcome;
       const checked = checkedCoordinatedOutcome(coordinated, request);
-      if (passedThrough && dispatchedDetail !== undefined) hooks?.onHostDetail?.(dispatchedDetail);
+      if (passedThrough) {
+        if (dispatchedOutcome !== undefined) copyHostFaultDiagnostic(dispatchedOutcome, checked);
+        if (dispatchedDetail !== undefined) hooks?.onHostDetail?.(dispatchedDetail);
+      }
       return checked;
     } catch (error) {
       closed = true;
