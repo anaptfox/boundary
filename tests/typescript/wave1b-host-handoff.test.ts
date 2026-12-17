@@ -184,7 +184,8 @@ describe("Deliverable 1: Handoff structural bounds", () => {
     expect(() => guardUntrustedPayload({ a: leaf, b: leaf })).not.toThrow();
 
     // 3. Sparse array hole
-    const sparse = [1, , 3];
+    const sparse: unknown[] = [1];
+    sparse[2] = 3;
     expect(() => guardUntrustedPayload(sparse)).toThrow(HandoffError);
 
     // 4. Symbol values and symbol keys
