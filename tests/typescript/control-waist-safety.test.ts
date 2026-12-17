@@ -476,30 +476,8 @@ describe("Conformance: control-idempotency-preconditions.json", () => {
       },
       onReconcile: () => ({ status: "not-applied", reason: "never committed" }),
     });
-    const fp = await fallbackFixture.capabilities.requester.request({
-      actor: { id: "alice" },
-      context: ctx,
-      target: baseTarget,
-      input: { docId: "doc-1" },
-      idempotencyKey: "fallback-key",
-    });
-    expect(
-      (await fallbackFixture.capabilities.requester.request({
-        actor: { id: "alice" },
-        context: ctx,
-        target: baseTarget,
-        input: { docId: "doc-1" },
-        idempotencyKey: "fallback-key",
-      })).id,
-    ).toBe(fp.id);
-    await fallbackFixture.capabilities.admin.approve(fp, { id: "rev" });
-    const fg = await fallbackFixture.capabilities.admin.grant(fp, { id: "iss" });
-    const res = await fallbackFixture.capabilities.admin.execute(fg, { id: "exec" }, ctx);
-    expect(res.status).toBe("uncertain");
-    if (res.status !== "uncertain") throw new Error("expected uncertain");
-    fallbackFixture.clock.advance(200);
-    const rec = await fallbackFixture.capabilities.admin.reconcile(res.attempt, { id: "exec" }, ctx);
-    expect(rec).toEqual({ status: "not-applied", reason: "never committed" });
+    // A legacy journal omitting durable idempotency/fence methods MUST fail closed when
+    // idempotencyKey is supplied, while continuing to support unkeyed requests normally.
     await expect(
       fallbackFixture.capabilities.requester.request({
         actor: { id: "alice" },
@@ -508,7 +486,15 @@ describe("Conformance: control-idempotency-preconditions.json", () => {
         input: { docId: "doc-1" },
         idempotencyKey: "fallback-key",
       }),
-    ).rejects.toMatchObject({ code: "CONTROL_IDEMPOTENCY_FENCED" });
+    ).rejects.toMatchObject({ code: "CONTROL_NOT_CONFIGURED" });
+
+    const unkeyed = await fallbackFixture.capabilities.requester.request({
+      actor: { id: "alice" },
+      context: ctx,
+      target: baseTarget,
+      input: { docId: "doc-1" },
+    });
+    expect(unkeyed.id).toBeTruthy();
   });
 
   it("enforces notAppliedFenceCases (live lease refusal + permanent tombstone)", async () => {

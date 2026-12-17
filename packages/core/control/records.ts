@@ -1,6 +1,6 @@
 import { isInteractionId, isSha256Digest, jsonEquals } from "@foxworth/boundary/program";
 import { controlError } from "./errors";
-import { validateReceiptChainFields } from "./receipt-chain";
+import { validateReceiptChainFields } from "./receipt-chain-fields";
 import {
   isObject,
   projectionSourceSnapshot,

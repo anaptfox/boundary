@@ -385,6 +385,7 @@ function requestFaultCause(error: unknown): InteractionFaultCause {
       if (code === "CONTROL_IDEMPOTENCY_CONFLICT") return "idempotency-conflict";
       if (code === "CONTROL_IDEMPOTENCY_FENCED") return "idempotency-fenced";
       if (code === "CONTROL_PRECONDITION_FAILED") return "precondition-failed";
+      if (code === "CONTROL_REVOKED") return "revoked";
     } catch {
       return "request-failed";
     }

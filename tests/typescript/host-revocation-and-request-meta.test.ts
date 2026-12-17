@@ -11,7 +11,6 @@ import {
   projectInteractions,
   rebindProjection,
   restrictBinding,
-  type Admission,
   type RequestInvocationMeta,
 } from "@foxworth/boundary";
 import {
@@ -308,7 +307,7 @@ describe("Host stateless isRevoked(context) seam", () => {
       { value: "child-race" },
       { rootId: "root-live", childTag: "tag-race" },
     );
-    await enteredChild;
+    await childEntered;
     childRevoked.add("tag-race");
     resumeChild();
     await expect(pendingChild).rejects.toMatchObject({ cause: "revoked", certainty: "not-started" });

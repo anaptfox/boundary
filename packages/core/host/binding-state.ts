@@ -91,7 +91,7 @@ export function invocationRevoked<Context>(
   }
   for (let index = predicates.length - 1; index >= 0; index -= 1) {
     try {
-      if (Boolean(predicates[index]!(context))) return true;
+      if (predicates[index]!(context) !== false) return true;
     } catch {
       return true;
     }

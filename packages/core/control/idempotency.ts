@@ -10,8 +10,6 @@ export type ControlIdempotencyScope = Readonly<{
   readonly idempotencyKey: string;
 }>;
 
-const fallbackFences = new WeakMap<object, Set<string>>();
-
 /** Validate 1..=256 printable non-whitespace ASCII characters (0x21..=0x7E). */
 export function isPrintableNonWhitespaceAsciiKey(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.length > CONTROL_KEY_MAX_BYTES) {
@@ -141,50 +139,44 @@ export function idempotencyReplayMatches(
   );
 }
 
-function fenceSetFor(journal: object): Set<string> {
-  let set = fallbackFences.get(journal);
-  if (!set) {
-    set = new Set<string>();
-    fallbackFences.set(journal, set);
-  }
-  return set;
-}
-
 export async function isProposalIdempotencyFenced(
   journal: Pick<ControlJournal, "isNotAppliedFenced">,
   scope: ControlIdempotencyScope,
 ): Promise<boolean> {
-  if (typeof journal.isNotAppliedFenced === "function") {
-    return await journal.isNotAppliedFenced(scope);
+  if (typeof journal.isNotAppliedFenced !== "function") {
+    throw controlError(
+      "CONTROL_NOT_CONFIGURED",
+      "control.journal.isNotAppliedFenced",
+      "journal must implement durable isNotAppliedFenced to support idempotencyKey",
+    );
   }
-  return fenceSetFor(journal).has(serializeIdempotencyScope(scope));
+  return await journal.isNotAppliedFenced(scope);
 }
 
 export async function recordProposalNotAppliedFence(
   journal: Pick<ControlJournal, "recordNotAppliedFence">,
   scope: ControlIdempotencyScope,
 ): Promise<void> {
-  if (typeof journal.recordNotAppliedFence === "function") {
-    await journal.recordNotAppliedFence(scope);
-    return;
+  if (typeof journal.recordNotAppliedFence !== "function") {
+    throw controlError(
+      "CONTROL_NOT_CONFIGURED",
+      "control.journal.recordNotAppliedFence",
+      "journal must implement durable recordNotAppliedFence to support idempotencyKey",
+    );
   }
-  fenceSetFor(journal).add(serializeIdempotencyScope(scope));
+  await journal.recordNotAppliedFence(scope);
 }
 
 export async function lookupProposalByIdempotencyKey(
-  journal: Pick<ControlJournal, "findProposalByIdempotencyKey"> &
-    Partial<Pick<ControlJournal, "listProposals">>,
+  journal: Pick<ControlJournal, "findProposalByIdempotencyKey">,
   scope: ControlIdempotencyScope,
 ): Promise<ProposalRecord | undefined> {
-  if (typeof journal.findProposalByIdempotencyKey === "function") {
-    return await journal.findProposalByIdempotencyKey(scope);
+  if (typeof journal.findProposalByIdempotencyKey !== "function") {
+    throw controlError(
+      "CONTROL_NOT_CONFIGURED",
+      "control.journal.findProposalByIdempotencyKey",
+      "journal must implement atomic findProposalByIdempotencyKey to support idempotencyKey",
+    );
   }
-  if (typeof journal.listProposals !== "function") return undefined;
-  const proposals = await journal.listProposals();
-  return proposals.find(
-    (entry) =>
-      entry.requestedBy === scope.requestedBy &&
-      entry.interactionId === scope.interactionId &&
-      entry.idempotencyKey === scope.idempotencyKey,
-  );
+  return await journal.findProposalByIdempotencyKey(scope);
 }
