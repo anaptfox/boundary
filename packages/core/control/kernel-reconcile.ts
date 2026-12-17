@@ -1,5 +1,6 @@
 import { cloneJson, type JsonValue } from "@foxworth/boundary/program";
 import { ControlError, controlError } from "./errors";
+import { recordProposalNotAppliedFence } from "./idempotency";
 import { publicProposal, snapshotAttemptRecord } from "./records";
 import {
   clockNow,
@@ -80,6 +81,13 @@ export async function reconcileControl<Actor, Context, Output = unknown>(
     );
   }
   if (attempt.execution === "not-applied") {
+    if (proposal.idempotencyKey !== undefined) {
+      await recordProposalNotAppliedFence(runtime.journal, {
+        requestedBy: proposal.requestedBy,
+        interactionId: proposal.interactionId,
+        idempotencyKey: proposal.idempotencyKey,
+      });
+    }
     return notApplied(attempt.message ?? "effect was not applied");
   }
   let binding: ControlBinding<Context>;
@@ -236,18 +244,26 @@ export async function reconcileControl<Actor, Context, Output = unknown>(
     const reason = classified["reason"];
     try {
       const updatedAt = clockNow(runtime, "attempt.updatedAt");
-      await session.transition({
+      const settled = await session.transition({
         execution: "not-applied",
         verification: "pending",
         message: reason,
         updatedAt,
       });
+      if (!settled || session.current().execution !== "not-applied") {
+        return uncertain(session.current());
+      }
+      if (proposal.idempotencyKey !== undefined) {
+        await recordProposalNotAppliedFence(runtime.journal, {
+          requestedBy: proposal.requestedBy,
+          interactionId: proposal.interactionId,
+          idempotencyKey: proposal.idempotencyKey,
+        });
+      }
+      return notApplied(reason);
     } catch {
       return uncertain(session.current());
     }
-    return session.current().execution === "not-applied"
-      ? notApplied(reason)
-      : uncertain(session.current());
   }
   if (classified["status"] === "uncertain") {
     return containFailure(runtime, session, "reconciliation remains uncertain");

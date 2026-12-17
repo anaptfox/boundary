@@ -4,6 +4,35 @@ export {
 } from "./errors";
 
 export {
+  validateIdempotencyKey,
+  type ControlIdempotencyScope,
+} from "./idempotency";
+
+export {
+  validatePreconditions,
+  type PreconditionCheckArgs,
+  type PreconditionCheckOutcome,
+  type PreconditionPhase,
+} from "./preconditions";
+
+export {
+  createRevocationFence,
+  validateRevocationKey,
+  type RevocationFence,
+  type RevocationFenceJournal,
+  type RevocationFenceOptions,
+  type RevokeResult,
+} from "./revocation";
+
+export {
+  CONTROL_RECEIPT_DOMAIN,
+  computeReceiptDigest,
+  verifyReceiptChain,
+  type ReceiptChainAnchor,
+  type ReceiptChainVerification,
+} from "./receipt-chain";
+
+export {
   control,
   controlPartOptions,
   createControlAdmin,

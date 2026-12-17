@@ -1,5 +1,6 @@
 import { cloneJson, jsonEquals, type JsonValue } from "@foxworth/boundary/program";
 import { controlError } from "./errors";
+import { receiptMatchesCandidate } from "./receipt-chain";
 import {
   attemptMatches,
   attemptRefMatches,
@@ -255,10 +256,7 @@ export async function publishReceipt<Actor, Context, Output>(
     );
     if (
       (created.kind === "created" &&
-        !jsonEquals(
-          durableReceipt as unknown as JsonValue,
-          receipt as unknown as JsonValue,
-        )) ||
+        !receiptMatchesCandidate(durableReceipt, receipt)) ||
       !receiptMatches(durableReceipt, attempt, proposal, grant)
     ) {
       return uncertain(attempt);

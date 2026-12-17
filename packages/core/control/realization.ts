@@ -65,6 +65,7 @@ const CONTROL_HOOK_FIELDS = Object.freeze([
   "verify",
   "reconcile",
 ] as const);
+const CONTROL_HOOK_OPTIONAL_FIELDS = Object.freeze(["checkPrecondition"] as const);
 
 function snapshotInteractionIdentity(value: unknown): ControlRealizationIdentity {
   let candidate: JsonValue;
@@ -295,6 +296,7 @@ export function validateControlHook<Context = unknown>(
   const fields = exactObject(value, {
     path,
     keys: CONTROL_HOOK_FIELDS,
+    optionalKeys: CONTROL_HOOK_OPTIONAL_FIELDS,
     error: (failure) => {
       return failure.code === "SNAPSHOT_INVALID_PROPERTY"
         ? controlError(
@@ -305,14 +307,27 @@ export function validateControlHook<Context = unknown>(
         : controlError(
             "CONTROL_INVALID_REALIZATION",
             path,
-            "control realization must contain exactly realizationDigest, state, preview, plan, apply, verify, and reconcile",
+            "control realization must contain realizationDigest, state, preview, plan, apply, verify, and reconcile",
           );
     },
-  }) as Record<(typeof CONTROL_HOOK_FIELDS)[number], unknown>;
+  }) as Record<
+    (typeof CONTROL_HOOK_FIELDS)[number] | (typeof CONTROL_HOOK_OPTIONAL_FIELDS)[number],
+    unknown
+  >;
   requiredFunction(fields.plan, `${path}.plan`);
   requiredFunction(fields.apply, `${path}.apply`);
   requiredFunction(fields.verify, `${path}.verify`);
   requiredFunction(fields.reconcile, `${path}.reconcile`);
+  if (
+    fields.checkPrecondition !== undefined &&
+    typeof fields.checkPrecondition !== "function"
+  ) {
+    throw controlError(
+      "CONTROL_INVALID_REALIZATION",
+      `${path}.checkPrecondition`,
+      "control checkPrecondition must be a function",
+    );
+  }
   if (!isSha256Digest(fields.realizationDigest)) {
     throw controlError(
       "CONTROL_INVALID_REALIZATION",
@@ -328,6 +343,9 @@ export function validateControlHook<Context = unknown>(
     apply: fields.apply,
     verify: fields.verify,
     reconcile: fields.reconcile,
+    ...(fields.checkPrecondition === undefined
+      ? {}
+      : { checkPrecondition: fields.checkPrecondition }),
   }) as AnyControlHook<Context>;
   controlHookSnapshots.set(value, snapshot);
   controlHookSnapshots.set(snapshot, snapshot);

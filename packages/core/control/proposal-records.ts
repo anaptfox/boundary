@@ -12,6 +12,7 @@ import {
   type Sha256Digest,
 } from "@foxworth/boundary/program";
 import { controlError } from "./errors";
+import { isPrintableNonWhitespaceAsciiKey } from "./idempotency";
 import {
   isObject,
   projectionSourceSnapshot,
@@ -152,7 +153,12 @@ const PROPOSAL_RECORD_FIELDS = Object.freeze([
   "preview",
   "createdAt",
 ] as const);
-const PROPOSAL_RECORD_FIELD_SET = new Set<string>(PROPOSAL_RECORD_FIELDS);
+const PROPOSAL_RECORD_FIELD_SET = new Set<string>([
+  ...PROPOSAL_RECORD_FIELDS,
+  "idempotencyKey",
+  "preconditions",
+  "revocationKey",
+]);
 
 /** Snapshot and enforce the exact public proposal contract owned by Control. */
 export function normalizePublicProposal<
@@ -272,6 +278,24 @@ function proposalShapeIssue(value: unknown): string | undefined {
     "preview",
   ] as const) {
     if (!(field in value)) return `proposal ${field} is required`;
+  }
+  if (
+    Object.hasOwn(value, "idempotencyKey") &&
+    !isPrintableNonWhitespaceAsciiKey(value["idempotencyKey"])
+  ) {
+    return "proposal idempotencyKey is invalid";
+  }
+  if (
+    Object.hasOwn(value, "preconditions") &&
+    (value["preconditions"] === null || value["preconditions"] === undefined)
+  ) {
+    return "proposal preconditions cannot be null";
+  }
+  if (
+    Object.hasOwn(value, "revocationKey") &&
+    !isPrintableNonWhitespaceAsciiKey(value["revocationKey"])
+  ) {
+    return "proposal revocationKey is invalid";
   }
   return undefined;
 }
