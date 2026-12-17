@@ -39,6 +39,10 @@ name = "handoff_v1"
 required-features = ["schemars"]
 
 [[test]]
+name = "handoff_rejection_conformance"
+required-features = ["schemars"]
+
+[[test]]
 name = "lifecycle"
 required-features = ["schemars"]
 

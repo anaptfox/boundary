@@ -11,8 +11,8 @@ use boundary_core::{
     ChangeFootprint, ChangesState, DeclaredErrorCodec, Handler, Interaction, JsonCodec,
     PortableFault, PortableSchema, WireError,
     handoff::{
-        CheckedHandoff, HandoffInvocation, HandoffOutcome, HandoffTransport, RemoteCallError,
-        RemoteCaller, TransportFault, checked_handoff,
+        CheckedHandoff, HandoffInvocation, HandoffOutcome, HandoffTransport, HandoffTransportError,
+        RemoteCallError, RemoteCaller, TransportFault, checked_handoff,
     },
     interaction_id,
     lifecycle::{
@@ -128,7 +128,7 @@ impl HandoffTransport for ReviewedTransport {
     async fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut wire = serde_json::to_value(invocation).map_err(|_| TransportFault)?;
         let object = wire.as_object_mut().ok_or(TransportFault)?;
@@ -137,7 +137,7 @@ impl HandoffTransport for ReviewedTransport {
         let mut result = self.value.as_object().ok_or(TransportFault)?.clone();
         result.insert("kind".into(), json!("declared-error"));
         object.insert("result".into(), Value::Object(result));
-        serde_json::from_value(wire).map_err(|_| TransportFault)
+        Ok(serde_json::from_value(wire).map_err(|_| TransportFault)?)
     }
 }
 
@@ -296,12 +296,12 @@ impl HandoffTransport for LiveTransport<'_> {
     async fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.checked
             .invoke(invocation, &())
             .await
-            .map_err(|_| TransportFault)
+            .map_err(HandoffTransportError::from)
     }
 }
 

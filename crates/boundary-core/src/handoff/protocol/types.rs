@@ -6,8 +6,14 @@ use thiserror::Error;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum HandoffDiagnosticCode {
-    /// The wire shape or certainty/result law is invalid.
+    /// Legacy alias for an invalid wire envelope or certainty/result law.
     InvalidEnvelope,
+    /// The invocation envelope, `requestMeta`, or syntax is invalid.
+    InvalidInvocation,
+    /// The wire envelope specified a Handoff protocol version other than 1.
+    UnsupportedVersion,
+    /// The transport request payload was empty or unparseable JSON.
+    InvalidRequest,
     /// The invocation or outcome names another Binding.
     StaleBinding,
     /// The invocation or outcome names another Installation.
@@ -34,6 +40,48 @@ pub enum HandoffDiagnosticCode {
     PayloadTooManyNodes,
 }
 
+impl HandoffDiagnosticCode {
+    /// Returns the canonical `SCREAMING_SNAKE_CASE` wire diagnostic code.
+    #[must_use]
+    pub const fn wire_code(&self) -> &'static str {
+        match self {
+            Self::InvalidEnvelope | Self::InvalidInvocation => "INVALID_INVOCATION",
+            Self::UnsupportedVersion => "UNSUPPORTED_VERSION",
+            Self::InvalidRequest => "INVALID_REQUEST",
+            Self::StaleBinding => "STALE_BINDING",
+            Self::StaleInstallation => "STALE_INSTALLATION",
+            Self::InteractionNotExposed => "INTERACTION_NOT_EXPOSED",
+            Self::ModeNotExposed => "MODE_NOT_EXPOSED",
+            Self::StaleContract => "STALE_CONTRACT",
+            Self::StaleRealization => "STALE_REALIZATION",
+            Self::InvalidOutcome => "INVALID_OUTCOME",
+            Self::PayloadTooLarge => "PAYLOAD_TOO_LARGE",
+            Self::PayloadTooDeep => "PAYLOAD_TOO_DEEP",
+            Self::PayloadContainerTooWide => "PAYLOAD_CONTAINER_TOO_WIDE",
+            Self::PayloadStringTooLong => "PAYLOAD_STRING_TOO_LONG",
+            Self::PayloadTooManyNodes => "PAYLOAD_TOO_MANY_NODES",
+        }
+    }
+}
+
+/// Returns whether a Boundary protocol rejection code indicates pin or surface
+/// staleness (`STALE_*`, `INTERACTION_NOT_EXPOSED`, or `MODE_NOT_EXPOSED`).
+#[must_use]
+pub fn is_conflict_rejection_code(code: &str) -> bool {
+    code.starts_with("STALE_") || matches!(code, "INTERACTION_NOT_EXPOSED" | "MODE_NOT_EXPOSED")
+}
+
+/// Maps a recognized Boundary pre-dispatch protocol rejection code to its HTTP
+/// framing status (`409` for pin/surface conflicts, `400` otherwise).
+#[must_use]
+pub fn http_status_for_rejection_code(code: &str) -> u16 {
+    if is_conflict_rejection_code(code) {
+        409
+    } else {
+        400
+    }
+}
+
 /// Sanitized failure from validating untrusted Handoff data.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 #[error("Handoff data rejected at {path}: {message}")]
@@ -44,6 +92,18 @@ pub struct HandoffError {
 }
 
 impl HandoffError {
+    pub(in crate::handoff) const fn new(
+        code: HandoffDiagnosticCode,
+        path: &'static str,
+        message: &'static str,
+    ) -> Self {
+        Self {
+            code,
+            path,
+            message,
+        }
+    }
+
     /// Returns the stable diagnostic category.
     #[must_use]
     pub const fn code(&self) -> HandoffDiagnosticCode {
@@ -93,6 +153,33 @@ pub struct HandoffValidationIssue {
 }
 
 impl HandoffValidationIssue {
+    /// Constructs a validated portable validation issue.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when `path` or `message` is empty or whitespace-only.
+    pub fn new(path: impl Into<String>, message: impl Into<String>) -> Result<Self, HandoffError> {
+        let issue = Self {
+            path: path.into(),
+            message: message.into(),
+        };
+        if issue.path.trim().is_empty() {
+            return Err(HandoffError {
+                code: HandoffDiagnosticCode::InvalidInvocation,
+                path: "issues.path",
+                message: "validation issue path must not be empty",
+            });
+        }
+        if issue.message.trim().is_empty() {
+            return Err(HandoffError {
+                code: HandoffDiagnosticCode::InvalidInvocation,
+                path: "issues.message",
+                message: "validation issue message must not be empty",
+            });
+        }
+        Ok(issue)
+    }
+
     pub(in crate::handoff) fn invalid_input() -> Self {
         Self {
             path: "invocation.input".to_owned(),

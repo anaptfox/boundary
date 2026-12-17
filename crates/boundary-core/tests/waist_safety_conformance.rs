@@ -988,7 +988,7 @@ fn handoff_request_meta_and_conflict_fault_causes_conformance() -> Result<(), Bo
                 .err()
                 .ok_or("direct rejected")?
                 .code(),
-                HandoffDiagnosticCode::InvalidEnvelope
+                HandoffDiagnosticCode::InvalidInvocation
             );
             continue;
         }

@@ -19,7 +19,7 @@ pub(crate) fn validate_invocation_with_limits<'a>(
     if let Some(meta) = &invocation.request_meta {
         if invocation.mode != InteractionMode::Request {
             return Err(failure(
-                HandoffDiagnosticCode::InvalidEnvelope,
+                HandoffDiagnosticCode::InvalidInvocation,
                 "invocation.requestMeta",
             ));
         }
@@ -227,7 +227,7 @@ pub(super) fn validate_result(
     if legal {
         Ok(())
     } else {
-        Err(failure(HandoffDiagnosticCode::InvalidEnvelope, "result"))
+        Err(failure(HandoffDiagnosticCode::InvalidOutcome, "result"))
     }
 }
 
@@ -337,16 +337,36 @@ pub(super) fn bounds_failure(error: HandoffBoundsError, path: &'static str) -> H
             message: "payload exceeds max_total_nodes",
         },
         HandoffBoundsError::InvalidLimits { .. } | HandoffBoundsError::InvalidJson => {
-            invalid_envelope(path)
+            if path == "outcome" {
+                invalid_outcome(path)
+            } else {
+                invalid_invocation(path)
+            }
         }
     }
 }
 
-pub(super) fn invalid_envelope(path: &'static str) -> HandoffError {
+pub(super) fn invalid_invocation(path: &'static str) -> HandoffError {
     HandoffError {
-        code: HandoffDiagnosticCode::InvalidEnvelope,
+        code: HandoffDiagnosticCode::InvalidInvocation,
         path,
-        message: "envelope JSON or protocol version is invalid",
+        message: "invocation envelope JSON is invalid",
+    }
+}
+
+pub(super) fn unsupported_version(path: &'static str) -> HandoffError {
+    HandoffError {
+        code: HandoffDiagnosticCode::UnsupportedVersion,
+        path,
+        message: "only Handoff protocol version 1 is accepted",
+    }
+}
+
+pub(super) fn invalid_outcome(path: &'static str) -> HandoffError {
+    HandoffError {
+        code: HandoffDiagnosticCode::InvalidOutcome,
+        path,
+        message: "outcome envelope JSON is invalid",
     }
 }
 

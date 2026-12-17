@@ -6,8 +6,8 @@ use boundary_core::{
     ChangeFootprint, ChangesState, Handler, Interaction, NoError, ReadFootprint, ReadOnly,
     StaticInteractionId,
     handoff::{
-        CheckedHandoff, HandoffInvocation, HandoffOutcome, HandoffTransport, RemoteCaller,
-        RemoteRequestError, TransportFault, checked_handoff,
+        CheckedHandoff, HandoffInvocation, HandoffOutcome, HandoffTransport, HandoffTransportError,
+        RemoteCaller, RemoteRequestError, TransportFault, checked_handoff,
     },
     interaction_id,
     lifecycle::{
@@ -123,12 +123,12 @@ impl HandoffTransport for LostReplyTransport<'_> {
     async fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
         self.sends.fetch_add(1, Ordering::SeqCst);
         if self.dispatch {
             let _ = self.server.invoke(invocation, &()).await;
         }
-        Err(TransportFault)
+        Err(TransportFault.into())
     }
 }
 

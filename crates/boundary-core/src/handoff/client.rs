@@ -14,10 +14,9 @@ use crate::lifecycle::{
 };
 use crate::{Interaction, WireCodec};
 
-/// Sanitized transport failure. Native messages, stacks, and fields never cross.
-#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
-#[error("Handoff transport failed")]
-pub struct TransportFault;
+mod rejection;
+
+pub use rejection::{HandoffTransportError, RemoteProtocolRejection, TransportFault};
 
 /// Transport-neutral boundary used by a remote caller.
 pub trait HandoffTransport: Send + Sync {
@@ -25,7 +24,7 @@ pub trait HandoffTransport: Send + Sync {
     fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> impl Future<Output = Result<HandoffOutcome, TransportFault>> + Send + '_;
+    ) -> impl Future<Output = Result<HandoffOutcome, HandoffTransportError>> + Send + '_;
 }
 
 /// Typed direct-call failure at a remote Handoff boundary.
@@ -58,9 +57,21 @@ pub enum RemoteCallError<E: Error + 'static> {
     /// The remote outcome violated identity, schema, or certainty laws.
     #[error("remote outcome is invalid")]
     InvalidOutcome,
+    /// The remote rejected the invocation before dispatch with a validated protocol diagnostic.
+    #[error(transparent)]
+    Rejected(RemoteProtocolRejection),
     /// The transport failed without proving whether execution completed.
     #[error(transparent)]
     Transport(TransportFault),
+}
+
+impl<E: Error + 'static> From<HandoffTransportError> for RemoteCallError<E> {
+    fn from(error: HandoffTransportError) -> Self {
+        match error {
+            HandoffTransportError::Rejected(rejection) => Self::Rejected(rejection),
+            HandoffTransportError::Transport(fault) => Self::Transport(fault),
+        }
+    }
 }
 
 impl<E: Error + 'static> RemoteCallError<E> {
@@ -69,7 +80,7 @@ impl<E: Error + 'static> RemoteCallError<E> {
     pub const fn certainty(&self) -> InvocationCertainty {
         match self {
             Self::Declared(_) => InvocationCertainty::Completed,
-            Self::Denied { .. } | Self::InvalidInput | Self::WrongBinding => {
+            Self::Denied { .. } | Self::InvalidInput | Self::WrongBinding | Self::Rejected(_) => {
                 InvocationCertainty::NotStarted
             }
             Self::Fault { certainty, .. } => *certainty,
@@ -105,9 +116,21 @@ pub enum RemoteRequestError {
     /// The remote outcome violated identity, schema, or certainty laws.
     #[error("remote outcome is invalid")]
     InvalidOutcome,
+    /// The remote rejected the request before dispatch with a validated protocol diagnostic.
+    #[error(transparent)]
+    Rejected(RemoteProtocolRejection),
     /// The transport failed without proving whether request creation completed.
     #[error(transparent)]
     Transport(TransportFault),
+}
+
+impl From<HandoffTransportError> for RemoteRequestError {
+    fn from(error: HandoffTransportError) -> Self {
+        match error {
+            HandoffTransportError::Rejected(rejection) => Self::Rejected(rejection),
+            HandoffTransportError::Transport(fault) => Self::Transport(fault),
+        }
+    }
 }
 
 impl RemoteRequestError {
@@ -116,7 +139,7 @@ impl RemoteRequestError {
     pub const fn certainty(&self) -> InvocationCertainty {
         match self {
             Self::InvalidOutcome | Self::Transport(_) => InvocationCertainty::Unknown,
-            Self::Denied { .. } | Self::InvalidInput | Self::WrongBinding => {
+            Self::Denied { .. } | Self::InvalidInput | Self::WrongBinding | Self::Rejected(_) => {
                 InvocationCertainty::NotStarted
             }
             Self::Fault { certainty, .. } => *certainty,
@@ -203,7 +226,7 @@ impl<T: HandoffTransport> RemoteCaller<T> {
             .transport
             .invoke(invocation.clone())
             .await
-            .map_err(RemoteCallError::Transport)?;
+            .map_err(RemoteCallError::from)?;
         validate_response(&invocation, &outcome)
             .and_then(|()| validate_outcome_with_limits(&self.manifest, &outcome, self.limits))
             .map_err(|_| RemoteCallError::InvalidOutcome)?;
@@ -250,7 +273,7 @@ impl<T: HandoffTransport> RemoteCaller<T> {
             .transport
             .invoke(invocation.clone())
             .await
-            .map_err(RemoteRequestError::Transport)?;
+            .map_err(RemoteRequestError::from)?;
         validate_response(&invocation, &outcome)
             .and_then(|()| validate_outcome_with_limits(&self.manifest, &outcome, self.limits))
             .map_err(|_| RemoteRequestError::InvalidOutcome)?;

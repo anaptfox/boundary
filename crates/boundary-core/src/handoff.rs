@@ -13,10 +13,12 @@ pub use bounds::{
     guard_raw_wire_bytes, guard_raw_wire_str, guard_untrusted_value, parse_bounded_json,
 };
 pub use client::{
-    HandoffTransport, RemoteCallError, RemoteCaller, RemoteRequestError, TransportFault,
+    HandoffTransport, HandoffTransportError, RemoteCallError, RemoteCaller,
+    RemoteProtocolRejection, RemoteRequestError, TransportFault,
 };
 pub use protocol::{
     HandoffDiagnosticCode, HandoffError, HandoffFaultCause, HandoffInvocation, HandoffOutcome,
-    HandoffRequestMeta, HandoffResult, HandoffValidationIssue,
+    HandoffRequestMeta, HandoffResult, HandoffValidationIssue, http_status_for_rejection_code,
+    is_conflict_rejection_code,
 };
 pub use server::{CheckedHandoff, checked_handoff, checked_handoff_with_limits};

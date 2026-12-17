@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use super::validation::{bounds_failure, invalid_envelope};
+use super::validation::{bounds_failure, invalid_invocation};
 use super::{HandoffError, HandoffLimits};
 use crate::canonical_json;
 use crate::control::{is_valid_ascii_key, validate_preconditions};
@@ -53,13 +53,13 @@ impl HandoffRequestMeta {
         if let Some(key) = &self.idempotency_key
             && !is_valid_ascii_key(key)
         {
-            return Err(invalid_envelope("invocation.requestMeta.idempotencyKey"));
+            return Err(invalid_invocation("invocation.requestMeta.idempotencyKey"));
         }
         if let Some(preconditions) = &self.preconditions
             && (validate_preconditions(preconditions).is_err()
                 || canonical_json(preconditions).is_err())
         {
-            return Err(invalid_envelope("invocation.requestMeta.preconditions"));
+            return Err(invalid_invocation("invocation.requestMeta.preconditions"));
         }
         Ok(())
     }
