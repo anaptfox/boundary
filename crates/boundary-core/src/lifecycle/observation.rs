@@ -6,7 +6,9 @@ use super::{
     BindingDigest, BindingManifest, BoundInteraction, InstallationDigest, InstallationId,
     InvocationCertainty, InvocationResultKind, ProjectionDigest, RealizationId,
 };
-use crate::{ContractDigest, InteractionId, canonical_json, resolve_footprints};
+use crate::{
+    ContractDigest, InteractionId, canonical_json, program::try_resolve_footprints,
+};
 
 /// Validated invocation evidence; neither authority nor a retry instruction.
 /// Hosts choose a delivery channel and explicitly redact correlation data.
@@ -125,16 +127,14 @@ pub(crate) fn insert_scoped_footprints(
         return;
     };
     if reads.iter().any(|value| value.contains('{')) {
-        event.insert(
-            "scopedReads".to_owned(),
-            json!(resolve_footprints(reads, input)),
-        );
+        if let Ok(resolved) = try_resolve_footprints(reads, input) {
+            event.insert("scopedReads".to_owned(), json!(resolved));
+        }
     }
     if changes.iter().any(|value| value.contains('{')) {
-        event.insert(
-            "scopedChanges".to_owned(),
-            json!(resolve_footprints(changes, input)),
-        );
+        if let Ok(resolved) = try_resolve_footprints(changes, input) {
+            event.insert("scopedChanges".to_owned(), json!(resolved));
+        }
     }
 }
 

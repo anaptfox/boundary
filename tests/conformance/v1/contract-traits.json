@@ -6,15 +6,20 @@
       "contract": {
         "version": 1,
         "id": "items.write",
-        "inputSchema": { "type": "object" },
+        "inputSchema": {
+          "type": "object",
+          "properties": { "id": { "type": "string" } },
+          "required": ["id"],
+          "additionalProperties": false
+        },
         "outputSchema": { "type": "object" },
         "reads": ["items:{input.id}"],
         "changes": ["items:{input.id}"],
         "idempotencyKey": "request.id",
         "compensates": "items.restore"
       },
-      "canonical": "{\"changes\":[\"items:{input.id}\"],\"compensates\":\"items.restore\",\"id\":\"items.write\",\"idempotencyKey\":\"request.id\",\"inputSchema\":{\"type\":\"object\"},\"outputSchema\":{\"type\":\"object\"},\"reads\":[\"items:{input.id}\"],\"version\":1}",
-      "digest": "sha256:b5237e7590c0710cb4751ab6269e013a1ebcb4aa7e5340c6dd35fb47a5b1f448"
+      "canonical": "{\"changes\":[\"items:{input.id}\"],\"compensates\":\"items.restore\",\"id\":\"items.write\",\"idempotencyKey\":\"request.id\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"},\"outputSchema\":{\"type\":\"object\"},\"reads\":[\"items:{input.id}\"],\"version\":1}",
+      "digest": "sha256:b90bb9374e68a4dc1b27ca8ec681110d3c45f26b82a31f486e89985d05f88e44"
     }
   ],
   "compatibility": [
