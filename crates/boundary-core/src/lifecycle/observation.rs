@@ -124,15 +124,15 @@ pub(crate) fn insert_scoped_footprints(
     let Some(input) = input else {
         return;
     };
-    if reads.iter().any(|value| value.contains('{')) {
-        if let Ok(resolved) = try_resolve_footprints(reads, input) {
-            event.insert("scopedReads".to_owned(), json!(resolved));
-        }
+    if reads.iter().any(|value| value.contains('{'))
+        && let Ok(resolved) = try_resolve_footprints(reads, input)
+    {
+        event.insert("scopedReads".to_owned(), json!(resolved));
     }
-    if changes.iter().any(|value| value.contains('{')) {
-        if let Ok(resolved) = try_resolve_footprints(changes, input) {
-            event.insert("scopedChanges".to_owned(), json!(resolved));
-        }
+    if changes.iter().any(|value| value.contains('{'))
+        && let Ok(resolved) = try_resolve_footprints(changes, input)
+    {
+        event.insert("scopedChanges".to_owned(), json!(resolved));
     }
 }
 

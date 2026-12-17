@@ -276,6 +276,11 @@ dependencies = [
 [[package]]
 name = "boundary-telemetry"
 version = "0.3.0"
+dependencies = [
+ "boundary-core",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "boundary-todo-example"
