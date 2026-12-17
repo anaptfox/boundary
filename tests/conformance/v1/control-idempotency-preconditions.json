@@ -1,0 +1,424 @@
+{
+  "version": 1,
+  "domain": "boundary.control-proposal/v1",
+  "$comment": "Reviewed cross-language conformance vectors for Control caller idempotency (W5), journal-private preconditions (W6), permanent not-applied tombstones, and Handoff requestMeta.",
+  "digestVectors": {
+    "$comment": "All proposalDigest values are computed with hashJson(\"boundary.control-proposal/v1\", proposalWithoutDigest). Omitting idempotencyKey and preconditions preserves the exact v1 golden proposalDigest.",
+    "baseProposalWithoutDigest": {
+      "version": 1,
+      "id": "proposal-7",
+      "bindingDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "projectionDigest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "installationId": "installation:todos:7",
+      "installationDigest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expectedProgramDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "actualProgramDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "programDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "controlDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "interactionId": "todos.publish",
+      "expectedContractDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+      "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "requestRealizationId": "realization:todos.publish:request:7",
+      "executionRealizationId": "realization:todos.publish:execute:7",
+      "controlRealizationDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      "requestedBy": "author-1",
+      "input": { "list": "inbox", "limit": 2 },
+      "subject": { "kind": "todo-list", "id": "inbox" },
+      "baseline": { "revision": 7 },
+      "baselineSummary": "revision 7",
+      "effects": [
+        {
+          "kind": "network",
+          "action": "publish",
+          "resource": "todos/inbox",
+          "description": "Publish two todos",
+          "details": { "count": 2 }
+        }
+      ],
+      "state": { "todoIds": ["todo-1", "todo-2"] },
+      "preview": { "title": "Publish inbox", "count": 2 },
+      "createdAt": 1000
+    },
+    "publicProposalExcludedFields": [
+      "input",
+      "baseline",
+      "state",
+      "preconditions",
+      "idempotencyKey",
+      "revocationKey"
+    ],
+    "cases": [
+      {
+        "name": "absent-idempotency-key-and-preconditions-preserves-v1-digest",
+        "patch": {},
+        "proposalDigest": "sha256:afde4671c0499dcae6396fa2401e3dcc43864f86b888be6e461874d6db8852dd",
+        "matchesBaselineV1Digest": true,
+        "publicProposalExcludesPreconditions": true
+      },
+      {
+        "name": "present-idempotency-key-alters-proposal-digest",
+        "patch": {
+          "idempotencyKey": "cmd-publish-inbox-rev7"
+        },
+        "proposalDigest": "sha256:290355d677568017817deb6aa4eaa741143827fef89a9437bacb716bfbf53678",
+        "matchesBaselineV1Digest": false,
+        "publicProposalExcludesPreconditions": true
+      },
+      {
+        "name": "present-preconditions-alters-proposal-digest-and-stays-journal-private",
+        "patch": {
+          "preconditions": { "expectedRevision": 7, "expectedStatus": "draft" }
+        },
+        "proposalDigest": "sha256:89254b7b29acb0df02df8aa2972d01538860f1af6c1d265ede7977ead648fb60",
+        "matchesBaselineV1Digest": false,
+        "publicProposalExcludesPreconditions": true
+      },
+      {
+        "name": "present-idempotency-key-and-preconditions",
+        "patch": {
+          "idempotencyKey": "cmd-publish-inbox-rev7",
+          "preconditions": { "expectedRevision": 7, "expectedStatus": "draft" }
+        },
+        "proposalDigest": "sha256:552767fff75b05504450d148690cb68fd2799eaf747604e04cca0b1b688e0984",
+        "matchesBaselineV1Digest": false,
+        "publicProposalExcludesPreconditions": true
+      }
+    ]
+  },
+  "idempotencyKeyValidation": {
+    "maxUtf8Bytes": 256,
+    "rules": {
+      "mustBeNonEmpty": true,
+      "mustBeTrimmed": true,
+      "forbidsAsciiControlChars": true
+    },
+    "cases": [
+      { "name": "valid-ascii-key", "value": "cmd-publish-doc-1-rev3", "valid": true },
+      { "name": "valid-max-256-bytes", "repeat": { "char": "k", "count": 256 }, "valid": true },
+      { "name": "empty-string", "value": "", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
+      { "name": "whitespace-only", "value": "   ", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
+      { "name": "leading-whitespace", "value": " cmd-1", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
+      { "name": "trailing-whitespace", "value": "cmd-1 ", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
+      { "name": "control-character-newline", "value": "cmd\n1", "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" },
+      { "name": "oversized-257-bytes", "repeat": { "char": "k", "count": 257 }, "valid": false, "code": "CONTROL_INVALID_IDEMPOTENCY_KEY", "certainty": "not-started" }
+    ]
+  },
+  "idempotencyScopeCases": {
+    "uniquenessTuple": ["requestedBy", "interactionId", "idempotencyKey"],
+    "cases": [
+      {
+        "name": "exact-replay-returns-original-proposal-after-rechecking-policy-request",
+        "first": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-1",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "preconditions": { "expectedRevision": 3 },
+          "policyRequestAllows": true
+        },
+        "second": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-1",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "preconditions": { "expectedRevision": 3 },
+          "policyRequestAllows": true
+        },
+        "outcome": "existing-proposal",
+        "sameProposalId": true,
+        "policyRequestChecks": 2,
+        "planCalls": 1,
+        "proposalsCreated": 1
+      },
+      {
+        "name": "replay-denied-when-actor-loses-request-policy",
+        "first": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-2",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": true
+        },
+        "second": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-2",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": false
+        },
+        "outcome": "rejected",
+        "code": "CONTROL_POLICY_DENIED",
+        "certainty": "not-started",
+        "policyRequestChecks": 2,
+        "proposalsCreated": 1
+      },
+      {
+        "name": "same-key-different-input-rejects-conflict",
+        "first": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-3",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": true
+        },
+        "second": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-3",
+          "input": { "docId": "doc-2" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": true
+        },
+        "outcome": "rejected",
+        "code": "CONTROL_IDEMPOTENCY_CONFLICT",
+        "certainty": "not-started",
+        "proposalsCreated": 1
+      },
+      {
+        "name": "same-key-different-contract-rejects-conflict",
+        "first": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-4",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": true
+        },
+        "second": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-4",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "policyRequestAllows": true
+        },
+        "outcome": "rejected",
+        "code": "CONTROL_IDEMPOTENCY_CONFLICT",
+        "certainty": "not-started",
+        "proposalsCreated": 1
+      },
+      {
+        "name": "same-key-different-preconditions-rejects-conflict",
+        "first": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-5",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "preconditions": { "expectedRevision": 3 },
+          "policyRequestAllows": true
+        },
+        "second": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "cmd-5",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "preconditions": { "expectedRevision": 4 },
+          "policyRequestAllows": true
+        },
+        "outcome": "rejected",
+        "code": "CONTROL_IDEMPOTENCY_CONFLICT",
+        "certainty": "not-started",
+        "proposalsCreated": 1
+      },
+      {
+        "name": "different-actor-same-key-creates-independent-proposal",
+        "first": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "shared-client-key",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": true
+        },
+        "second": {
+          "requestedBy": "actor-bob",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "shared-client-key",
+          "input": { "docId": "doc-99" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": true
+        },
+        "outcome": "new-proposal",
+        "sameProposalId": false,
+        "crossActorOracle": false,
+        "proposalsCreated": 2
+      },
+      {
+        "name": "different-interaction-same-actor-and-key-creates-independent-proposal",
+        "first": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.publish",
+          "idempotencyKey": "op-1",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "policyRequestAllows": true
+        },
+        "second": {
+          "requestedBy": "actor-alice",
+          "interactionId": "docs.archive",
+          "idempotencyKey": "op-1",
+          "input": { "docId": "doc-1" },
+          "contractDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "policyRequestAllows": true
+        },
+        "outcome": "new-proposal",
+        "sameProposalId": false,
+        "proposalsCreated": 2
+      }
+    ]
+  },
+  "notAppliedFenceCases": [
+    {
+      "name": "cannot-settle-not-applied-while-attempt-lease-is-live",
+      "attemptExecution": "started",
+      "leaseActive": true,
+      "reconcileResult": "uncertain",
+      "tombstoneRecorded": false,
+      "effectStatus": "uncertain"
+    },
+    {
+      "name": "settled-not-applied-permanently-fences-delayed-original-packet",
+      "tuple": {
+        "requestedBy": "actor-alice",
+        "interactionId": "ledger.debit",
+        "idempotencyKey": "cmd-1"
+      },
+      "priorAttempt": {
+        "leaseActive": false,
+        "reconciledExecution": "not-applied",
+        "tombstoneRecorded": true
+      },
+      "delayedReplayPacket": {
+        "requestedBy": "actor-alice",
+        "interactionId": "ledger.debit",
+        "idempotencyKey": "cmd-1",
+        "input": { "accountId": "acct-1", "cents": 500 }
+      },
+      "outcome": "rejected",
+      "code": "CONTROL_IDEMPOTENCY_CONFLICT",
+      "certainty": "not-started",
+      "newProposalsCreated": 0,
+      "newAttemptsCreated": 0,
+      "applyCalls": 0
+    }
+  ],
+  "preconditionCases": [
+    {
+      "name": "stale-on-arrival-at-plan",
+      "preconditions": { "docId": "doc-1", "expectedRevision": 3 },
+      "hostStateAtPlan": { "doc-1": { "revision": 5 }, "doc-2": { "revision": 1 } },
+      "hostStateAtExecute": { "doc-1": { "revision": 5 }, "doc-2": { "revision": 1 } },
+      "expectedOutcome": "rejected",
+      "failedAt": "plan",
+      "code": "CONTROL_PRECONDITION_FAILED",
+      "certainty": "not-started",
+      "proposalsCreated": 0,
+      "attemptsCreated": 0,
+      "applyCalls": 0
+    },
+    {
+      "name": "concurrent-edit-toctou-at-execute-preflight",
+      "preconditions": { "docId": "doc-1", "expectedRevision": 3 },
+      "hostStateAtPlan": { "doc-1": { "revision": 3 }, "doc-2": { "revision": 1 } },
+      "hostStateAtExecute": { "doc-1": { "revision": 4 }, "doc-2": { "revision": 1 } },
+      "expectedOutcome": "rejected",
+      "failedAt": "execute-preflight",
+      "code": "CONTROL_PRECONDITION_FAILED",
+      "certainty": "not-started",
+      "proposalsCreated": 1,
+      "attemptsCreated": 0,
+      "policyPreflightDebits": 0,
+      "applyCalls": 0
+    },
+    {
+      "name": "unrelated-host-state-advance-succeeds",
+      "preconditions": { "docId": "doc-1", "expectedRevision": 3 },
+      "hostStateAtPlan": { "doc-1": { "revision": 3 }, "doc-2": { "revision": 1 }, "worldEpoch": 100 },
+      "hostStateAtExecute": { "doc-1": { "revision": 3 }, "doc-2": { "revision": 99 }, "worldEpoch": 102 },
+      "expectedOutcome": "completed",
+      "certainty": "completed",
+      "proposalsCreated": 1,
+      "attemptsCreated": 1,
+      "applyCalls": 1
+    },
+    {
+      "name": "legacy-hook-without-check-precondition-falls-back-to-baseline-equality",
+      "hasCustomCheckPrecondition": false,
+      "preconditions": { "revision": 3 },
+      "planBaseline": { "revision": 4 },
+      "expectedOutcome": "rejected",
+      "failedAt": "plan",
+      "code": "CONTROL_PRECONDITION_FAILED",
+      "certainty": "not-started",
+      "proposalsCreated": 0,
+      "attemptsCreated": 0,
+      "applyCalls": 0
+    }
+  ],
+  "requestMetaCases": [
+    {
+      "name": "request-mode-without-request-meta-valid",
+      "mode": "request",
+      "hasRequestMeta": false,
+      "contractIdempotencyKeyPath": null,
+      "input": { "docId": "doc-1" },
+      "accepted": true
+    },
+    {
+      "name": "request-mode-with-idempotency-key-and-preconditions-valid",
+      "mode": "request",
+      "hasRequestMeta": true,
+      "requestMeta": {
+        "idempotencyKey": "cmd-1",
+        "preconditions": { "expectedRevision": 3 }
+      },
+      "contractIdempotencyKeyPath": null,
+      "input": { "docId": "doc-1" },
+      "accepted": true
+    },
+    {
+      "name": "request-meta-rejected-on-direct-mode",
+      "mode": "direct",
+      "hasRequestMeta": true,
+      "requestMeta": {
+        "idempotencyKey": "cmd-1"
+      },
+      "accepted": false,
+      "code": "INVALID_INVOCATION",
+      "certainty": "not-started"
+    },
+    {
+      "name": "request-meta-and-contract-idempotency-key-agreement-accepted",
+      "mode": "request",
+      "hasRequestMeta": true,
+      "requestMeta": {
+        "idempotencyKey": "cmd-match-1"
+      },
+      "contractIdempotencyKeyPath": "request.id",
+      "input": { "request": { "id": "cmd-match-1" }, "docId": "doc-1" },
+      "accepted": true,
+      "resolvedIdempotencyKey": "cmd-match-1"
+    },
+    {
+      "name": "request-meta-and-contract-idempotency-key-disagreement-fails-closed",
+      "mode": "request",
+      "hasRequestMeta": true,
+      "requestMeta": {
+        "idempotencyKey": "cmd-from-meta"
+      },
+      "contractIdempotencyKeyPath": "request.id",
+      "input": { "request": { "id": "cmd-from-input" }, "docId": "doc-1" },
+      "accepted": false,
+      "code": "CONTROL_INVALID_IDEMPOTENCY_KEY",
+      "certainty": "not-started",
+      "proposalsCreated": 0
+    }
+  ]
+}
