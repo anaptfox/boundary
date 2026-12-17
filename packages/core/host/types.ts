@@ -22,7 +22,9 @@ import type {
   SchemaAdapter as ProgramSchemaAdapter,
   Sha256Digest,
 } from "@foxworth/boundary/program";
-import type { NativeDispatchOutcome, NativeDispatchOutcomes } from "./native-outcome"; import type { DirectCallers, RequestCallers, TryCallers, TryRequestCallers } from "./caller-outcomes";
+import type { NativeDispatchOutcome, NativeDispatchOutcomes } from "./native-outcome";
+import type { DirectCallers, RequestCallers, TryCallers, TryRequestCallers } from "./caller-outcomes";
+import type { RequestCallOptions, RequestInvocationMeta } from "./request-contributions";
 export type {
   InstallationId,
   InstallationManifest,
@@ -117,45 +119,10 @@ export type InteractionDefinitions = Readonly<
   Record<string, AnyInteractionDefinition>
 >;
 
-export type DefinitionInput<Value> = Value extends InteractionDefinition<
-  string,
-  infer Input,
-  any,
-  any,
-  any
->
-  ? Input
-  : never;
-
-export type DefinitionOutput<Value> = Value extends InteractionDefinition<
-  string,
-  any,
-  infer Output,
-  any,
-  any
->
-  ? Output
-  : never;
-
-export type DefinitionErrors<Value> = Value extends InteractionDefinition<
-  string,
-  any,
-  any,
-  infer Errors,
-  any
->
-  ? Errors
-  : never;
-
-export type DefinitionArity<Value> = Value extends InteractionDefinition<
-  string,
-  any,
-  any,
-  any,
-  infer Arity
->
-  ? Arity
-  : never;
+export type DefinitionInput<Value> = Value extends InteractionDefinition<string, infer Input, any, any, any> ? Input : never;
+export type DefinitionOutput<Value> = Value extends InteractionDefinition<string, any, infer Output, any, any> ? Output : never;
+export type DefinitionErrors<Value> = Value extends InteractionDefinition<string, any, any, infer Errors, any> ? Errors : never;
+export type DefinitionArity<Value> = Value extends InteractionDefinition<string, any, any, any, infer Arity> ? Arity : never;
 
 export interface InteractionHandle<
   Definition extends AnyInteractionDefinition = AnyInteractionDefinition,
@@ -446,9 +413,22 @@ export type InvocationArguments<Handle extends InteractionHandle, Context> =
       ? readonly [input: HandleInput<Handle>]
       : readonly [input: HandleInput<Handle>, context: Context];
 
+export type RequestInvocationArguments<Handle extends InteractionHandle, Context> =
+  HandleArity<Handle> extends 0
+    ? [Context] extends [void]
+      ? readonly [options?: RequestCallOptions]
+      : readonly [context: Context, options?: RequestCallOptions]
+    : [Context] extends [void]
+      ? readonly [input: HandleInput<Handle>, options?: RequestCallOptions]
+      : readonly [input: HandleInput<Handle>, context: Context, options?: RequestCallOptions];
+
 type RawArguments<Context> = [Context] extends [void]
   ? readonly [input: unknown]
   : readonly [input: unknown, context: Context];
+
+type RawRequestArguments<Context> = [Context] extends [void]
+  ? readonly [input: unknown, options?: RequestCallOptions]
+  : readonly [input: unknown, context: Context, options?: RequestCallOptions];
 
 export interface DirectInteractionCaller<
   Handles extends Readonly<Record<string, ProjectedInteractionHandle>>,
@@ -473,12 +453,12 @@ export interface RequestInteractionCaller<
 > extends DirectInteractionCaller<Handles, Context> {
   request<Handle extends Handles[keyof Handles]>(
     handle: Handle & ("request" extends HandleModes<Handle> ? unknown : never),
-    ...args: InvocationArguments<Handle, Context>
+    ...args: RequestInvocationArguments<Handle, Context>
   ): Promise<HandleRequestOutput<Handle>>;
 
   requestRaw(
     interaction: ResolvedBindingInteraction,
-    ...args: RawArguments<Context>
+    ...args: RawRequestArguments<Context>
   ): Promise<RawInvocationOutcome>;
   readonly requests: RequestCallers<Handles, Context>;
   readonly tryRequest: TryRequestCallers<Handles, Context>;
@@ -506,6 +486,7 @@ export interface BindingInvocation {
   readonly interaction: ResolvedBindingInteraction;
   readonly mode: InteractionMode;
   readonly input: unknown;
+  readonly requestMeta?: RequestInvocationMeta;
 }
 
 export type InvokeArguments<Context> = [Context] extends [void]
@@ -563,6 +544,7 @@ export interface ActualInteractionResolution<Context = unknown> {
       input: JsonValue,
       context: Context,
       policy: RequestInvocationPolicy,
+      requestMeta?: RequestInvocationMeta,
     ): Promise<unknown>;
   }>;
 }

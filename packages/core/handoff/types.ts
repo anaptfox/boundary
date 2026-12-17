@@ -15,9 +15,17 @@ export type HandoffFaultCause =
   | "revoked"
   | "admission-failed"
   | "request-failed"
+  | "idempotency-conflict"
+  | "idempotency-fenced"
+  | "precondition-failed"
   | "invalid-realization-outcome"
   | "realization-failed"
   | "invalid-invocation";
+
+export type HandoffRequestMeta = Readonly<{
+  idempotencyKey?: string;
+  preconditions?: JsonValue;
+}>;
 
 /** Portable, non-secret input-validation evidence safe to cross the wire. */
 export type HandoffValidationIssue = Readonly<{
@@ -37,6 +45,7 @@ export interface HandoffInvocation<
   readonly mode: InteractionMode;
   readonly realizationId: RealizationId;
   readonly input: Input;
+  readonly requestMeta?: HandoffRequestMeta;
 }
 
 export type HandoffResult =
@@ -82,6 +91,7 @@ export type HandoffBindingInvocation = Readonly<{
   interaction: HandoffResolvedInteraction;
   mode: InteractionMode;
   input: unknown;
+  requestMeta?: HandoffRequestMeta;
 }>;
 
 /** Live Binding seam Handoff needs. A structural copy so Handoff never imports Host; `tests/typescript/handoff-host-seam.test.ts` proves Host's ProjectionBinding satisfies it. */

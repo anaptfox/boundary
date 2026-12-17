@@ -193,7 +193,14 @@ export function statusForRemoteResult(result: HandoffOutcome): number {
   if (result.result.cause === "invalid-input" || result.result.cause === "invalid-invocation") {
     return 400;
   }
-  if (result.result.cause === "revoked") return 409;
+  if (
+    result.result.cause === "revoked" ||
+    result.result.cause === "idempotency-conflict" ||
+    result.result.cause === "idempotency-fenced" ||
+    result.result.cause === "precondition-failed"
+  ) {
+    return 409;
+  }
   return 500;
 }
 

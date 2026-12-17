@@ -2,7 +2,7 @@ import type { InteractionMode, ProjectionBindingManifest, RawInvocationOutcome, 
 import { type JsonValue } from "@foxworth/boundary/program";
 import { resolveHandoffLimitsInput, type HandoffLimits, type HandoffLimitsInput } from "./bounds";
 import { HandoffError, outcomeError } from "./errors";
-import type { CheckedHandoff, HandoffExecutable, HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffResult } from "./types";
+import type { CheckedHandoff, HandoffExecutable, HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffRequestMeta, HandoffResult } from "./types";
 import { FAULT_CAUSES, exact, pinnedInteraction, snapshot, validatedManifests } from "./checks";
 import { validateProjectionBindingManifest } from "./manifest";
 import { validateHandoffInvocation, validateHandoffOutcome, validateHandoffOutcomeAgainstManifest } from "./messages";
@@ -239,6 +239,7 @@ async function executeWithManifest<Context>(
         interaction,
         mode: invocation.mode,
         input: invocation.input,
+        ...(invocation.requestMeta === undefined ? {} : { requestMeta: invocation.requestMeta }),
       },
       context,
     );
@@ -265,9 +266,25 @@ export async function createHandoffInvocation(
   interactionId: string,
   mode: InteractionMode,
   input: JsonValue,
-  limits?: Partial<HandoffLimits>,
+  limits?: Partial<HandoffLimits> | Readonly<{ limits?: Partial<HandoffLimits>; requestMeta?: HandoffRequestMeta }>,
+  options?: Readonly<{ requestMeta?: HandoffRequestMeta }>,
 ): Promise<HandoffInvocation> {
-  const manifest = validateProjectionBindingManifest(manifestValue, limits);
+  let resolvedLimits: Partial<HandoffLimits> | undefined;
+  let requestMeta: HandoffRequestMeta | undefined = options?.requestMeta;
+  if (
+    options === undefined &&
+    limits !== null &&
+    typeof limits === "object" &&
+    !Array.isArray(limits) &&
+    (Object.hasOwn(limits, "requestMeta") || Object.hasOwn(limits, "limits"))
+  ) {
+    const parsed = exact(limits, "options", [], ["limits", "requestMeta"], "invocation");
+    resolvedLimits = parsed.limits as Partial<HandoffLimits> | undefined;
+    requestMeta = parsed.requestMeta as HandoffRequestMeta | undefined;
+  } else {
+    resolvedLimits = limits as Partial<HandoffLimits> | undefined;
+  }
+  const manifest = validateProjectionBindingManifest(manifestValue, resolvedLimits);
   const interaction = validatedManifests.get(manifest)!.interactions.get(interactionId)?.get(mode);
   if (!interaction) {
     throw new HandoffError("MODE_NOT_EXPOSED", "interaction", "Binding does not expose the requested interaction mode");
@@ -282,7 +299,8 @@ export async function createHandoffInvocation(
     mode: interaction.mode,
     realizationId: interaction.realizationId,
     input,
-  }, limits);
+    ...(requestMeta === undefined ? {} : { requestMeta }),
+  }, resolvedLimits);
 }
 
 /** Bind the checked seam while keeping context invocation-scoped. */

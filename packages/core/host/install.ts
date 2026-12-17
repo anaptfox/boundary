@@ -19,6 +19,7 @@ import {
   metadataForControlRequestContributions,
   type ControlRequestContributions,
   type ControlRequestEntry,
+  type RequestInvocationMeta,
 } from "./request-contributions";
 import type {
   ActualInteractionResolution,
@@ -377,8 +378,11 @@ export function installInteractions<
               input: JsonValue,
               context: Context,
               policy: RequestInvocationPolicy,
+              requestMeta?: RequestInvocationMeta,
             ) {
-              return request(input, context, policy);
+              return requestMeta === undefined
+                ? request(input, context, policy)
+                : request(input, context, policy, requestMeta);
             },
           });
         })()

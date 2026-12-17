@@ -38,6 +38,7 @@ export type BindingMetadata<Context> = Readonly<{
   interactions: ReadonlyMap<string, InteractionResolution<Context>>;
   state: { revoked: boolean };
   parent?: BindingMetadata<Context>;
+  isRevoked?: (context: Context) => boolean;
 }>;
 
 export type ModeEntry<Context> = Readonly<{
@@ -55,11 +56,45 @@ export const resolvedMetadata = new WeakMap<
   Readonly<{ binding: object; interactionId: string }>
 >();
 
+export function validateRevocationPredicate<Context>(
+  value: unknown,
+): ((context: Context) => boolean) | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "function") {
+    throw new TypeError("Binding isRevoked predicate must be a function");
+  }
+  return value as (context: Context) => boolean;
+}
+
 export function bindingRevoked(metadata: BindingMetadata<any>): boolean {
   let current: BindingMetadata<any> | undefined = metadata;
   while (current !== undefined) {
     if (current.state.revoked || current.installationState.revoked) return true;
     current = current.parent;
+  }
+  return false;
+}
+
+/** Check controller/installation revocation plus stateless host `isRevoked(context)` oldest-parent-to-child, failing closed on throw. */
+export function invocationRevoked<Context>(
+  metadata: BindingMetadata<Context>,
+  context: Context,
+): boolean {
+  if (bindingRevoked(metadata)) return true;
+  const predicates: Array<(context: Context) => boolean> = [];
+  for (
+    let current: BindingMetadata<Context> | undefined = metadata;
+    current !== undefined;
+    current = current.parent
+  ) {
+    if (current.isRevoked !== undefined) predicates.push(current.isRevoked);
+  }
+  for (let index = predicates.length - 1; index >= 0; index -= 1) {
+    try {
+      if (Boolean(predicates[index]!(context))) return true;
+    } catch {
+      return true;
+    }
   }
   return false;
 }

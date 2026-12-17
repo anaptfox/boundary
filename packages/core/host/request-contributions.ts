@@ -1,13 +1,15 @@
 import {
   cloneJson,
   isSha256Digest,
+  normalizeJson,
   validatePortableSchema,
   type JsonSchema,
   type JsonValue,
   type Sha256Digest,
 } from "@foxworth/boundary/program";
+import { exactObject } from "#program/internal";
 import { metadataForCompiled, metadataForHandle } from "./compile";
-import { HostError } from "./errors";
+import { HostError, InteractionFault } from "./errors";
 import type {
   AnyInteractionDefinition,
   CompiledInteractions,
@@ -15,8 +17,63 @@ import type {
   MaybePromise,
   InteractionDefinitions,
   InteractionHandle,
+  InteractionMode,
   RequestInvocationPolicy,
 } from "./types";
+
+export type RequestInvocationMeta = Readonly<{
+  readonly idempotencyKey?: string;
+  readonly preconditions?: JsonValue;
+}>;
+
+export type RequestCallOptions = Readonly<{
+  readonly requestMeta?: RequestInvocationMeta;
+}>;
+
+const REQUEST_IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7E]{1,256}$/;
+
+/** @internal Validate and snapshot optional Host requestMeta before admission/dispatch. */
+export function normalizeRequestInvocationMeta(
+  value: unknown,
+  mode: InteractionMode,
+): RequestInvocationMeta | undefined {
+  if (value === undefined) return undefined;
+  if (mode !== "request") {
+    throw new InteractionFault("invalid-invocation", "not-started", "requestMeta is valid only for request mode");
+  }
+  const meta = exactObject(value, {
+    path: "invocation.requestMeta",
+    keys: [],
+    optionalKeys: ["idempotencyKey", "preconditions"],
+    error: (failure) => new InteractionFault("invalid-invocation", "not-started", failure.message),
+  });
+  const idempotencyKey = meta.idempotencyKey;
+  if (
+    idempotencyKey !== undefined &&
+    (typeof idempotencyKey !== "string" || !REQUEST_IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey))
+  ) {
+    throw new InteractionFault(
+      "invalid-invocation",
+      "not-started",
+      "idempotencyKey must be 1 to 256 printable non-whitespace ASCII characters",
+    );
+  }
+  let preconditions: JsonValue | undefined;
+  if (Object.hasOwn(meta, "preconditions") && meta.preconditions !== undefined) {
+    if (meta.preconditions === null) {
+      throw new InteractionFault("invalid-invocation", "not-started", "preconditions must not be null");
+    }
+    try {
+      preconditions = normalizeJson(meta.preconditions, "invocation.requestMeta.preconditions");
+    } catch {
+      throw new InteractionFault("invalid-invocation", "not-started", "preconditions must be portable JSON");
+    }
+  }
+  return Object.freeze({
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    ...(preconditions === undefined ? {} : { preconditions }),
+  });
+}
 
 declare const controlRequestContributionTypes: unique symbol;
 
@@ -46,6 +103,7 @@ export interface ControlRequestContributionSource<
     input: DefinitionInput<Definition>,
     context: Context,
     policy: RequestInvocationPolicy,
+    requestMeta?: RequestInvocationMeta,
   ): MaybePromise<Proposal>;
 }
 
@@ -74,6 +132,7 @@ export type ControlRequestEntry<Context> = Readonly<{
     input: JsonValue,
     context: Context,
     policy: RequestInvocationPolicy,
+    requestMeta?: RequestInvocationMeta,
   ): MaybePromise<JsonValue>;
 }>;
 
@@ -167,8 +226,15 @@ export function createControlRequestContributions<
       interaction,
       controlDigest,
       previewSchema,
-      request(input: JsonValue, context: Context, policy: RequestInvocationPolicy) {
-        return request.call(undefined, input as never, context, policy);
+      request(
+        input: JsonValue,
+        context: Context,
+        policy: RequestInvocationPolicy,
+        requestMeta?: RequestInvocationMeta,
+      ) {
+        return requestMeta === undefined
+          ? request.call(undefined, input as never, context, policy)
+          : request.call(undefined, input as never, context, policy, requestMeta);
       },
     }));
   }

@@ -5,6 +5,7 @@ import { metadataForProjectedHandle } from "./projection";
 import type { ProjectedInteractionHandle, ProjectionBinding, RawInvocationOutcome, ResolvedBindingInteraction } from "./types";
 import { BindingMetadata, bindingMetadata } from "./binding-state";
 import { emitBindingSeamMiss, rawInvoke } from "./dispatch";
+import type { RequestCallOptions, RequestInvocationMeta } from "./request-contributions";
 
 function invocationError(outcome: RawInvocationOutcome): Error {
   if (outcome.result.kind === "declared-error") {
@@ -30,6 +31,9 @@ function invocationError(outcome: RawInvocationOutcome): Error {
     || rawCause === "revoked"
     || rawCause === "invalid-input"
     || rawCause === "request-failed"
+    || rawCause === "idempotency-conflict"
+    || rawCause === "idempotency-fenced"
+    || rawCause === "precondition-failed"
     || rawCause === "realization-failed"
     || rawCause === "invalid-invocation"
     ? rawCause
@@ -52,6 +56,28 @@ function argsForTyped(
     return { input: null, context: args[0] };
   }
   return { input: args[0], context: args[1] };
+}
+
+function isRequestCallOptions(value: unknown): value is RequestCallOptions {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 1 && keys[0] === "requestMeta";
+}
+
+function argsForRequest(
+  zeroArity: boolean,
+  args: readonly unknown[],
+): { input: unknown; context: unknown; requestMeta: RequestInvocationMeta | undefined } {
+  const input = zeroArity ? null : args[0];
+  const restIndex = zeroArity ? 0 : 1;
+  if (args.length > restIndex + 1) {
+    const options = args[restIndex + 1] as RequestCallOptions | undefined;
+    return { input, context: args[restIndex], requestMeta: options?.requestMeta };
+  }
+  if (args.length === restIndex + 1 && isRequestCallOptions(args[restIndex])) {
+    return { input, context: undefined, requestMeta: args[restIndex].requestMeta };
+  }
+  return { input, context: args[restIndex], requestMeta: undefined };
 }
 
 export function createCaller<Context>(binding: ProjectionBinding<any, Context>) {
@@ -156,7 +182,7 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
           "caller requires a handle from its Projection",
         );
       }
-      const { input, context } = argsForTyped(handle, args);
+      const { input, context, requestMeta } = argsForRequest(handle.inputArity === 0, args);
       const resolved = binding.resolve(handle.interactionId);
       if (!resolved) {
         await emitBindingSeamMiss(metadata, "unknown-interaction", context as Context);
@@ -172,15 +198,18 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
         "request",
         input,
         context as Context,
+        requestMeta,
       );
       if (outcome.result.kind === "proposed") return outcome.result.proposal;
       throw invocationError(outcome);
     };
     caller.requestRaw = async (
       interaction: ResolvedBindingInteraction,
-      input: unknown,
-      context?: Context,
-    ) => rawInvoke(binding, interaction, "request", input, context as Context);
+      ...args: readonly unknown[]
+    ) => {
+      const { input, context, requestMeta } = argsForRequest(false, args);
+      return rawInvoke(binding, interaction, "request", input, context as Context, requestMeta);
+    };
     const requests: Record<string, (...args: readonly unknown[]) => Promise<unknown>> = Object.create(null) as Record<string, (...args: readonly unknown[]) => Promise<unknown>>;
     const tryRequests: Record<string, (...args: readonly unknown[]) => Promise<unknown>> = Object.create(null) as Record<string, (...args: readonly unknown[]) => Promise<unknown>>;
     for (const [alias, handle] of Object.entries(handles)) {
@@ -195,9 +224,8 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
           if (!resolved) {
             throw new InteractionFault("invalid-invocation", "not-started", "projected interaction is not bound");
           }
-          const input = zeroArity ? null : args[0];
-          const context = (zeroArity ? args[0] : args[1]) as Context;
-          const outcome = await rawInvoke(binding, resolved, "request", input, context);
+          const { input, context, requestMeta } = argsForRequest(zeroArity, args);
+          const outcome = await rawInvoke(binding, resolved, "request", input, context as Context, requestMeta);
           if (outcome.result.kind === "proposed") return outcome.result.proposal;
           throw invocationError(outcome);
         },
@@ -209,9 +237,8 @@ export function createCaller<Context>(binding: ProjectionBinding<any, Context>) 
         value: async (...args: readonly unknown[]) => {
           try {
             if (!resolved) throw new InteractionFault("invalid-invocation", "not-started", "projected interaction is not bound");
-            const input = zeroArity ? null : args[0];
-            const context = (zeroArity ? args[0] : args[1]) as Context;
-            return outcomeRecord(await rawInvoke(binding, resolved, "request", input, context));
+            const { input, context, requestMeta } = argsForRequest(zeroArity, args);
+            return outcomeRecord(await rawInvoke(binding, resolved, "request", input, context as Context, requestMeta));
           } catch (error) {
             const fault = error instanceof InteractionFault ? error : new InteractionFault("request-failed", "unknown", "interaction request failed");
             return Object.freeze({ kind: "fault", cause: fault.cause, certainty: fault.certainty, message: fault.message });

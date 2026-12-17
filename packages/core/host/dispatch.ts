@@ -13,8 +13,9 @@ import {
 } from "./seam-tap";
 import { bindingDescriptions, normalizeJson, validateSchemaValue, type JsonValue } from "@foxworth/boundary/program";
 import { definitionForDeclaredError, isAuthenticDeclaredError } from "./definitions";
-import { HostError, InteractionFault } from "./errors";
+import { HostError, InteractionFault, type InteractionFaultCause } from "./errors";
 import { nativeDispatchOutcomeRecord } from "./native-outcome";
+import { normalizeRequestInvocationMeta, type RequestInvocationMeta } from "./request-contributions";
 import type {
   AdmissionDecision,
   InteractionMode,
@@ -24,7 +25,7 @@ import type {
   RequestInvocationPolicy,
   ResolvedBindingInteraction,
 } from "./types";
-import { BindingMetadata, ModeResolution, bindingMetadata, bindingRevoked, resolvedMetadata } from "./binding-state";
+import { BindingMetadata, ModeResolution, bindingMetadata, invocationRevoked, resolvedMetadata } from "./binding-state";
 
 type InvokeHooks<Context> = Readonly<{
   onResolution?: (resolution: ModeResolution<Context>) => void;
@@ -171,7 +172,7 @@ async function runAdmission<Context>(
   input: JsonValue,
   context: Context,
   onError?: (error: unknown) => void,
-): Promise<Readonly<{ decision: AdmissionDecision | undefined; stage: number; stageCount: number }>> {
+): Promise<Readonly<{ decision: AdmissionDecision | undefined; stage: number; stageCount: number; revoked?: true }>> {
   const lineage: BindingMetadata<Context>[] = [];
   for (let current: BindingMetadata<Context> | undefined = metadata; current !== undefined; current = current.parent) {
     lineage.push(current);
@@ -179,8 +180,10 @@ async function runAdmission<Context>(
   lineage.reverse();
   let authorizedContext: unknown = context;
   for (let stage = 0; stage < lineage.length; stage += 1) {
-    // The invocation's post-admission check reports revocation before dispatch.
-    if (bindingRevoked(metadata)) return { decision: { decision: "allow" }, stage, stageCount: lineage.length };
+    // Inter-stage check: abort before later restriction stages if revoked while awaiting an earlier stage.
+    if (stage > 0 && invocationRevoked(metadata, authorizedContext as Context)) {
+      return { decision: { decision: "allow" }, stage, stageCount: lineage.length, revoked: true };
+    }
     const stageMeta = lineage[stage]!;
     const stageResolution = stageMeta.interactions.get(resolution.manifest.interactionId)?.byMode.get(resolution.manifest.mode);
     if (stageResolution === undefined) return { decision: undefined, stage, stageCount: lineage.length };
@@ -219,12 +222,13 @@ export async function rawInvoke<Context>(
   mode: InteractionMode,
   input: unknown,
   context: Context,
+  requestMeta?: RequestInvocationMeta,
 ): Promise<RawInvocationOutcome> {
   const metadata = bindingMetadata.get(binding) as BindingMetadata<Context> | undefined;
   if (!metadata) throw new HostError("INVALID_INVOCATION", "binding", "an authentic ProjectionBinding is required");
   const hasSeam = metadata.tap !== undefined || metadata.audit !== undefined;
   if (!hasSeam && metadata.observer === undefined) {
-    return rawInvokeCore(metadata, binding, interaction, mode, input, context);
+    return rawInvokeCore(metadata, binding, interaction, mode, input, context, undefined, requestMeta);
   }
   const clock = hasSeam && metadata.tapTiming === "total" ? startSeamClock() : undefined;
   const correlation = metadata.observer === undefined ? undefined : observationCorrelation(metadata.observer, context);
@@ -242,7 +246,7 @@ export async function rawInvoke<Context>(
       onInvalidInput: hasSeam ? (issue) => { invalidInput = issue; } : undefined,
       onDenialStage: hasSeam ? (stage) => { denialStage = stage; } : undefined,
       onHostDetail: metadata.observer === undefined ? undefined : (detail) => { hostDetail = detail; },
-    });
+    }, requestMeta);
     if (hasSeam) {
       const elapsedNs = clock === undefined ? undefined : stopSeamClock(clock);
       const isRevoked = outcome.result.kind === "fault" && outcome.result.cause === "revoked";
@@ -281,6 +285,7 @@ async function rawInvokeCore<Context>(
   rawInput: unknown,
   context: Context,
   hooks?: InvokeHooks<Context>,
+  rawRequestMeta?: RequestInvocationMeta,
 ): Promise<RawInvocationOutcome> {
   const { resolution, miss } = resolveMode(metadata, binding, interaction, mode);
   if (!resolution) {
@@ -288,7 +293,13 @@ async function rawInvokeCore<Context>(
     throw new InteractionFault("invalid-invocation", "not-started", "resolved interaction or mode does not belong to this Binding");
   }
   hooks?.onResolution?.(resolution);
-  if (bindingRevoked(metadata)) return faultOutcome(metadata, resolution.manifest, "not-started", "revoked");
+  if (invocationRevoked(metadata, context)) return faultOutcome(metadata, resolution.manifest, "not-started", "revoked");
+  let requestMeta: RequestInvocationMeta | undefined;
+  try {
+    requestMeta = normalizeRequestInvocationMeta(rawRequestMeta, mode);
+  } catch {
+    return faultOutcome(metadata, resolution.manifest, "not-started", "invalid-invocation");
+  }
   let input: JsonValue;
   try {
     input = portableInput(rawInput, resolution, hooks?.onInvalidInput);
@@ -297,10 +308,11 @@ async function rawInvokeCore<Context>(
     return faultOutcome(metadata, resolution.manifest, "not-started", error instanceof InteractionFault ? error.cause : "invalid-input");
   }
   let admissionError: unknown;
-  const { decision, stage, stageCount } = await runAdmission(
+  const { decision, stage, stageCount, revoked: revokedDuringAdmission } = await runAdmission(
     metadata, resolution, input, context,
     hooks?.onHostDetail === undefined ? undefined : (error) => { admissionError = error; },
   );
+  if (revokedDuringAdmission) return faultOutcome(metadata, resolution.manifest, "not-started", "revoked");
   if (!decision) {
     if (admissionError !== undefined) hooks?.onHostDetail?.({ faultDiagnostic: admissionError });
     return faultOutcome(metadata, resolution.manifest, "not-started", "admission-failed");
@@ -313,7 +325,7 @@ async function rawInvokeCore<Context>(
   }
   hooks?.onDenialStage?.(stageCount);
   const authorizedContext = "context" in decision ? decision.context as Context : context;
-  if (bindingRevoked(metadata)) return faultOutcome(metadata, resolution.manifest, "not-started", "revoked");
+  if (invocationRevoked(metadata, authorizedContext)) return faultOutcome(metadata, resolution.manifest, "not-started", "revoked");
 
   if (metadata.coordinator !== undefined) {
     const request = Object.freeze({
@@ -330,7 +342,7 @@ async function rawInvokeCore<Context>(
       if (closed) return Promise.reject(new TypeError("coordination continuation has expired"));
       // Assign before entering native code: a synchronous dispatcher can re-enter proceed.
       execution ??= Promise.resolve().then(async () => {
-        if (bindingRevoked(metadata)) {
+        if (invocationRevoked(metadata, authorizedContext)) {
           dispatchedOutcome = faultOutcome(metadata, resolution.manifest, "not-started", "revoked");
           dispatchedDetail = undefined;
           return dispatchedOutcome;
@@ -338,6 +350,7 @@ async function rawInvokeCore<Context>(
         dispatchedOutcome = await dispatchInvocation(
           metadata, resolution, mode, input, authorizedContext,
           hooks?.onHostDetail === undefined ? undefined : (detail) => { dispatchedDetail = detail; },
+          requestMeta,
         );
         return dispatchedOutcome;
       });
@@ -349,7 +362,7 @@ async function rawInvokeCore<Context>(
       if (!(returned !== null && typeof returned === "object" && "then" in returned)) closed = true;
       const coordinated = await returned;
       closed = true;
-      if (execution === undefined && bindingRevoked(metadata)) {
+      if (execution === undefined && invocationRevoked(metadata, authorizedContext)) {
         return faultOutcome(metadata, resolution.manifest, "not-started", "revoked");
       }
       const passedThrough = dispatchedOutcome !== undefined && coordinated === dispatchedOutcome;
@@ -362,27 +375,43 @@ async function rawInvokeCore<Context>(
       return Object.freeze({ ...request.policy, certainty: "unknown", result: Object.freeze({ kind: "fault", cause: "realization-failed" }) });
     }
   }
-  return dispatchInvocation(metadata, resolution, mode, input, authorizedContext, hooks?.onHostDetail);
+  return dispatchInvocation(metadata, resolution, mode, input, authorizedContext, hooks?.onHostDetail, requestMeta);
+}
+
+function requestFaultCause(error: unknown): InteractionFaultCause {
+  if (error !== null && typeof error === "object") {
+    try {
+      const code = (error as { code?: unknown }).code;
+      if (code === "CONTROL_IDEMPOTENCY_CONFLICT") return "idempotency-conflict";
+      if (code === "CONTROL_IDEMPOTENCY_FENCED") return "idempotency-fenced";
+      if (code === "CONTROL_PRECONDITION_FAILED") return "precondition-failed";
+    } catch {
+      return "request-failed";
+    }
+  }
+  return "request-failed";
 }
 
 async function dispatchInvocation<Context>(
   metadata: BindingMetadata<Context>, resolution: ModeResolution<Context>,
   mode: InteractionMode, input: JsonValue, context: Context,
   onHostDetail?: (detail: HostObservationContext) => void,
+  requestMeta?: RequestInvocationMeta,
 ): Promise<RawInvocationOutcome> {
   if (mode === "request") {
     try {
-      const proposal = normalizeJson(
-        await resolution.actual.request!.execute(input, context, requestInvocationPolicy(metadata, resolution)),
-        `${resolution.actual.contract.id}.proposal`,
-      );
+      const policy = requestInvocationPolicy(metadata, resolution);
+      const rawProposal = requestMeta === undefined
+        ? await resolution.actual.request!.execute(input, context, policy)
+        : await resolution.actual.request!.execute(input, context, policy, requestMeta);
+      const proposal = normalizeJson(rawProposal, `${resolution.actual.contract.id}.proposal`);
       if (validateSchemaValue(resolution.actual.request!.previewSchema, proposal, `${resolution.actual.contract.id}.proposal`).length > 0) {
         return faultOutcome(metadata, resolution.manifest, "not-started", "request-failed");
       }
       return makeOutcome(metadata, resolution.manifest, "not-started", { kind: "proposed", proposal });
     } catch (error) {
       if (error !== undefined) onHostDetail?.({ faultDiagnostic: error });
-      return faultOutcome(metadata, resolution.manifest, "not-started", "request-failed");
+      return faultOutcome(metadata, resolution.manifest, "not-started", requestFaultCause(error));
     }
   }
 

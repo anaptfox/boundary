@@ -51,6 +51,9 @@ export type InteractionFaultCause =
   | "invalid-realization-outcome"
   | "realization-failed"
   | "request-failed"
+  | "idempotency-conflict"
+  | "idempotency-fenced"
+  | "precondition-failed"
   | "invalid-invocation";
 
 export class InteractionFault extends Error {

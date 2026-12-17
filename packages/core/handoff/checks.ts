@@ -3,7 +3,7 @@ import { isInteractionId, isSha256Digest, validateSchemaValue, type JsonValue, t
 import { exactObject, snapshotJson } from "#program/internal";
 import { DEFAULT_HANDOFF_LIMITS, guardUntrustedPayload, type HandoffLimits } from "./bounds";
 import { HandoffError } from "./errors";
-import type { HandoffFaultCause, HandoffInvocation, HandoffValidationIssue } from "./types";
+import type { HandoffFaultCause, HandoffInvocation, HandoffRequestMeta, HandoffValidationIssue } from "./types";
 
 type ManifestIndex = Readonly<{
   interactions: ReadonlyMap<string, ReadonlyMap<InteractionMode, ProjectionBindingInteraction>>;
@@ -22,6 +22,7 @@ export const BINDING_DOMAIN = "boundary.projection-binding/v1";
 export const PROJECTION_DOMAIN = "boundary.projection/v1";
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._~:/-]{0,255}$/u;
+const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7E]{1,256}$/;
 
 export const ALIAS = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
 
@@ -30,6 +31,9 @@ export const FAULT_CAUSES = new Set<HandoffFaultCause>([
   "revoked",
   "admission-failed",
   "request-failed",
+  "idempotency-conflict",
+  "idempotency-fenced",
+  "precondition-failed",
   "invalid-realization-outcome",
   "realization-failed",
   "invalid-invocation",
@@ -117,6 +121,43 @@ export function requireMode(
 ): asserts value is InteractionMode {
   if (value === "direct" || value === "request") return;
   throw new HandoffError(invalidCode[kind], path, 'mode must be "direct" or "request"');
+}
+
+export function validateHandoffRequestMeta(
+  value: unknown,
+  mode: InteractionMode,
+): HandoffRequestMeta {
+  if (mode !== "request") {
+    throw new HandoffError(
+      "INVALID_INVOCATION",
+      "invocation.requestMeta",
+      "requestMeta is valid only for request invocations",
+    );
+  }
+  const meta = exact(
+    value,
+    "invocation.requestMeta",
+    [],
+    ["idempotencyKey", "preconditions"],
+    "invocation",
+  );
+  if (Object.hasOwn(meta, "idempotencyKey")) {
+    if (typeof meta.idempotencyKey !== "string" || !IDEMPOTENCY_KEY_PATTERN.test(meta.idempotencyKey)) {
+      throw new HandoffError(
+        "INVALID_INVOCATION",
+        "invocation.requestMeta.idempotencyKey",
+        "idempotencyKey must be 1 to 256 printable non-whitespace ASCII characters",
+      );
+    }
+  }
+  if (Object.hasOwn(meta, "preconditions") && meta.preconditions === null) {
+    throw new HandoffError(
+      "INVALID_INVOCATION",
+      "invocation.requestMeta.preconditions",
+      "preconditions must not be null",
+    );
+  }
+  return meta as HandoffRequestMeta;
 }
 
 export function descriptorById(

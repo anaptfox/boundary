@@ -37,7 +37,7 @@ export { omitProjection, unionProjections, intersectProjections } from "./projec
 export type { FluentProjection, ProjectionAlgebraMethods } from "./projection-algebra";
 export { realizeDirect, realizeRequest } from "./realizations";
 export type { DirectRealization, RequestRealization, RealizationEntry, RealizationMap, CoLocatedInstallOptions } from "./realizations";
-export type { ControlRequestContributions } from "./request-contributions";
+export type { ControlRequestContributions, RequestCallOptions, RequestInvocationMeta } from "./request-contributions";
 export { rebindProjection, createBindingSlot } from "./rebind";
 export type { RebindProjectionResult, BindingSlot, SlotRebindResult } from "./rebind";
 export { direct, directRealizationIds } from "./direct";
@@ -97,6 +97,7 @@ export type {
   RawInvocationResult,
   RealizationId,
   RealizationIds,
+  RequestInvocationArguments,
   RequestInvocationPolicy,
   RequestInteractionCaller,
   SchemaAdapter,

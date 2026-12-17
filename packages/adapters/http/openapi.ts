@@ -332,11 +332,18 @@ function interactionPath(
       ),
     ),
     "409": response(
-      "Binding revoked",
+      route.mode === "request" ? "Binding revoked or request conflict" : "Binding revoked",
       outcomeSchema(
         descriptor,
         route.mode,
-        [faultBranch("not-started", "revoked")],
+        route.mode === "request"
+          ? [
+              faultBranch("not-started", "revoked"),
+              faultBranch("not-started", "idempotency-conflict"),
+              faultBranch("not-started", "idempotency-fenced"),
+              faultBranch("not-started", "precondition-failed"),
+            ]
+          : [faultBranch("not-started", "revoked")],
         bindingDigest,
         binding,
         installationId,

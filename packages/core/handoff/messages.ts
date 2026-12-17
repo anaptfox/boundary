@@ -3,7 +3,7 @@ import { isInvocationFaultLegal, validateSchemaValue, type JsonObject } from "@f
 import { guardUntrustedPayload, validateHandoffLimits, type HandoffLimits } from "./bounds";
 import { HandoffError, outcomeError } from "./errors";
 import type { HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffResult, HandoffValidationIssue } from "./types";
-import { FAULT_CAUSES, exact, pinnedInteraction, requireDigest, requireInteractionId, requireMode, requireOpaqueId, requireVersion, snapshot, validatedInvocations, validatedManifests } from "./checks";
+import { FAULT_CAUSES, exact, pinnedInteraction, requireDigest, requireInteractionId, requireMode, requireOpaqueId, requireVersion, snapshot, validateHandoffRequestMeta, validatedInvocations, validatedManifests } from "./checks";
 import { validateProjectionBindingManifest } from "./manifest";
 
 /** Snapshot and validate only the v1 invocation envelope shape. */
@@ -42,7 +42,7 @@ export function validateHandoffInvocation(
       "realizationId",
       "input",
     ],
-    [],
+    ["requestMeta"],
     "invocation",
   );
   requireVersion(raw.version, "invocation.version");
@@ -53,6 +53,9 @@ export function validateHandoffInvocation(
   requireDigest(raw.actualContractDigest, "invocation.actualContractDigest", "invocation");
   requireMode(raw.mode, "invocation.mode", "invocation");
   requireOpaqueId(raw.realizationId, "invocation.realizationId", "invocation");
+  if (Object.hasOwn(raw, "requestMeta")) {
+    validateHandoffRequestMeta(raw.requestMeta, raw.mode);
+  }
   if (owned !== null && typeof owned === "object") validatedInvocations.add(owned);
   return owned as unknown as HandoffInvocation;
 }

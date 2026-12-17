@@ -18,6 +18,7 @@ export type {
   HandoffFaultCause,
   HandoffInvocation,
   HandoffOutcome,
+  HandoffRequestMeta,
   HandoffResolvedInteraction,
   HandoffResult,
   HandoffValidationIssue,

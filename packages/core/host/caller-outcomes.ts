@@ -1,5 +1,6 @@
 import { restoreDeclaredInteractionError } from "./definitions";
 import { InteractionFault, type InteractionFaultCause, type InteractionFaultCertainty } from "./errors";
+import type { RequestCallOptions } from "./request-contributions";
 import type { RawInvocationOutcome, DefinitionErrors, DefinitionInput, DefinitionOutput, HandleDefinition, InteractionHandle, ProjectedInteractionHandle } from "./types";
 
 export type DeclaredErrorOutcome<Errors> = keyof Errors extends never ? never : {
@@ -49,10 +50,15 @@ type Args<H, C> = H extends ProjectedInteractionHandle<infer Handle, any, any>
     ? [C] extends [void] ? readonly [] : readonly [context: C]
     : [C] extends [void] ? readonly [input: DefinitionInput<HandleDefinition<Handle>>] : readonly [input: DefinitionInput<HandleDefinition<Handle>>, context: C]
   : never;
+type RequestArgs<H, C> = H extends ProjectedInteractionHandle<infer Handle, any, any>
+  ? Handle extends { readonly inputArity: 0 }
+    ? [C] extends [void] ? readonly [options?: RequestCallOptions] : readonly [context: C, options?: RequestCallOptions]
+    : [C] extends [void] ? readonly [input: DefinitionInput<HandleDefinition<Handle>>, options?: RequestCallOptions] : readonly [input: DefinitionInput<HandleDefinition<Handle>>, context: C, options?: RequestCallOptions]
+  : never;
 type DirectResult<H> = DirectOutcome<DefinitionOutput<Definition<H>>, DefinitionErrors<Definition<H>>>;
 type Proposal<H> = H extends ProjectedInteractionHandle<any, readonly InteractionMode[], infer P> ? P : never;
 import type { InteractionMode } from "./types";
 export type DirectCallers<Handles extends Readonly<Record<string, ProjectedInteractionHandle>>, Context> = Readonly<{ [K in keyof Handles as "direct" extends Modes<Handles[K]> ? K : never]: (...args: Args<Handles[K], Context>) => Promise<DefinitionOutput<Definition<Handles[K]>>> }>;
 export type TryCallers<Handles extends Readonly<Record<string, ProjectedInteractionHandle>>, Context> = Readonly<{ [K in keyof Handles as "direct" extends Modes<Handles[K]> ? K : never]: (...args: Args<Handles[K], Context>) => Promise<DirectResult<Handles[K]>> }>;
-export type RequestCallers<Handles extends Readonly<Record<string, ProjectedInteractionHandle>>, Context> = Readonly<{ [K in keyof Handles as "request" extends Modes<Handles[K]> ? K : never]: (...args: Args<Handles[K], Context>) => Promise<Proposal<Handles[K]>> }>;
-export type TryRequestCallers<Handles extends Readonly<Record<string, ProjectedInteractionHandle>>, Context> = Readonly<{ [K in keyof Handles as "request" extends Modes<Handles[K]> ? K : never]: (...args: Args<Handles[K], Context>) => Promise<RequestOutcome<Proposal<Handles[K]>>> }>;
+export type RequestCallers<Handles extends Readonly<Record<string, ProjectedInteractionHandle>>, Context> = Readonly<{ [K in keyof Handles as "request" extends Modes<Handles[K]> ? K : never]: (...args: RequestArgs<Handles[K], Context>) => Promise<Proposal<Handles[K]>> }>;
+export type TryRequestCallers<Handles extends Readonly<Record<string, ProjectedInteractionHandle>>, Context> = Readonly<{ [K in keyof Handles as "request" extends Modes<Handles[K]> ? K : never]: (...args: RequestArgs<Handles[K], Context>) => Promise<RequestOutcome<Proposal<Handles[K]>>> }>;

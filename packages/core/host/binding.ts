@@ -22,7 +22,7 @@ import { HostError } from "./errors";
 import { metadataForInstallation } from "./install";
 import { metadataForProjection } from "./projection";
 import type { Admission, BindResult, BindingController, BindingInvocation, InteractionInstallation, InteractionMode, Projection, ProjectionBinding, ProjectionBindingManifest, ProjectionBindingInteraction, ProjectionSelections, ResolvedBindingMode, ResolvedBindingInteraction, UnrealizedIssue } from "./types";
-import { BindingMetadata, InteractionResolution, ModeEntry, ModeResolution, bindingMetadata, bindingRevoked, resolvedMetadata } from "./binding-state";
+import { BindingMetadata, InteractionResolution, ModeEntry, ModeResolution, bindingMetadata, bindingRevoked, resolvedMetadata, validateRevocationPredicate } from "./binding-state";
 import { createCaller } from "./caller";
 import { rawInvoke } from "./dispatch";
 
@@ -50,6 +50,7 @@ export function bindProjection<
   installation: InteractionInstallation<Context>,
   options: Readonly<{
     admit: Admission<Context>;
+    isRevoked?: (context: Context) => boolean;
     /** @deprecated Use `tap` and/or `audit` instead. */
     observation?: InvocationObserver<Context>;
     coordinate?: InvocationCoordinator<Context>;
@@ -74,13 +75,8 @@ export function bindProjection<
   if (coordinator !== undefined && typeof coordinator !== "function") {
     throw new TypeError("Binding coordinator must be a function");
   }
-  if (typeof admission !== "function") {
-    throw new HostError(
-      "INVALID_ADMISSION",
-      "bindProjection.admit",
-      "Binding requires an explicit admission function",
-    );
-  }
+  const isRevoked = validateRevocationPredicate<Context>(options?.isRevoked);
+  if (typeof admission !== "function") throw new HostError("INVALID_ADMISSION", "bindProjection.admit", "Binding requires an explicit admission function");
   const issues: UnrealizedIssue[] = [];
   const modeEntries: ModeEntry<Context>[] = [];
   const expectedById = new Map(
@@ -132,7 +128,7 @@ export function bindProjection<
     modeEntries,
     undefined,
     coordinator,
-    { tap, tapTiming, audit, trustTier, callerName },
+    { tap, tapTiming, audit, trustTier, callerName, isRevoked },
   );
 }
 
@@ -145,19 +141,16 @@ export function restrictBinding<
   options: Readonly<{
     projection: Projection<Selections>;
     admit: Admission<Context>;
+    isRevoked?: (context: Context) => boolean;
   }>,
 ): BindResult<Projection<Selections>["handles"], Context> {
   assertProjectionBinding(parent);
   const metadata = bindingMetadata.get(parent)! as BindingMetadata<Context>;
   const projection = options.projection;
   const admission = options.admit;
+  const isRevoked = validateRevocationPredicate<Context>(options.isRevoked);
   const projectionMeta = metadataForProjection(projection);
-  if (typeof admission !== "function") {
-    throw new HostError(
-      "INVALID_ADMISSION", "restrictBinding.admit",
-      "Binding requires an explicit admission function",
-    );
-  }
+  if (typeof admission !== "function") throw new HostError("INVALID_ADMISSION", "restrictBinding.admit", "Binding requires an explicit admission function");
   const issues: UnrealizedIssue[] = [];
   const modeEntries: ModeEntry<Context>[] = [];
   for (const entry of [...projectionMeta.aliases.values()].sort(
@@ -225,6 +218,7 @@ export function restrictBinding<
       audit: metadata.audit,
       trustTier: metadata.trustTier,
       callerName: metadata.callerName,
+      isRevoked,
     },
   );
 }
@@ -235,6 +229,7 @@ type SeamConfig<Context> = Readonly<{
   audit?: SnapshottedAuditSink<Context>;
   trustTier?: string;
   callerName?: string;
+  isRevoked?: (context: Context) => boolean;
 }>;
 
 function constructBinding<Selections extends ProjectionSelections, Context>(
@@ -383,6 +378,7 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
         invocation.mode,
         invocation.input,
         context as Context,
+        invocation.requestMeta,
       );
     },
   };
@@ -430,6 +426,7 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
     interactions: interactionResolutions,
     state,
     ...(parent === undefined ? {} : { parent }),
+    ...(seam.isRevoked === undefined ? {} : { isRevoked: seam.isRevoked }),
   });
   for (const entry of projectionMeta.aliases.values()) {
     const manifestModes = manifestInteractions.filter(
