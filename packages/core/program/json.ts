@@ -159,172 +159,237 @@ function freezeObject(result: Record<string, JsonValue>, keys: readonly string[]
   return result;
 }
 
-function normalizeArray(
-  value: readonly unknown[],
-  path: string,
-  active: WeakSet<object>,
-): JsonArray {
+type NormalizeFrame =
+  | { kind: "array"; source: readonly unknown[]; path: string; elementKeys: Set<string>; index: number; result: JsonValue[] }
+  | { kind: "object"; source: object; path: string; sortedKeys: readonly string[]; index: number; result: Record<string, JsonValue> };
+
+type CopyFrame =
+  | { kind: "array"; source: JsonArray; index: number; result: JsonValue[] }
+  | { kind: "object"; source: JsonObject; keys: readonly string[]; index: number; result: Record<string, JsonValue> };
+
+type CanonicalFrame =
+  | { kind: "array"; source: JsonArray; index: number }
+  | { kind: "object"; source: JsonObject; keys: readonly string[]; index: number };
+
+function prepareArrayFrame(value: readonly unknown[], path: string): NormalizeFrame {
   if (prototypeOf(value, path) !== Array.prototype) {
-    throw new JsonError(
-      "JSON_NON_PLAIN_OBJECT",
-      path,
-      "JSON arrays must use the built-in Array prototype",
-    );
+    throw new JsonError("JSON_NON_PLAIN_OBJECT", path, "JSON arrays must use the built-in Array prototype");
   }
-  const keys = ownKeys(value, path);
   const elementKeys = new Set<string>();
-  for (const key of keys) {
+  for (const key of ownKeys(value, path)) {
     if (typeof key === "symbol") {
-      throw new JsonError(
-        "JSON_SYMBOL_KEY",
-        path,
-        "JSON arrays must not have symbol-keyed properties",
-      );
+      throw new JsonError("JSON_SYMBOL_KEY", path, "JSON arrays must not have symbol-keyed properties");
     }
     if (key === "length") continue;
     if (!/^(0|[1-9][0-9]*)$/u.test(key) || Number(key) >= value.length) {
-      throw new JsonError(
-        "JSON_UNSUPPORTED_PROPERTY",
-        propertyPath(path, key),
-        "JSON arrays must not have properties other than their elements",
-      );
+      throw new JsonError("JSON_UNSUPPORTED_PROPERTY", propertyPath(path, key), "JSON arrays must not have properties other than their elements");
     }
     elementKeys.add(key);
   }
-
-  const result: JsonValue[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const itemPath = `${path}[${index}]`;
-    if (!elementKeys.has(String(index))) {
-      throw new JsonError("JSON_ARRAY_HOLE", itemPath, "JSON arrays must not contain holes");
-    }
-    const item = dataValue(value, String(index), itemPath);
-    result.push(normalize(item, itemPath, active));
-  }
-  return freezeArray(result);
+  return { kind: "array", source: value, path, elementKeys, index: 0, result: [] };
 }
 
-function normalizeObject(
-  value: object,
-  path: string,
-  active: WeakSet<object>,
-): JsonObject {
+function prepareObjectFrame(value: object, path: string): NormalizeFrame {
   const prototype = prototypeOf(value, path);
   if (prototype !== Object.prototype && prototype !== null) {
-    throw new JsonError(
-      "JSON_NON_PLAIN_OBJECT",
-      path,
-      "JSON objects must be plain objects",
-    );
+    throw new JsonError("JSON_NON_PLAIN_OBJECT", path, "JSON objects must be plain objects");
   }
-
   const keys: string[] = [];
   for (const key of ownKeys(value, path)) {
     if (typeof key === "symbol") {
-      throw new JsonError(
-        "JSON_SYMBOL_KEY",
-        path,
-        "JSON objects must not have symbol-keyed properties",
-      );
+      throw new JsonError("JSON_SYMBOL_KEY", path, "JSON objects must not have symbol-keyed properties");
     }
     assertUnicodeScalarString(key, propertyPath(path, key));
     keys.push(key);
   }
-
-  const sortedKeys = Object.freeze(keys.sort(compareUtf8));
-  const result: Record<string, JsonValue> = {};
-  for (const key of sortedKeys) {
-    const itemPath = propertyPath(path, key);
-    const item = dataValue(value, key, itemPath);
-    defineEntry(result, key, normalize(item, itemPath, active));
-  }
-  return freezeObject(result, sortedKeys);
+  return { kind: "object", source: value, path, sortedKeys: Object.freeze(keys.sort(compareUtf8)), index: 0, result: {} };
 }
 
-/** Copy data proved by this module without changing fresh-copy semantics. */
-function copyOwned(value: JsonValue): JsonValue {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) {
-    const result: JsonValue[] = [];
-    for (let index = 0; index < value.length; index += 1) {
-      result.push(copyOwned(value[index]!));
-    }
-    return freezeArray(result);
+function attachChild(
+  parent: NormalizeFrame | CopyFrame,
+  child: JsonValue,
+): void {
+  if (parent.kind === "array") {
+    parent.result.push(child);
+  } else {
+    const keys = "sortedKeys" in parent ? parent.sortedKeys : parent.keys;
+    defineEntry(parent.result, keys[parent.index - 1]!, child);
   }
+}
+
+function createCopyFrame(value: JsonArray | JsonObject): CopyFrame {
+  if (Array.isArray(value)) return { kind: "array", source: value, index: 0, result: [] };
   const object = value as JsonObject;
-  const keys = ownedObjectKeys.get(object)!;
-  const result: Record<string, JsonValue> = {};
-  for (const key of keys) {
-    defineEntry(result, key, copyOwned(object[key]!));
-  }
-  return freezeObject(result, keys);
+  return { kind: "object", source: object, keys: ownedObjectKeys.get(object)!, index: 0, result: {} };
 }
 
-// The default keeps this recursive parameter dynamic in ScriptC 0.6. A
-// specialization for the first object shape cannot also handle nested arrays.
-function normalize(
-  value: unknown = undefined,
+/** Iteratively copy data proved by this module without changing fresh-copy semantics. */
+function copyOwned(root: JsonValue): JsonValue {
+  if (root === null || typeof root !== "object") return root;
+  const stack: CopyFrame[] = [createCopyFrame(root)];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.kind === "array") {
+      if (frame.index < frame.source.length) {
+        const item = frame.source[frame.index++]!;
+        if (item !== null && typeof item === "object") stack.push(createCopyFrame(item));
+        else frame.result.push(item);
+        continue;
+      }
+      stack.pop();
+      const frozen = freezeArray(frame.result);
+      if (stack.length === 0) return frozen;
+      attachChild(stack[stack.length - 1]!, frozen);
+    } else {
+      if (frame.index < frame.keys.length) {
+        const key = frame.keys[frame.index++]!;
+        const item = frame.source[key]!;
+        if (item !== null && typeof item === "object") stack.push(createCopyFrame(item));
+        else defineEntry(frame.result, key, item);
+        continue;
+      }
+      stack.pop();
+      const frozen = freezeObject(frame.result, frame.keys);
+      if (stack.length === 0) return frozen;
+      attachChild(stack[stack.length - 1]!, frozen);
+    }
+  }
+  return root;
+}
+
+type EnterResult =
+  | { readonly done: true; readonly value: JsonValue }
+  | { readonly done: false };
+
+function enterNormalize(
+  value: unknown,
   path: string,
   active: WeakSet<object>,
-): JsonValue {
-  if (value === null || typeof value === "boolean") return value;
+  stack: NormalizeFrame[],
+): EnterResult {
+  if (value === null || typeof value === "boolean") return { done: true, value };
   if (typeof value === "string") {
     assertUnicodeScalarString(value, path);
-    return value;
+    return { done: true, value };
   }
   if (typeof value === "number") {
     if (!Number.isFinite(value)) {
       throw new JsonError("JSON_NON_FINITE_NUMBER", path, "JSON numbers must be finite");
     }
-    return value === 0 ? 0 : value;
+    return { done: true, value: value === 0 ? 0 : value };
   }
-  if (value === undefined) {
-    throw new JsonError("JSON_UNDEFINED", path, "undefined is not a JSON value");
-  }
+  if (value === undefined) throw new JsonError("JSON_UNDEFINED", path, "undefined is not a JSON value");
   if (typeof value !== "object") {
-    throw new JsonError(
-      "JSON_UNSUPPORTED_TYPE",
-      path,
-      `${typeof value} is not a JSON value`,
-    );
+    throw new JsonError("JSON_UNSUPPORTED_TYPE", path, `${typeof value} is not a JSON value`);
   }
-  if (ownedJson.has(value)) return copyOwned(value as JsonValue);
+  if (ownedJson.has(value)) return { done: true, value: copyOwned(value as JsonValue) };
   if (active.has(value)) {
-    throw new JsonError(
-      "JSON_CYCLIC_REFERENCE",
-      path,
-      "cyclic references are not JSON values",
-    );
+    throw new JsonError("JSON_CYCLIC_REFERENCE", path, "cyclic references are not JSON values");
   }
-
+  const frame = Array.isArray(value) ? prepareArrayFrame(value, path) : prepareObjectFrame(value, path);
   active.add(value);
-  try {
-    return Array.isArray(value)
-      ? normalizeArray(value, path, active)
-      : normalizeObject(value, path, active);
-  } finally {
-    active.delete(value);
-  }
+  stack.push(frame);
+  return { done: false };
 }
 
 /**
  * Validate, canonicalize, clone, and deeply freeze one portable JSON value.
  * Optional data is absent; explicit `undefined` is rejected.
+ * Implemented iteratively with an explicit stack so deep graphs never overflow.
  */
 export function normalizeJson(value: unknown, path = "$"): JsonValue {
-  return normalize(value, path, new WeakSet());
+  const active = new WeakSet<object>();
+  const stack: NormalizeFrame[] = [];
+  const root = enterNormalize(value, path, active, stack);
+  if (root.done) return root.value;
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.kind === "array") {
+      if (frame.index < frame.source.length) {
+        const index = frame.index++;
+        const itemPath = `${frame.path}[${index}]`;
+        if (!frame.elementKeys.has(String(index))) {
+          throw new JsonError("JSON_ARRAY_HOLE", itemPath, "JSON arrays must not contain holes");
+        }
+        const item = dataValue(frame.source, String(index), itemPath);
+        const entered = enterNormalize(item, itemPath, active, stack);
+        if (entered.done) frame.result.push(entered.value);
+        continue;
+      }
+      stack.pop();
+      active.delete(frame.source);
+      const frozen = freezeArray(frame.result);
+      if (stack.length === 0) return frozen;
+      attachChild(stack[stack.length - 1]!, frozen);
+    } else {
+      if (frame.index < frame.sortedKeys.length) {
+        const key = frame.sortedKeys[frame.index++]!;
+        const itemPath = propertyPath(frame.path, key);
+        const item = dataValue(frame.source, key, itemPath);
+        const entered = enterNormalize(item, itemPath, active, stack);
+        if (entered.done) defineEntry(frame.result, key, entered.value);
+        continue;
+      }
+      stack.pop();
+      active.delete(frame.source);
+      const frozen = freezeObject(frame.result, frame.sortedKeys);
+      if (stack.length === 0) return frozen;
+      attachChild(stack[stack.length - 1]!, frozen);
+    }
+  }
+  throw new JsonError("JSON_INSPECTION_FAILED", path, "JSON normalization ended unexpectedly");
+}
+
+function canonicalPrimitive(value: JsonPrimitive): string {
+  if (value === null) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  return JSON.stringify(value);
+}
+
+function pushCanonical(value: JsonValue, stack: CanonicalFrame[], out: string[]): void {
+  if (value === null || typeof value !== "object") {
+    out.push(canonicalPrimitive(value));
+    return;
+  }
+  if (Array.isArray(value)) {
+    out.push("[");
+    stack.push({ kind: "array", source: value, index: 0 });
+    return;
+  }
+  const object = value as JsonObject;
+  out.push("{");
+  stack.push({ kind: "object", source: object, keys: ownedObjectKeys.get(object)!, index: 0 });
 }
 
 function canonical(value: JsonValue): string {
-  if (value === null) return "null";
-  if (typeof value === "string") return JSON.stringify(value);
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (typeof value === "number") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  const object = value as JsonObject;
-  return `{${ownedObjectKeys.get(object)!
-    .map((key) => `${JSON.stringify(key)}:${canonical(object[key]!)}`)
-    .join(",")}}`;
+  if (value === null || typeof value !== "object") return canonicalPrimitive(value);
+  const stack: CanonicalFrame[] = [];
+  const out: string[] = [];
+  pushCanonical(value, stack, out);
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.kind === "array") {
+      if (frame.index < frame.source.length) {
+        if (frame.index > 0) out.push(",");
+        pushCanonical(frame.source[frame.index++]!, stack, out);
+        continue;
+      }
+      stack.pop();
+      out.push("]");
+    } else {
+      if (frame.index < frame.keys.length) {
+        if (frame.index > 0) out.push(",");
+        const key = frame.keys[frame.index++]!;
+        out.push(`${JSON.stringify(key)}:`);
+        pushCanonical(frame.source[key]!, stack, out);
+        continue;
+      }
+      stack.pop();
+      out.push("}");
+    }
+  }
+  return out.join("");
 }
 
 /** Stable JSON for identity and language-neutral conformance vectors. */

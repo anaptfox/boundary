@@ -28,9 +28,16 @@ export function preflightPlan(
     if (expectedProgram) {
       const expected = expectedProgram.interactions.find((entry) => entry.contract.id === step.interactionId)?.contract;
       const actual = manifest.actualProgram.interactions.find((entry) => entry.contract.id === exact.interactionId)?.contract;
-      if (!expected || !actual || !contractCompatibility(expected, actual).compatible) {
-        const compatibility = expected && actual ? contractCompatibility(expected, actual) : undefined;
-        issue("contract-mismatch", !expected ? "expected Program lacks the interaction contract" : !actual ? "binding Program lacks the actual interaction contract" : `bound contract is incompatible: ${compatibility && !compatibility.compatible ? compatibility.reason : "unknown incompatibility"}`);
+      const compatibility = expected && actual ? contractCompatibility(expected, actual) : undefined;
+      if (!compatibility || !compatibility.compatible) {
+        issue(
+          "contract-mismatch",
+          !expected
+            ? "expected Program lacks the interaction contract"
+            : !actual
+              ? "binding Program lacks the actual interaction contract"
+              : `bound contract is incompatible: ${compatibility?.reason ?? "unknown incompatibility"}`,
+        );
       }
     }
   }

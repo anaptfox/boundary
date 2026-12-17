@@ -1,4 +1,7 @@
-import { ProgramError } from "./program-error";
+import {
+  ProgramError as RuntimeProgramError,
+  type ProgramDiagnosticCode as BaseProgramDiagnosticCode,
+} from "./program-error";
 import { hashJson } from "./json-hash";
 import {
   cloneJson,
@@ -13,7 +16,7 @@ import {
 } from "./json";
 import { exactObject } from "./snapshot";
 import { validatePortableSchema } from "./validation";
-import { validateFootprint } from "./footprint";
+import { validateFootprint, validateFootprintPlaceholders } from "./footprint";
 
 export const INTERACTION_CONTRACT_DOMAIN = "boundary.interaction-contract/v1";
 export const PROGRAM_DOMAIN = "boundary.program/v1";
@@ -84,7 +87,22 @@ export type ProgramDiff = {
   readonly unchanged: readonly string[];
 };
 
-export { ProgramError, type ProgramDiagnosticCode } from "./program-error";
+export type ProgramDiagnosticCode =
+  | BaseProgramDiagnosticCode
+  | "INVALID_FOOTPRINT_PLACEHOLDER_SCHEMA"
+  | "UNRESOLVED_FOOTPRINT_PLACEHOLDER";
+
+export interface ProgramError extends Omit<RuntimeProgramError, "code"> {
+  readonly code: ProgramDiagnosticCode;
+}
+
+export type ProgramErrorConstructor = {
+  new (code: ProgramDiagnosticCode, path: string, message: string): ProgramError;
+  readonly prototype: ProgramError;
+};
+
+export const ProgramError: ProgramErrorConstructor =
+  RuntimeProgramError as unknown as ProgramErrorConstructor;
 
 function digest(
   hasher: DomainHasher,
@@ -181,18 +199,24 @@ function normalizeContract(contract: InteractionContract): InteractionContract {
   if (snapped.errorSchema !== undefined && snapped.errorSchema !== null) {
     validatePortableSchema(snapped.errorSchema as JsonSchema, `${id}.errorSchema`);
   }
+  const inputSchema = cloneJson(snapped.inputSchema as JsonObject, `${id}.inputSchema`) as JsonSchema;
+  const outputSchema = cloneJson(snapped.outputSchema as JsonObject, `${id}.outputSchema`) as JsonSchema;
+  const reads = normalizeEffects(id, "reads", snapped.reads);
+  const changes = normalizeEffects(id, "changes", snapped.changes);
+  validateFootprintPlaceholders(reads, inputSchema, `${id}.contract.reads`);
+  validateFootprintPlaceholders(changes, inputSchema, `${id}.contract.changes`);
   const normalized = Object.freeze({
     version: 1 as const,
     id,
-    inputSchema: cloneJson(snapped.inputSchema as JsonObject, `${id}.inputSchema`) as JsonSchema,
-    outputSchema: cloneJson(snapped.outputSchema as JsonObject, `${id}.outputSchema`) as JsonSchema,
+    inputSchema,
+    outputSchema,
     ...(snapped.errorSchema === undefined
       ? {}
       : {
           errorSchema: cloneJson(snapped.errorSchema as JsonObject, `${id}.errorSchema`) as JsonSchema,
         }),
-    reads: normalizeEffects(id, "reads", snapped.reads),
-    changes: normalizeEffects(id, "changes", snapped.changes),
+    reads,
+    changes,
     ...(normalizeTrait(id, "idempotencyKey", snapped.idempotencyKey) === undefined ? {} : { idempotencyKey: snapped.idempotencyKey as string }),
     ...(normalizeTrait(id, "compensates", snapped.compensates) === undefined ? {} : { compensates: snapped.compensates as string }),
   }) as InteractionContract;

@@ -148,9 +148,14 @@ export function acceptsObject(
     }
     const names = acceptsPropertyNames(wider, narrower, path, extras, acceptsEvery);
     if (!names.compatible) return names;
-    // Ignoring extras is sound only when the wider side does not read them:
-    // a record (`additionalProperties` schema) reads every unnamed entry.
-    if (extras === "ignore" && !isObject(wider.additionalProperties)) {
+    // Ignoring extras is sound only when the wider side neither forbids nor
+    // constrains them: `additionalProperties: false` closes the object and a
+    // record (`additionalProperties` schema) constrains every unnamed entry.
+    if (
+      extras === "ignore" &&
+      wider.additionalProperties !== false &&
+      !isObject(wider.additionalProperties)
+    ) {
       return { compatible: true };
     }
     for (const name of Object.keys(narrowerProperties)) {
