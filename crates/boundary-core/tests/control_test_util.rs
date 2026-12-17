@@ -11,7 +11,7 @@ use boundary_core::control::{
     DeterministicIds, DurationMillis, GrantId, GrantRecord, IdKind, IdSource, InMemoryControlStore,
     InteractionIdempotencyKey, LeaseClaim, LeaseRecord, LeaseRequest, ManualClock, NormalizedInput,
     ProposalId, ProposalRecord, ReceiptId, ReceiptRecord, ReconcileContext, Reconciliation,
-    StoreInsert, Verification,
+    RequestIdempotencyTuple, StoreInsert, Verification,
 };
 use futures::executor::block_on;
 
@@ -83,6 +83,34 @@ impl AsyncAuthorityStore for BorrowedStore<'_> {
     ) -> impl Future<Output = Result<Option<GrantRecord>, Self::Error>> + Send + 'a {
         self.0.grant(id)
     }
+
+    fn proposal_by_idempotency_key<'a>(
+        &'a self,
+        tuple: &'a RequestIdempotencyTuple,
+    ) -> impl Future<Output = Result<Option<ProposalRecord>, ControlError>> + Send + 'a {
+        AsyncAuthorityStore::proposal_by_idempotency_key(self.0, tuple)
+    }
+
+    fn insert_proposal_idempotent(
+        &mut self,
+        record: ProposalRecord,
+    ) -> impl Future<Output = Result<StoreInsert<ProposalRecord>, ControlError>> + Send {
+        AsyncAuthorityStore::insert_proposal_idempotent(self.0, record)
+    }
+
+    fn is_not_applied_fenced<'a>(
+        &'a self,
+        tuple: &'a RequestIdempotencyTuple,
+    ) -> impl Future<Output = Result<bool, ControlError>> + Send + 'a {
+        AsyncAuthorityStore::is_not_applied_fenced(self.0, tuple)
+    }
+
+    fn record_not_applied_fence(
+        &mut self,
+        tuple: RequestIdempotencyTuple,
+    ) -> impl Future<Output = Result<(), ControlError>> + Send {
+        AsyncAuthorityStore::record_not_applied_fence(self.0, tuple)
+    }
 }
 
 impl AsyncExecutionJournal for BorrowedStore<'_> {
@@ -123,6 +151,21 @@ impl AsyncExecutionJournal for BorrowedStore<'_> {
         receipt: ReceiptRecord,
     ) -> impl Future<Output = Result<CommitReceipt, Self::Error>> + Send + 'a {
         self.0.commit_receipt(expected, lease, receipt)
+    }
+
+    fn attempt_by_key<'a>(
+        &'a self,
+        interaction: &'a ControlInteractionRef,
+        idempotency_key: &'a InteractionIdempotencyKey,
+    ) -> impl Future<Output = Result<Option<AttemptRecord>, ControlError>> + Send + 'a {
+        AsyncExecutionJournal::attempt_by_key(self.0, interaction, idempotency_key)
+    }
+
+    fn in_flight_attempts_for_revocation_key<'a>(
+        &'a self,
+        revocation_key: &'a str,
+    ) -> impl Future<Output = Result<Vec<AttemptId>, ControlError>> + Send + 'a {
+        AsyncExecutionJournal::in_flight_attempts_for_revocation_key(self.0, revocation_key)
     }
 }
 

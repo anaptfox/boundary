@@ -178,28 +178,28 @@ impl AsyncAuthorityStore for InMemoryControlStore {
     fn proposal_by_idempotency_key<'a>(
         &'a self,
         tuple: &'a RequestIdempotencyTuple,
-    ) -> impl Future<Output = Result<Option<ProposalRecord>, Self::Error>> + Send + 'a {
+    ) -> impl Future<Output = Result<Option<ProposalRecord>, ControlError>> + Send + 'a {
         std::future::ready(AuthorityStore::proposal_by_idempotency_key(self, tuple))
     }
 
     fn insert_proposal_idempotent(
         &mut self,
         record: ProposalRecord,
-    ) -> impl Future<Output = Result<StoreInsert<ProposalRecord>, Self::Error>> + Send {
+    ) -> impl Future<Output = Result<StoreInsert<ProposalRecord>, ControlError>> + Send {
         std::future::ready(AuthorityStore::insert_proposal_idempotent(self, record))
     }
 
     fn is_not_applied_fenced<'a>(
         &'a self,
         tuple: &'a RequestIdempotencyTuple,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send + 'a {
+    ) -> impl Future<Output = Result<bool, ControlError>> + Send + 'a {
         std::future::ready(AuthorityStore::is_not_applied_fenced(self, tuple))
     }
 
     fn record_not_applied_fence(
         &mut self,
         tuple: RequestIdempotencyTuple,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+    ) -> impl Future<Output = Result<(), ControlError>> + Send {
         std::future::ready(AuthorityStore::record_not_applied_fence(self, tuple))
     }
 }
@@ -250,7 +250,7 @@ impl AsyncExecutionJournal for InMemoryControlStore {
         &'a self,
         interaction: &'a ControlInteractionRef,
         idempotency_key: &'a InteractionIdempotencyKey,
-    ) -> impl Future<Output = Result<Option<AttemptRecord>, Self::Error>> + Send + 'a {
+    ) -> impl Future<Output = Result<Option<AttemptRecord>, ControlError>> + Send + 'a {
         std::future::ready(ExecutionJournal::attempt_by_key(
             self,
             interaction,
@@ -261,7 +261,7 @@ impl AsyncExecutionJournal for InMemoryControlStore {
     fn in_flight_attempts_for_revocation_key<'a>(
         &'a self,
         revocation_key: &'a str,
-    ) -> impl Future<Output = Result<Vec<AttemptId>, Self::Error>> + Send + 'a {
+    ) -> impl Future<Output = Result<Vec<AttemptId>, ControlError>> + Send + 'a {
         std::future::ready(ExecutionJournal::in_flight_attempts_for_revocation_key(
             self,
             revocation_key,

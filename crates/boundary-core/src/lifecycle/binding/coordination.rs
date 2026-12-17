@@ -1,5 +1,7 @@
 use super::{BindingManifest, Bound, BoundInteraction, InvocationCertainty};
-use crate::handoff::{HandoffError, HandoffInvocation, HandoffOutcome, HandoffResult};
+use crate::handoff::{
+    HandoffError, HandoffInvocation, HandoffOutcome, HandoffRequestMeta, HandoffResult,
+};
 use serde_json::Value;
 use std::{future::Future, pin::Pin, sync::Arc};
 use thiserror::Error;
@@ -36,6 +38,11 @@ impl<'a, C: Sync + ?Sized> CoordinatedInvocation<'a, C> {
     #[must_use]
     pub const fn input(&self) -> &'a Value {
         self.invocation.input()
+    }
+    /// Returns optional request-mode metadata attached to this invocation.
+    #[must_use]
+    pub const fn request_meta(&self) -> Option<&'a HandoffRequestMeta> {
+        self.invocation.request_meta()
     }
     /// Returns the exact invocation-scoped host context reference.
     #[must_use]

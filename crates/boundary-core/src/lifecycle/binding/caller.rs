@@ -231,6 +231,15 @@ pub enum RequestError {
     /// The binding or its pinned installation was revoked.
     #[error("binding is revoked")]
     Revoked,
+    /// Request-level idempotency key conflicted with a different existing proposal.
+    #[error("request idempotency conflict")]
+    IdempotencyConflict,
+    /// Request-level idempotency key was permanently fenced after not-applied settlement.
+    #[error("request idempotency fenced")]
+    IdempotencyFenced,
+    /// Commit-time host preconditions failed.
+    #[error("request precondition failed")]
+    PreconditionFailed,
     /// The interaction codec could not produce valid portable input.
     #[error("interaction input is invalid")]
     InvalidInput,
@@ -264,6 +273,9 @@ impl RequestError {
         match self {
             Self::Denied { .. } => InvocationResultKind::Denied,
             Self::Revoked
+            | Self::IdempotencyConflict
+            | Self::IdempotencyFenced
+            | Self::PreconditionFailed
             | Self::InvalidInput
             | Self::ModeNotSelected
             | Self::WrongProjection
