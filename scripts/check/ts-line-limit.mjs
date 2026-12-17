@@ -43,6 +43,9 @@ function walk(dir) {
 for (const group of ["core", "discovery", "guests", "callers", "adapters"]) {
   walk(join(root, "packages", group));
 }
+if (existsSync(join(root, "telemetry", "src"))) {
+  walk(join(root, "telemetry", "src"));
+}
 for (const file of oversized.keys()) {
   if (!existsSync(join(root, file))) failures.push(`${file}: listed as oversized but no longer exists`);
 }

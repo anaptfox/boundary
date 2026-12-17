@@ -1,0 +1,41 @@
+{
+  "name": "@foxworth/boundary-telemetry",
+  "version": "0.3.0",
+  "description": "Pure bounded telemetry aggregation and boundary-debt diagnostics for @foxworth/boundary",
+  "license": "Apache-2.0",
+  "author": "Taron Foxworth",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/anaptfox/boundary.git",
+    "directory": "telemetry"
+  },
+  "type": "module",
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "@foxworth/boundary": "0.3.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./package.json": "./package.json"
+    }
+  },
+  "engines": {
+    "node": ">=24.21"
+  },
+  "scripts": {
+    "prepublishOnly": "node -e \"console.error('Boundary telemetry publishing is disabled. Use local packing.');process.exit(1)\""
+  }
+}

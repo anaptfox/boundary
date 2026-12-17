@@ -23,7 +23,8 @@
       ],
       "members": [
         "boundary-core",
-        "boundary-macros"
+        "boundary-macros",
+        "boundary-telemetry"
       ]
     },
     "composition": {

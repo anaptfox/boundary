@@ -274,6 +274,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "boundary-telemetry"
+version = "0.3.0"
+
+[[package]]
 name = "boundary-todo-example"
 version = "0.3.0"
 dependencies = [

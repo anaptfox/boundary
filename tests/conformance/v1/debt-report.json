@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "requiredTopLevelFields": [
+    "version",
+    "completeness",
+    "guardrails",
+    "findings"
+  ],
+  "requiredCompletenessFields": [
+    "complete",
+    "observed",
+    "dropped",
+    "evicted",
+    "overflowed",
+    "includedTrustTiers",
+    "excludedUntrustedCount"
+  ],
+  "requiredGuardrailFields": [
+    "unknownCertaintyCount",
+    "realizationFaultCount",
+    "authorityWideningCount",
+    "contractChurnCount"
+  ],
+  "findingKinds": [
+    "reliability-debt",
+    "schema-friction",
+    "retry-thrash",
+    "unmet-demand",
+    "overbroad-projection"
+  ],
+  "scenarios": [
+    {
+      "name": "lag-downgrades-overbroad-projection",
+      "completeness": {
+        "observed": 100,
+        "dropped": 5,
+        "evicted": 0,
+        "overflowed": 0
+      },
+      "expectedComplete": false,
+      "expectedOverbroadDisposition": "indeterminate-under-lag",
+      "expectedNarrowingCandidatePresent": false
+    },
+    {
+      "name": "eviction-downgrades-overbroad-projection",
+      "completeness": {
+        "observed": 100,
+        "dropped": 0,
+        "evicted": 3,
+        "overflowed": 0
+      },
+      "expectedComplete": false,
+      "expectedOverbroadDisposition": "indeterminate-under-lag",
+      "expectedNarrowingCandidatePresent": false
+    },
+    {
+      "name": "complete-cohort-allows-narrowing-candidate",
+      "completeness": {
+        "observed": 100,
+        "dropped": 0,
+        "evicted": 0,
+        "overflowed": 0
+      },
+      "expectedComplete": true,
+      "expectedOverbroadDisposition": "candidate-narrowing",
+      "expectedNarrowingCandidatePresent": true
+    }
+  ]
+}

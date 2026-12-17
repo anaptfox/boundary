@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "declaredEffectClassCases": [
+    { "mode": "direct", "changes": [], "expected": "read-only" },
+    { "mode": "direct", "changes": ["document"], "expected": "direct-mutation" },
+    { "mode": "request", "changes": [], "expected": "controlled-request" },
+    { "mode": "request", "changes": ["document"], "expected": "controlled-request" }
+  ],
+  "consequentialPredicateCases": [
+    { "declaredEffectClass": "read-only", "outcomeKind": "returned", "consequential": false },
+    { "declaredEffectClass": "read-only", "outcomeKind": "denied", "consequential": true },
+    { "declaredEffectClass": "read-only", "outcomeKind": "fault", "consequential": true },
+    { "declaredEffectClass": "read-only", "outcomeKind": "declared-error", "consequential": true },
+    { "declaredEffectClass": "direct-mutation", "outcomeKind": "returned", "consequential": true },
+    { "declaredEffectClass": "controlled-request", "outcomeKind": "proposed", "consequential": true }
+  ],
+  "observationConversion": {
+    "strippedFields": [
+      "elapsedNs",
+      "wireInputBytes",
+      "wireOutputBytes",
+      "trustTier",
+      "callerName",
+      "declaredEffectClass",
+      "denialStage",
+      "invalidInput"
+    ],
+    "rejectSeamMiss": true,
+    "invokedOutcomes": [
+      { "mode": "direct", "outcomeKind": "returned", "certainty": "completed", "valid": true },
+      { "mode": "direct", "outcomeKind": "declared-error", "certainty": "completed", "valid": true },
+      { "mode": "request", "outcomeKind": "proposed", "certainty": "not-started", "valid": true },
+      { "mode": "direct", "outcomeKind": "denied", "certainty": "not-started", "valid": true },
+      { "mode": "direct", "outcomeKind": "fault", "certainty": "unknown", "valid": true },
+      { "mode": "direct", "outcomeKind": "returned", "certainty": "unknown", "valid": false }
+    ]
+  }
+}

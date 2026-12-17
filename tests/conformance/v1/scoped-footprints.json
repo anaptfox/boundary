@@ -12,7 +12,41 @@
     { "expected": "document:{input.id}", "offered": "document:", "subsumes": false }
   ],
   "resolution": [
-    { "templates": ["documents", "document:{input.id}", "org:{input.org}:doc:{input.docId}"], "input": { "id": "a-1", "org": "acme", "docId": 7 }, "expectedResolved": ["document:a-1", "documents", "org:acme:doc:7"] },
-    { "templates": ["document:{input.id}", "document:{input.missing}"], "input": { "id": null }, "expectedResolved": ["document"] }
+    { "templates": ["documents", "document:{input.id}", "org:{input.org}:doc:{input.docId}"], "input": { "id": "a-1", "org": "acme", "docId": 7 }, "expectedResolved": ["document:a-1", "documents", "org:acme:doc:7"] }
+  ],
+  "resolutionErrors": [
+    { "name": "null-placeholder-fails-closed", "templates": ["document:{input.id}"], "input": { "id": null }, "code": "UNRESOLVED_FOOTPRINT_PLACEHOLDER" },
+    { "name": "missing-placeholder-fails-closed", "templates": ["document:{input.missing}"], "input": {}, "code": "UNRESOLVED_FOOTPRINT_PLACEHOLDER" },
+    { "name": "empty-string-placeholder-fails-closed", "templates": ["document:{input.id}"], "input": { "id": "" }, "code": "UNRESOLVED_FOOTPRINT_PLACEHOLDER" },
+    { "name": "object-placeholder-fails-closed", "templates": ["document:{input.id}"], "input": { "id": { "nested": 1 } }, "code": "UNRESOLVED_FOOTPRINT_PLACEHOLDER" }
+  ],
+  "compilePlaceholderChecks": [
+    {
+      "name": "required-string-placeholder-valid",
+      "templates": ["document:{input.id}"],
+      "inputSchema": { "type": "object", "properties": { "id": { "type": "string", "minLength": 1 } }, "required": ["id"], "additionalProperties": false },
+      "valid": true
+    },
+    {
+      "name": "optional-placeholder-rejected",
+      "templates": ["document:{input.id}"],
+      "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "additionalProperties": false },
+      "valid": false,
+      "code": "INVALID_FOOTPRINT_PLACEHOLDER_SCHEMA"
+    },
+    {
+      "name": "nullable-placeholder-rejected",
+      "templates": ["document:{input.id}"],
+      "inputSchema": { "type": "object", "properties": { "id": { "anyOf": [{ "type": "string" }, { "type": "null" }] } }, "required": ["id"], "additionalProperties": false },
+      "valid": false,
+      "code": "INVALID_FOOTPRINT_PLACEHOLDER_SCHEMA"
+    },
+    {
+      "name": "non-scalar-object-placeholder-rejected",
+      "templates": ["document:{input.id}"],
+      "inputSchema": { "type": "object", "properties": { "id": { "type": "object", "additionalProperties": false } }, "required": ["id"], "additionalProperties": false },
+      "valid": false,
+      "code": "INVALID_FOOTPRINT_PLACEHOLDER_SCHEMA"
+    }
   ]
 }

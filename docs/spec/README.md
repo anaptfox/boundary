@@ -23,6 +23,7 @@ conformance.
 5. [Host authoring and artifacts](./05-host-authoring-and-artifacts.md)
 6. [HTTP framing for version 1 Handoff](./06-http-framing.md)
 7. [Plans](./07-plans.md)
+8. [Seam facts, structural bounds, and authority diffs](./08-seam-facts-and-bounds.md)
 
 The [Host](../reference/host.md),
 [Host build](../reference/build.md),

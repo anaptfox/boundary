@@ -2,6 +2,7 @@
 members = [
     "crates/boundary-cli",
     "crates/boundary-core",
+    "crates/boundary-telemetry",
     "crates/boundary-ffi",
     "crates/boundary-macros",
     "crates/boundary-bus",

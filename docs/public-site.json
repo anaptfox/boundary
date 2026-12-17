@@ -52,6 +52,7 @@
     {"source": "docs/spec/05-host-authoring-and-artifacts.md", "route": "docs/specification/host-authoring-and-artifacts", "group": "Specification", "order": 60},
     {"source": "docs/spec/06-http-framing.md", "route": "docs/specification/http-framing", "group": "Specification", "order": 70},
     {"source": "docs/spec/07-plans.md", "route": "docs/specification/plans", "group": "Specification", "order": 80},
+    {"source": "docs/spec/08-seam-facts-and-bounds.md", "route": "docs/specification/seam-facts-and-bounds", "group": "Specification", "order": 90},
     {"source": "docs/guides/native-embedding.md", "route": "docs/guides/native-embedding", "group": "Guides", "order": 155},
     {"source": "docs/guides/interaction-inspector.md", "route": "docs/guides/interaction-inspector", "group": "Guides", "order": 160}
   ]

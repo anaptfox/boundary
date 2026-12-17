@@ -1,5 +1,6 @@
 packages:
   - "packages"
+  - "telemetry"
   - "examples/apps/typescript/todo-multisurface"
   - "examples/apps/typescript/document-workspace"
   - "examples/apps/typescript/persistent-bot"
