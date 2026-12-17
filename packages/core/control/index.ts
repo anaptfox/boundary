@@ -79,6 +79,13 @@ export {
 export { listControl, pageControl, statusControl } from "./kernel-status";
 
 export {
+  getUncertainDiagnostic,
+  inspectAttemptLease,
+  type AttemptLeaseInspection,
+  type UncertainDiagnostic,
+} from "./lease-diagnostics";
+
+export {
   CONTROL_REALIZATION_DOMAIN,
   controlled,
   digestControlRealization,

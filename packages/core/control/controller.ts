@@ -4,6 +4,10 @@ import {
   type ControlDiagnosticCode,
 } from "./errors";
 import {
+  rejectWithInstanceDiagnostic,
+  stampInstanceDiagnostic,
+} from "./instance-diagnostic";
+import {
   approveControl,
   executeControl,
   grantControl,
@@ -148,7 +152,9 @@ export function createControlRequester<Actor, Context>(
     )) as ControlRequester<Actor, Context>["request"];
   // Keep one object identity through ScriptC 0.6 native calls. A specialized
   // record literal can be copied before the WeakMap lookup in the host.
-  const requester = Object.freeze(Object.assign({}, { request }));
+  const requester = Object.freeze(
+    stampInstanceDiagnostic(Object.assign({}, { request }), "ControlRequester"),
+  );
   controlRequesters.set(
     requester,
     request as ControlRequester<unknown, unknown>["request"],
@@ -160,12 +166,18 @@ export function createControlRequester<Actor, Context>(
 export function requestForControlRequester<Actor, Context>(
   requester: ControlRequester<Actor, Context>,
 ): ControlRequester<Actor, Context>["request"] {
-  if (!requester || typeof requester !== "object") {
-    throw new TypeError("an authentic ControlRequester is required");
-  }
-  const request = controlRequesters.get(requester);
+  const request =
+    requester && typeof requester === "object"
+      ? controlRequesters.get(requester)
+      : undefined;
   if (!request) {
-    throw new TypeError("an authentic ControlRequester is required");
+    throw rejectWithInstanceDiagnostic(
+      "CONTROL_INVALID_REALIZATION",
+      "control.requester",
+      "an authentic ControlRequester is required",
+      requester,
+      "ControlRequester",
+    );
   }
   return request as ControlRequester<Actor, Context>["request"];
 }

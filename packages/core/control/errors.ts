@@ -22,7 +22,8 @@ export type ControlDiagnosticCode =
   | "CONTROL_INVALID_PRECONDITION"
   | "CONTROL_PRECONDITION_FAILED"
   | "CONTROL_INVALID_REVOCATION_KEY"
-  | "CONTROL_REVOKED";
+  | "CONTROL_REVOKED"
+  | "DUPLICATE_BOUNDARY_INSTANCE";
 
 /** Stable pre-attempt failure. Once an attempt exists, failures are contained. */
 export class ControlError extends BoundaryErrorBase {

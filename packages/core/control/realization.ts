@@ -1,6 +1,10 @@
 import { cloneJson, hashJson, isInteractionId, isSha256Digest, type JsonObject, type JsonValue, type InteractionIdentity, type Sha256Digest } from "@foxworth/boundary/program";
 import { exactObject } from "#program/internal";
 import { controlError } from "./errors";
+import {
+  rejectWithInstanceDiagnostic,
+  stampInstanceDiagnostic,
+} from "./instance-diagnostic";
 import type { AnyControlHook, ControlHook, ControlTarget } from "./types";
 
 export const CONTROL_REALIZATION_DOMAIN = "boundary.control-realization/v1";
@@ -117,10 +121,12 @@ export function requireResolvedControl<Context>(
   control: ResolvedControl<Context>,
 ): ResolvedControl<Context> {
   if (!control || typeof control !== "object" || !resolvedControls.has(control)) {
-    throw controlError(
+    throw rejectWithInstanceDiagnostic(
       "CONTROL_INVALID_REALIZATION",
       "control",
       "an authentic digested controlled realization is required",
+      control,
+      "ResolvedControl",
     );
   }
   return control;
@@ -424,16 +430,21 @@ export function digestControlRealization<Context = unknown>(
     stateSchema,
     previewSchema,
   });
-  const resolved = Object.freeze({
-    identity: exactIdentity,
-    hook,
-    controlDigest: hashJson(
-      CONTROL_REALIZATION_DOMAIN,
-      digestIdentity as unknown as JsonObject,
+  const resolved = Object.freeze(
+    stampInstanceDiagnostic(
+      {
+        identity: exactIdentity,
+        hook,
+        controlDigest: hashJson(
+          CONTROL_REALIZATION_DOMAIN,
+          digestIdentity as unknown as JsonObject,
+        ),
+        stateSchema,
+        previewSchema,
+      },
+      "ResolvedControl",
     ),
-    stateSchema,
-    previewSchema,
-  });
+  );
   resolvedControls.add(resolved);
   return resolved;
 }
