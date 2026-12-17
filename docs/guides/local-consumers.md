@@ -134,6 +134,21 @@ package's evidence separately:
 subpaths; keep both packages externalized in reusable libraries so module-instance
 authenticity checks stay intact.
 
+## Single-instance `peerDependencies` hygiene
+
+Sibling packages and reusable libraries MUST declare `@foxworth/boundary` in
+`peerDependencies` (not `dependencies`), keep a `devDependency` for their own
+tests if needed, and externalize `@foxworth/boundary` plus every subpath
+(`@foxworth/boundary/*`) from their built output.
+
+Boundary authenticates definitions, schemas, compiled Programs, Installations,
+realizations, and Bindings using module-private `WeakSet`, `WeakMap`, and
+private `Symbol` registries. Bundling a second copy, resolving two separate
+copies across `node_modules`, or mixing workspace source with a packed tarball
+breaks single-instance identity and triggers fail-closed
+`DUPLICATE_BOUNDARY_INSTANCE` rejections (distinguished diagnostically from
+`FORGED_DEFINITION`, without relaxing trust).
+
 ## Bundling and publishing
 
 Applications own one installed Boundary package and import its public subpaths.

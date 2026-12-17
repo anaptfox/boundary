@@ -106,8 +106,16 @@ Native exception text, stack traces, and host internals MUST NOT cross.
 | Empty or unparseable body | 400 | `protocol` | `INVALID_REQUEST` |
 | Unrecognized failure | 500 | `internal` | `REMOTE_EXECUTION_FAILED` |
 
-A recognized rejection MUST use `409` when its code begins with `STALE_` or is
-`INTERACTION_NOT_EXPOSED` or `MODE_NOT_EXPOSED`, and `400` otherwise.
+A recognized rejection MUST use `409` when `isConflictRejectionCode` holds—that
+is, when its code begins with `STALE_` or is `INTERACTION_NOT_EXPOSED`,
+`MODE_NOT_EXPOSED`, `CONTROL_IDEMPOTENCY_CONFLICT`, or
+`CONTROL_PRECONDITION_FAILED`—with `certainty: "not-started"` (never `500`),
+`413` when `PAYLOAD_TOO_LARGE`, `404` when `ROUTE_NOT_FOUND`, and `400`
+otherwise. This `400 | 409` status mapping is strictly an HTTP framing
+projection of the transport-neutral protocol rejections specified in
+[section 4](./04-projections-handoffs-and-conformance.md#protocol-rejections);
+non-HTTP transports carry the structured rejection directly without HTTP status
+codes.
 
 ## What this framing does not establish
 

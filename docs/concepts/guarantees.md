@@ -43,10 +43,13 @@ Binding checks every entry in a Projection atomically and pins:
 
 There is no partial Binding, silent latest-version following, or automatic rebinding. For live upgrades, `createBindingSlot` swaps atomically and leaves the previous live Binding intact if the new Installation fails to bind.
 
-Revocation controllers stay host-held (never attached to execution objects passed to adapters):
-- A **Binding controller** disables one caller surface.
-- An **Installation controller** disables every Binding pinned to that Installation.
-- Revocation blocks future calls before execution; it cannot retroactively cancel work already in flight.
+Revocation controllers stay host-held (never attached to execution objects passed to adapters) across three distinct tiers:
+- **Binding revocation** disables one caller surface and any restricted children (`restrictBinding`); it never revokes already-persisted Control authority.
+- **Authority-root revocation** pairs optional `revocationKey` (pinned once under `proposalDigest`) with a stateless host `isRevoked` seam across `direct`, `request`, `approve`, `grant`, and pre-attempt `execute`, while **read-only `reconcile` explicitly bypasses the fence**. Pre-fence in-flight `AttemptRecord` IDs form the exact finite `FenceBound` residual inventory that may still resolve.
+- **Installation revocation** disables every Binding and Control execution pinned to that Installation.
+- Revocation blocks future admissions and pre-attempt executions; it cannot retroactively cancel work already in flight, and Boundary kernels do not store durable revocation lists internally.
+
+Module-private `WeakSet`, `WeakMap`, and private `Symbol` authenticity checks stay fail-closed. A rejection-only diagnostic signal separates forged artifacts (`FORGED_DEFINITION`) from dual-loaded Boundary packages (`DUPLICATE_BOUNDARY_INSTANCE`); carrying that diagnostic signal never grants trust.
 
 ## 3. Invocation and Typed Outcomes
 
@@ -84,12 +87,22 @@ In **Control**, durable terminal states are:
 
 **Neither `unknown` nor `uncertain` is permission to retry.**
 
+Control's idempotency, preconditions, and audit guarantees depend on explicit host-owned state:
+- **`CapabilityMemory` (`>= n` bits):** stateless bearer tokens alone cannot enforce `n` one-use grants or exact-once execution; durable host state in `ControlJournal` (or an external Arbiter) is irreducibly required.
+- **`notAppliedFence` retention >= envelope TTL:** settling to `not-applied` refuses while an attempt lease is live and permanently tombstones `(requestedBy, interactionId, idempotencyKey)` so delayed queued envelopes cannot apply alongside a fresh retry. Hosts that ever TTL-prune tombstones must reject requests or envelopes older than tombstone retention.
+- **Commit-time `preconditions`:** journal-private `preconditions` (never projected onto `PublicProposal`) are evaluated by host-owned `checkPrecondition` at both `plan` arrival and `execute` preflight before `createAttempt` or external budget debit (`certainty: "not-started"`).
+- **Terminal-only receipt chaining:** opt-in journal-atomic `sequence`, `prevReceiptDigest`, and `receiptDigest` (`boundary.control-receipt/v1`) detect mutation, middle deletion, reordering, splicing, and genesis tampering; **without an external head anchor**, tail truncation or rewriting the whole chain cannot be detected.
+- **Projected-only remote views (`W7`):** remote-facing proposals and receipts must project public data only (never raw host secret state); revoking keys or Bindings never unlearns data already synced.
+
 ## What passing every check does *not* prove
 
 Passing every Boundary check does **not** prove:
 - that a handler implements the intended business logic;
 - that declared `reads`, `changes`, `idempotencyKey`, or `compensates` traits exhaust actual side effects;
-- that your authorization policy is complete or bug-free;
+- that your authorization policy or `checkPrecondition` logic covers every domain invariant, or prevents external non-Boundary writes;
+- that per-host public projection prevents **multi-host mosaic disclosure (`DistributedKnowledge.jointLeak`)** when one caller or agent pools replicas or receipts from multiple hosts;
+- that single-host `preconditions` prevent **cross-host torn reads** across independent hosts without a shared causal cut or single-valued head key;
+- that a receipt chain without an external head anchor is free from tail truncation or full-chain rewrite;
 - that a database, network, or third-party API behaved correctly;
 - that two contract-compatible implementations behave identically;
 - that a deployment is secure or production-ready.

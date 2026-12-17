@@ -45,6 +45,14 @@ its temporary document without changing the original or a later read of the
 capture. An asynchronous projector keeps its own temporary document until its
 promise settles.
 
+> [!CAUTION]
+> **Read Monotonicity (`W7`):** `captureAutomerge(doc).encode()` and
+> `captureYjs(doc).encode()` (with `gc: false`) export raw CRDT history —
+> **including deleted secret fields**. Hosts MUST project public state via
+> `captured.read(projectPublic)` into a clean public-only document or snapshot
+> before syncing across trust boundaries; revoking keys or Bindings later never
+> unlearns already-synced data.
+
 ## Yjs — `@foxworth/boundary/yjs`
 
 `captureYjs(doc)` returns `{ engine: "yjs", frontier, encode, read }`.
