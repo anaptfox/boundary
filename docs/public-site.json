@@ -44,6 +44,7 @@
     {"source": "docs/reference/reach.md", "route": "docs/reference/reach", "group": "Reference", "order": 66},
     {"source": "docs/reference/rust.md", "route": "docs/reference/rust", "group": "Reference", "order": 68},
     {"source": "docs/glossary.md", "route": "docs/glossary", "group": "Reference", "order": 70},
+    {"source": "docs/CHANGELOG.md", "route": "docs/changelog", "group": "Reference", "order": 80},
     {"source": "docs/spec/README.md", "route": "docs/specification", "group": "Specification", "order": 10},
     {"source": "docs/spec/01-model-and-laws.md", "route": "docs/specification/model-and-laws", "group": "Specification", "order": 20},
     {"source": "docs/spec/02-contracts-and-identity.md", "route": "docs/specification/contracts-and-identity", "group": "Specification", "order": 30},

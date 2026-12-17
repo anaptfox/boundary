@@ -1,3 +1,8 @@
+---
+title: Changelog
+description: Notable changes to Boundary across TypeScript, Rust, telemetry, adapters, and specifications.
+---
+
 # Changelog
 
 All notable changes to Boundary (`@foxworth/boundary`, `@foxworth/boundary-telemetry`, and the Rust `boundary-*` workspace) are documented in this file.
@@ -40,7 +45,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`DUPLICATE_BOUNDARY_INSTANCE` vs `FORGED_DEFINITION` diagnostics:** unified single `LOCAL_INSTANCE_ID` via `#program/internal`, read strictly on rejection paths while keeping all trust checks in module-private `WeakSet`/`WeakMap`s.
 
 #### Specifications, Conformance Vectors & Tests
-- Added normative spec [docs/spec/08-seam-facts-and-bounds.md](./docs/spec/08-seam-facts-and-bounds.md) and updated specs `02`, `03`, `04`, `06`, [docs/concepts/guarantees.md](./docs/concepts/guarantees.md), and guides.
+- Added normative spec [docs/spec/08-seam-facts-and-bounds.md](./spec/08-seam-facts-and-bounds.md) and updated specs `02`, `03`, `04`, `06`, [docs/concepts/guarantees.md](./concepts/guarantees.md), and guides.
 - Froze 9 new cross-language v1 conformance vectors in `tests/conformance/v1/` (`handoff-bounds.json`, `authority-diff.json`, `schema-path-sanitization.json`, `seam-fact.json`, `debt-report.json`, `control-idempotency-preconditions.json`, `revocation-fence.json`, `handoff-rejection.json`, `receipt-chain.json`).
 - Added full-stack E2E suite (`tests/typescript/waist-e2e-full-stack.test.ts`) covering `createModuleHost` -> `@foxworth/boundary/waist` -> `createRemoteSession` -> Control `W4`/`W5`/`W6` + receipt chaining -> `@foxworth/boundary-telemetry`.
 
