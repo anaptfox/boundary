@@ -72,6 +72,7 @@ capability your application uses:
 | `@foxworth/boundary/frameworks/vite` | Vite/Connect mount and explicit host-generation lifecycle |
 | `@foxworth/boundary/http` | host-authenticated SSE observation stream |
 | `@foxworth/boundary/client` | pinned-client observation subscription and read refresh |
+| `@foxworth/boundary/waist` | zero-dependency structural Waist courier adapter |
 
 `route(handle, options)` supports GET, POST, PUT, PATCH, and DELETE. GET uses
 query plus path parameters by default; other methods use JSON body plus path

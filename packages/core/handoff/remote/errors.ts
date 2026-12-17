@@ -4,7 +4,8 @@ import type {
   InteractionHandle,
   ProjectedInteractionHandle,
 } from "@foxworth/boundary";
-import type { HandoffValidationIssue } from "@foxworth/boundary/handoff";
+import type { HandoffDiagnosticCode } from "../errors";
+import type { HandoffValidationIssue } from "../types";
 import { BoundaryErrorBase, type JsonValue, type Sha256Digest } from "@foxworth/boundary/program";
 
 export type AdapterDiagnosticCode =
@@ -37,25 +38,87 @@ export class AdapterError extends BoundaryErrorBase {
   }
 }
 
-/** A validated server diagnostic proving dispatch did not begin. */
-export class RemoteProtocolRejection extends AdapterError {
-  readonly certainty = "not-started" as const;
-  readonly status: 400 | 409;
-  readonly remoteCode: string;
+/**
+ * Exact Boundary diagnostic codes that can be returned as a pre-dispatch
+ * protocol rejection over any transport (HTTP, Iroh BiStream, Mailbox, Waist).
+ *
+ * Includes forward-compatible `(string & {})` so newer server codes cross
+ * intact without collapsing to `STALE_BINDING` or `INVALID_REQUEST`.
+ */
+export type ProtocolRejectionCode =
+  | HandoffDiagnosticCode
+  | "INVALID_REQUEST"
+  | "ROUTE_NOT_FOUND"
+  | (string & {});
 
-  constructor(
-    status: 400 | 409,
-    remoteCode: string,
-    path: string,
-  ) {
+export type RemoteProtocolRejectionOptions = Readonly<{
+  code: ProtocolRejectionCode;
+  path: string;
+  issues?: readonly HandoffValidationIssue[];
+  httpStatus?: 400 | 409;
+  message?: string;
+}>;
+
+/**
+ * Single source of truth for the conflict rule in `docs/spec/04`, `docs/spec/06`,
+ * `tests/conformance/v1/handoff-rejection.json`, and Rust `boundary-reach`.
+ */
+export function isConflictRejectionCode(code: string): boolean {
+  return (
+    code.startsWith("STALE_") ||
+    code === "INTERACTION_NOT_EXPOSED" ||
+    code === "MODE_NOT_EXPOSED"
+  );
+}
+
+/** Pure HTTP status projection for recognized protocol rejections. */
+export function httpStatusForRejectionCode(code: string): 400 | 409 {
+  return isConflictRejectionCode(code) ? 409 : 400;
+}
+
+function freezeRejectionIssues(
+  issues: readonly HandoffValidationIssue[] | undefined,
+): readonly HandoffValidationIssue[] | undefined {
+  if (issues === undefined || issues.length === 0) return undefined;
+  return Object.freeze(
+    issues.map((issue) =>
+      Object.freeze({ path: issue.path, message: issue.message }),
+    ),
+  );
+}
+
+/**
+ * A validated server diagnostic proving dispatch did not begin (`certainty: "not-started"`).
+ *
+ * Transport-neutral: extends `BoundaryErrorBase` directly so exact diagnostic
+ * codes (`STALE_BINDING`, `STALE_INSTALLATION`, `STALE_CONTRACT`,
+ * `STALE_REALIZATION`, `INTERACTION_NOT_EXPOSED`, `MODE_NOT_EXPOSED`,
+ * `INVALID_INVOCATION`, `UNSUPPORTED_VERSION`, `INVALID_REQUEST`, ...) are
+ * never collapsed into HTTP status buckets, and `httpStatus` is optional.
+ */
+export class RemoteProtocolRejection extends BoundaryErrorBase {
+  declare readonly code: ProtocolRejectionCode;
+  readonly certainty = "not-started" as const;
+  readonly isConflict: boolean;
+  declare readonly issues?: readonly HandoffValidationIssue[];
+  declare readonly httpStatus?: 400 | 409;
+
+  constructor(options: RemoteProtocolRejectionOptions) {
+    const { code, path } = options;
     super(
-      status === 409 ? "STALE_BINDING" : "INVALID_REQUEST",
+      code,
       path,
-      `the remote protocol rejected the invocation: ${remoteCode}`,
+      options.message ?? `the remote protocol rejected the invocation: ${code}`,
     );
     this.name = "RemoteProtocolRejection";
-    this.status = status;
-    this.remoteCode = remoteCode;
+    this.isConflict = isConflictRejectionCode(code) || options.httpStatus === 409;
+    const frozen = freezeRejectionIssues(options.issues);
+    if (frozen !== undefined) {
+      this.issues = frozen;
+    }
+    if (options.httpStatus !== undefined) {
+      this.httpStatus = options.httpStatus;
+    }
   }
 }
 

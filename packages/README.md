@@ -83,6 +83,7 @@ docs check fails when it drifts.
 | `@foxworth/boundary/reach` | `discovery/reach` | `discovery/reach/index.ts` |
 | `@foxworth/boundary/react` | `callers/react` | `callers/react/index.ts` |
 | `@foxworth/boundary/testing` | `core/testing` | `core/testing/index.ts` |
+| `@foxworth/boundary/waist` | `adapters/waist` | `adapters/waist/index.ts` |
 | `@foxworth/boundary/webmcp` | `callers/webmcp` | `callers/webmcp/index.ts` |
 | `@foxworth/boundary/yjs` | `adapters/yjs` | `adapters/yjs/index.ts` |
 | `@foxworth/boundary/react/styles.css` | `callers/react` | `callers/react/styles.css` |

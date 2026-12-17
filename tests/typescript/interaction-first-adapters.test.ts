@@ -691,9 +691,9 @@ describe("version 1 projectors", () => {
     await expect(client.call(app.projection.handles.list)).rejects.toMatchObject({
       name: "RemoteProtocolRejection",
       code: "STALE_BINDING",
-      remoteCode: "STALE_BINDING",
+      isConflict: true,
       certainty: "not-started",
-      status: 409,
+      httpStatus: 409,
     });
 
     const rejected400 = createProjectionClient(fetchTransport({
@@ -713,9 +713,9 @@ describe("version 1 projectors", () => {
       .toMatchObject({
         name: "RemoteProtocolRejection",
         code: "INVALID_REQUEST",
-        remoteCode: "INVALID_REQUEST",
+        isConflict: false,
         certainty: "not-started",
-        status: 400,
+        httpStatus: 400,
       });
 
     const unproven = createProjectionClient({
