@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde_json::Value;
 
 use super::{
@@ -5,7 +7,9 @@ use super::{
     InstallationInput, InstallationOutcome, InstallationRequestFault,
 };
 use crate::handoff::HandoffFaultCause;
-use crate::lifecycle::{Admission, BoundInteraction, InteractionMode, InvocationCertainty};
+use crate::lifecycle::{
+    Admission, BoundInteraction, InteractionMode, InvocationCertainty, SeamMissReason,
+};
 
 #[derive(Clone)]
 pub(crate) enum PortableInvocationOutcome {
@@ -33,16 +37,42 @@ where
         bound: &BoundInteraction,
         input: Value,
     ) -> PortableInvocationOutcome {
+        let start = self.binding.seam_start();
         if self.check_live().is_err() {
+            self.binding
+                .emit_seam_miss(SeamMissReason::Revoked, start, context)
+                .await;
             return fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted);
         }
+        let (outcome, denial_stage) = self.invoke_portable_raw(context, bound, input).await;
+        self.emit_portable_result(bound, &outcome, denial_stage, start, context)
+            .await;
+        outcome
+    }
+
+    pub(super) async fn invoke_portable_raw(
+        &self,
+        context: &Context,
+        bound: &BoundInteraction,
+        input: Value,
+    ) -> (PortableInvocationOutcome, usize) {
+        if self.check_live().is_err() {
+            return (
+                fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted),
+                0,
+            );
+        }
         if !self.binding.coordinators.is_empty() && !self.coordinated_input_valid(bound, &input) {
-            return fault(
-                HandoffFaultCause::InvalidInput,
-                InvocationCertainty::NotStarted,
+            return (
+                fault(
+                    HandoffFaultCause::InvalidInput,
+                    InvocationCertainty::NotStarted,
+                ),
+                0,
             );
         }
         let live = || !self.binding.is_revoked();
+        let stage = AtomicUsize::new(0);
         match self
             .binding
             .admission
@@ -52,18 +82,27 @@ where
                 mode: bound.mode(),
                 input: AdmissionInput::Portable(&input),
                 live: &live,
+                admission_stage: &stage,
             })
             .await
         {
             AdmissionDecision::Admit => {}
             AdmissionDecision::Deny { code } => {
-                return PortableInvocationOutcome::Denied(nonempty_code(code));
+                return (
+                    PortableInvocationOutcome::Denied(nonempty_code(code)),
+                    stage.load(Ordering::Acquire),
+                );
             }
         }
         if self.check_live().is_err() {
-            return fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted);
+            return (
+                fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted),
+                0,
+            );
         }
-        self.invoke_after_admission(context, bound, input).await
+        let realization_stage = stage.load(Ordering::Acquire).saturating_add(1);
+        let outcome = self.invoke_after_admission(context, bound, input).await;
+        (outcome, realization_stage)
     }
 
     pub(super) async fn dispatch_portable(

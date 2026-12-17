@@ -1,10 +1,10 @@
 //! Small native builders over the checked Projection, Installation, and Binding lifecycle.
 
 use super::{
-    Admission, BindResult, Binding, BindingController, CompiledInteraction, InstallError,
-    InstallationContribution, InstallationController, InstallationId, ProjectError,
-    ProjectedInteraction, Projection, ProjectionHandle, ProjectionModes, UnrealizedReport, bind,
-    install, project, select,
+    Admission, AuditSink, BindResult, Binding, BindingController, Bound, CompiledInteraction,
+    InstallError, InstallationContribution, InstallationController, InstallationId, MonotonicClock,
+    ProjectError, ProjectedInteraction, Projection, ProjectionHandle, ProjectionModes, SeamTap,
+    TrustTier, UnrealizedReport, bind, install, project, select,
 };
 use crate::Interaction;
 use thiserror::Error;
@@ -169,6 +169,51 @@ impl<C: Sync + ?Sized, A> NativeHost<C, A> {
     #[must_use]
     pub const fn installation_controller(&self) -> &InstallationController<C> {
         &self.installation_controller
+    }
+}
+
+impl<C: Sync + ?Sized + 'static, A> NativeHost<C, A> {
+    fn map_bound(self, map: impl FnOnce(Bound<C, A>) -> Bound<C, A>) -> Self {
+        let bound = map(Bound {
+            binding: self.binding,
+            controller: self.binding_controller,
+        });
+        Self {
+            binding: bound.binding,
+            binding_controller: bound.controller,
+            installation_controller: self.installation_controller,
+        }
+    }
+
+    /// Stamps the host-owned trust tier onto this host's binding headers.
+    #[must_use]
+    pub fn with_trust_tier(self, trust_tier: TrustTier) -> Self {
+        self.map_bound(|bound| bound.with_trust_tier(trust_tier))
+    }
+
+    /// Stamps an optional host-owned caller name onto this host's binding headers.
+    #[must_use]
+    pub fn with_caller_name(self, caller_name: impl Into<String>) -> Self {
+        let name = caller_name.into();
+        self.map_bound(|bound| bound.with_caller_name(name))
+    }
+
+    /// Replaces the monotonic clock used for seam timings on this host.
+    #[must_use]
+    pub fn with_clock<K: MonotonicClock>(self, clock: K) -> Self {
+        self.map_bound(|bound| bound.with_clock(clock))
+    }
+
+    /// Attaches a synchronous, zero-context [`SeamTap`] to this host's binding.
+    #[must_use]
+    pub fn with_tap<T: SeamTap>(self, tap: T) -> Self {
+        self.map_bound(|bound| bound.with_tap(tap))
+    }
+
+    /// Attaches a sovereign [`AuditSink`] to this host's binding.
+    #[must_use]
+    pub fn with_audit_sink<S: AuditSink<C>>(self, sink: S) -> Self {
+        self.map_bound(|bound| bound.with_audit_sink(sink))
     }
 }
 

@@ -18,6 +18,7 @@ mod description;
 mod manifest;
 mod outcome;
 mod restriction;
+mod seam_hooks;
 mod unrealized;
 
 pub(crate) use caller::PortableInvocationOutcome;
@@ -35,6 +36,7 @@ pub use description::{
 pub use manifest::{BindingManifest, BoundInteraction, BoundRequest};
 pub use outcome::{InvocationCertainty, InvocationResultKind};
 pub use restriction::{RestrictedAdmission, restrict_binding};
+pub use seam_hooks::{audit_binding, tap_binding};
 pub use unrealized::{UnrealizedIssue, UnrealizedReason, UnrealizedReport};
 
 /// Atomic binding result: a complete caller capability or durable unrealized data.
@@ -61,6 +63,7 @@ pub struct Binding<C: Sync + ?Sized, A> {
     revoked: Arc<AtomicBool>,
     ancestors: Vec<Arc<AtomicBool>>,
     coordinators: Vec<Arc<dyn InvocationCoordinator<C>>>,
+    seam: seam_hooks::SeamHooks<C>,
 }
 
 impl<C: Sync + ?Sized, A> Binding<C, A> {
@@ -186,6 +189,7 @@ where
     if installation.is_revoked() {
         return BindResult::Unrealized(revoked_installation_report(projection, installation));
     }
+    let seam = seam_hooks::SeamHooks::new(&manifest);
     finish_binding(
         manifest,
         installation.pin(),
@@ -193,6 +197,7 @@ where
         Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Vec::new(),
+        seam,
     )
 }
 
@@ -228,6 +233,7 @@ fn finish_binding<C: Sync + ?Sized, A>(
     ancestors: Vec<Arc<AtomicBool>>,
     revoked: Arc<AtomicBool>,
     coordinators: Vec<Arc<dyn InvocationCoordinator<C>>>,
+    seam: seam_hooks::SeamHooks<C>,
 ) -> BindResult<C, A> {
     BindResult::Bound(Box::new(Bound {
         binding: Binding {
@@ -237,6 +243,7 @@ fn finish_binding<C: Sync + ?Sized, A>(
             revoked: Arc::clone(&revoked),
             ancestors,
             coordinators,
+            seam,
         },
         controller: BindingController { revoked },
     }))

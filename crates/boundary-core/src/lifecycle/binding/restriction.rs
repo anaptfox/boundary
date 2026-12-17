@@ -46,6 +46,7 @@ where
         match self.parent.admit(request.rebind(inherited)).await {
             AdmissionDecision::Admit => {
                 if request.is_live() {
+                    request.advance_stage();
                     self.additional.admit(request).await
                 } else {
                     // The caller's immediate post-admission liveness check returns
@@ -114,6 +115,7 @@ where
         additional,
         _context: std::marker::PhantomData,
     };
+    let seam = parent.seam.inherit_for(&manifest);
     finish_binding(
         manifest,
         Arc::clone(&parent.installation),
@@ -121,6 +123,7 @@ where
         ancestors,
         revoked,
         parent.coordinators.clone(),
+        seam,
     )
 }
 

@@ -24,8 +24,8 @@ pub use binding::{
     BoundInteraction, BoundRequest, Caller, CallerError, CoordinatedInvocation, CoordinationError,
     CoordinationFuture, DescribedBindingInteraction, InvocationCertainty, InvocationContinuation,
     InvocationCoordinator, InvocationResultKind, RequestError, RestrictedAdmission,
-    UnrealizedIssue, UnrealizedReason, UnrealizedReport, admit_all, bind, coordinate_binding,
-    describe_binding, restrict_binding,
+    UnrealizedIssue, UnrealizedReason, UnrealizedReport, admit_all, audit_binding, bind,
+    coordinate_binding, describe_binding, restrict_binding, tap_binding,
 };
 use compiled::ErasedInteraction;
 pub use compiled::{CompiledInteraction, NativeInteraction, compile_interaction};
@@ -60,8 +60,15 @@ pub use rebind::{BindingSlot, RebindResult, RebindTransition, Rebound, rebind};
 
 mod observation;
 mod presentation;
+mod seam;
+pub(crate) use observation::build_observation;
 pub use observation::{InvocationObservation, ObservationError};
-pub(crate) use observation::{build_observation, insert_scoped_footprints};
 pub use presentation::{
     InteractionPresentationOverride, PresentationError, ProjectionPresentation, present_projection,
+};
+pub use seam::{
+    AuditError, AuditFuture, AuditSink, AuditWhen, DeclaredEffectClass, InvalidInputDiag,
+    InvalidInputRule, MonotonicClock, OwnedInvalidInputDiag, OwnedSeamFact, OwnedSeamOutcome,
+    SeamFact, SeamIdentityHeader, SeamMissReason, SeamOutcome, SeamTap, SystemMonotonicClock,
+    TrustTier,
 };

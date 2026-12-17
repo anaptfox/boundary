@@ -19,6 +19,12 @@ pub struct InvocationObservation(Value);
 #[error("invalid invocation observation: {0}")]
 pub struct ObservationError(String);
 
+impl ObservationError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
 impl InvocationObservation {
     /// Validates a portable observation without authenticating its publisher.
     ///
@@ -139,10 +145,13 @@ pub(crate) fn build_observation(
     result_kind: InvocationResultKind,
     input: Option<&Value>,
     correlation: Option<Value>,
-) -> Option<InvocationObservation> {
+) -> Result<InvocationObservation, ObservationError> {
     let descriptor = manifest
         .actual_program()
-        .interaction(bound.interaction_id())?;
+        .interaction(bound.interaction_id())
+        .ok_or_else(|| {
+            ObservationError::new("bound interaction is absent from the actual program")
+        })?;
     let reads = descriptor.contract().reads();
     let changes = descriptor.contract().changes();
     let mut event = Map::new();
@@ -176,8 +185,8 @@ pub(crate) fn build_observation(
     event.insert("reads".to_owned(), json!(reads));
     event.insert("changes".to_owned(), json!(changes));
     insert_scoped_footprints(&mut event, reads, changes, input);
-    if let Some(correlation) = correlation.filter(|value| canonical_json(value).is_ok()) {
+    if let Some(correlation) = correlation {
         event.insert("correlation".to_owned(), correlation);
     }
-    InvocationObservation::from_value(Value::Object(event)).ok()
+    InvocationObservation::from_value(Value::Object(event))
 }
