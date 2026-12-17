@@ -37,6 +37,15 @@ pub trait ControlPolicy {
         idempotency_key: &InteractionIdempotencyKey,
     ) -> Result<(), Self::Error>;
 
+    /// Evaluates preflight budget/policy checks after `check_precondition` and before `begin_attempt`.
+    fn preflight(
+        &self,
+        _proposal: &ProposalRecord,
+        _grant: &GrantRecord,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Evaluates recovery before an expired attempt lease is claimed.
     fn reconcile(
         &self,

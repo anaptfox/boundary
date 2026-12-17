@@ -72,7 +72,7 @@ fn binding() -> Result<Box<Bound<TodoContext, AdmitAll>>, Box<dyn Error>> {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
     Inspect,
-    Invoke { invocation: HandoffInvocation },
+    Invoke { invocation: Box<HandoffInvocation> },
     Stats,
 }
 
@@ -96,7 +96,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Ok(match serde_json::from_slice::<Request>(&frame)? {
                 Request::Inspect => serde_json::to_value(handoff.manifest())?,
                 Request::Invoke { invocation } => {
-                    serde_json::to_value(block_on(handoff.invoke(invocation, &context))?)?
+                    serde_json::to_value(block_on(handoff.invoke(*invocation, &context))?)?
                 }
                 Request::Stats => {
                     let (calls, rows) = context.stats().map_err(|()| "state unavailable")?;

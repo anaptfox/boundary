@@ -22,6 +22,7 @@ pub use interaction::{
     ChangeFootprint, ChangesState, EffectClass, FootprintParts, Handler, InputArity, Interaction,
     InteractionDocs, ReadFootprint, ReadOnly,
 };
+pub(crate) use program::hash_json_digest;
 pub use program::{
     __valid_interaction_id, AuthorityDimensions, AuthorityVerdict, ChangeKind, Compatibility,
     ContractAuthorityDiff, ContractChange, ContractDelta, ContractDigest, Draft, DraftDigest,

@@ -81,7 +81,7 @@ where
     ) -> CoordinationFuture<'a> {
         Box::pin(async move {
             // Every owned continuation rechecks revocation after any host queue awaits.
-            if self.check_live().is_err() {
+            if self.check_live(context).is_err() {
                 return HandoffOutcome::new(
                     invocation,
                     InvocationCertainty::NotStarted,
@@ -115,7 +115,7 @@ where
             let outcome = GuardedFuture(future).await?;
             // A queued retained disclosure remains subject to live revocation.
             // Once dispatch entered, preserve its observed execution truth.
-            if !dispatched.load(Ordering::Acquire) && self.check_live().is_err() {
+            if !dispatched.load(Ordering::Acquire) && self.check_live(context).is_err() {
                 return HandoffOutcome::new(
                     invocation,
                     InvocationCertainty::NotStarted,

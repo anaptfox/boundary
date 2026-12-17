@@ -2,7 +2,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use super::{
     Admission, AdmissionDecision, AdmissionRequest, BindResult, Binding, BindingManifest,
-    BoundInteraction, UnrealizedIssue, UnrealizedReason, UnrealizedReport, finish_binding,
+    BindingRevocation, BoundInteraction, UnrealizedIssue, UnrealizedReason, UnrealizedReport,
+    finish_binding,
 };
 use crate::{
     ProgramBuilder,
@@ -75,6 +76,39 @@ where
     Parent: Admission<C>,
     Additional: Admission<C>,
 {
+    restrict_binding_inner(parent, projection, additional, None)
+}
+
+/// Derives a narrower binding while retaining the parent's policies,
+/// lifecycle, and inherited `is_revoked` seams, and appending an additional
+/// stateless `is_revoked(context)` predicate evaluated after parent checks.
+#[must_use]
+pub fn restrict_binding_with_revocation<C, Parent, Additional, R>(
+    parent: &Binding<C, Parent>,
+    projection: &Projection,
+    additional: Additional,
+    is_revoked: R,
+) -> BindResult<C, RestrictedAdmission<C, Parent, Additional>>
+where
+    C: Sync + ?Sized + 'static,
+    Parent: Admission<C>,
+    Additional: Admission<C>,
+    R: BindingRevocation<C>,
+{
+    restrict_binding_inner(parent, projection, additional, Some(Arc::new(is_revoked)))
+}
+
+fn restrict_binding_inner<C, Parent, Additional>(
+    parent: &Binding<C, Parent>,
+    projection: &Projection,
+    additional: Additional,
+    child_revocation: Option<Arc<dyn BindingRevocation<C>>>,
+) -> BindResult<C, RestrictedAdmission<C, Parent, Additional>>
+where
+    C: Sync + ?Sized + 'static,
+    Parent: Admission<C>,
+    Additional: Admission<C>,
+{
     let (interactions, issues) = restricted_interactions(parent, projection);
     if !issues.is_empty() || parent.is_revoked() {
         return unrealized(parent, projection, issues);
@@ -108,6 +142,10 @@ where
     }
     let mut ancestors = parent.ancestors.clone();
     ancestors.push(Arc::clone(&parent.revoked));
+    let mut revocation_checks = parent.revocation_checks.clone();
+    if let Some(check) = child_revocation {
+        revocation_checks.push(check);
+    }
     let revoked = Arc::new(AtomicBool::new(false));
     let admission = RestrictedAdmission {
         parent: Arc::clone(&parent.admission),
@@ -122,6 +160,7 @@ where
         Arc::new(admission),
         ancestors,
         revoked,
+        revocation_checks,
         parent.coordinators.clone(),
         seam,
     )

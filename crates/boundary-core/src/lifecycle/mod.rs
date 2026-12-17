@@ -20,12 +20,13 @@ pub use builder::{HostBuildError, HostBuilder, Module, NativeHost, handle, selec
 // Shared between sibling lifecycle modules; not public API.
 pub use binding::{
     Admission, AdmissionDecision, AdmissionRequest, AdmitAll, BindResult, Binding,
-    BindingController, BindingDescription, BindingDescriptionError, BindingManifest, Bound,
-    BoundInteraction, BoundRequest, Caller, CallerError, CoordinatedInvocation, CoordinationError,
-    CoordinationFuture, DescribedBindingInteraction, InvocationCertainty, InvocationContinuation,
-    InvocationCoordinator, InvocationResultKind, RequestError, RestrictedAdmission,
-    UnrealizedIssue, UnrealizedReason, UnrealizedReport, admit_all, audit_binding, bind,
-    coordinate_binding, describe_binding, restrict_binding, tap_binding,
+    BindingController, BindingDescription, BindingDescriptionError, BindingManifest,
+    BindingRevocation, Bound, BoundInteraction, BoundRequest, Caller, CallerError,
+    CoordinatedInvocation, CoordinationError, CoordinationFuture, DescribedBindingInteraction,
+    FallibleBindingRevocation, InvocationCertainty, InvocationContinuation, InvocationCoordinator,
+    InvocationResultKind, RequestError, RestrictedAdmission, UnrealizedIssue, UnrealizedReason,
+    UnrealizedReport, admit_all, audit_binding, bind, bind_with_revocation, coordinate_binding,
+    describe_binding, restrict_binding, restrict_binding_with_revocation, tap_binding,
 };
 use compiled::ErasedInteraction;
 pub use compiled::{CompiledInteraction, NativeInteraction, compile_interaction};

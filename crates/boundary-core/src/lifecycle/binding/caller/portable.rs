@@ -38,7 +38,7 @@ where
         input: Value,
     ) -> PortableInvocationOutcome {
         let start = self.binding.seam_start();
-        if self.check_live().is_err() {
+        if self.check_live(context).is_err() {
             self.binding
                 .emit_seam_miss(SeamMissReason::Revoked, start, context)
                 .await;
@@ -56,7 +56,7 @@ where
         bound: &BoundInteraction,
         input: Value,
     ) -> (PortableInvocationOutcome, usize) {
-        if self.check_live().is_err() {
+        if self.check_live(context).is_err() {
             return (
                 fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted),
                 0,
@@ -71,7 +71,7 @@ where
                 0,
             );
         }
-        let live = || !self.binding.is_revoked();
+        let live = || !self.binding.is_revoked_for(context);
         let stage = AtomicUsize::new(0);
         match self
             .binding
@@ -94,7 +94,7 @@ where
                 );
             }
         }
-        if self.check_live().is_err() {
+        if self.check_live(context).is_err() {
             return (
                 fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted),
                 0,
@@ -111,6 +111,9 @@ where
         bound: &BoundInteraction,
         input: Value,
     ) -> PortableInvocationOutcome {
+        if self.check_live(context).is_err() {
+            return fault(HandoffFaultCause::Revoked, InvocationCertainty::NotStarted);
+        }
         match bound.mode() {
             InteractionMode::Direct => self.invoke_direct(context, bound, input).await,
             InteractionMode::Request => self.invoke_request(context, bound, input).await,

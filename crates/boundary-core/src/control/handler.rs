@@ -1,32 +1,31 @@
+use super::idempotency::resolve_input_idempotency_key;
 use super::outcome::{policy_error, store_error};
-use super::validation::validate_existing_proposal;
+use super::revocation::{ControlRevocation, NoRevocation, eval_is_revoked};
+use super::validation::{validate_existing_proposal, validate_idempotent_proposal_match};
 use super::{
     Actor, ApprovalDecision, ApprovalId, ApprovalRecord, AuthorityStore, Clock, ControlError,
-    ControlInteractionRef, ControlPolicy, DurationMillis, ExecutionJournal, GrantId, GrantRecord,
-    IdKind, IdSource, NormalizedInput, ProposalId, ProposalRecord, StoreInsert, Timestamp,
+    ControlInteractionRef, ControlPolicy, ControlRequestOptions, ControlledEffect, DurationMillis,
+    ExecutionJournal, GrantId, GrantRecord, IdKind, IdSource, NormalizedInput, PreconditionPhase,
+    ProposalId, ProposalRecord, RequestIdempotencyTuple, StoreInsert, Timestamp,
 };
 
 mod execute;
-
-pub(super) struct Authorized {
-    pub(super) proposal: ProposalRecord,
-    pub(super) grant: GrantRecord,
-}
 
 /// Coordinates durable authority, fenced application, verification, and recovery.
 ///
 /// The handler does not implement an interaction and does not modify a program.
 /// Hosts explicitly wrap a changing interaction and provide persistence, time,
 /// identity, policy, and effect adapters.
-pub struct ControlledHandler<S, C, I, P> {
+pub struct ControlledHandler<S, C, I, P, R = NoRevocation> {
     interaction: ControlInteractionRef,
     store: S,
     clock: C,
     ids: I,
     policy: P,
+    revocation: R,
 }
 
-impl<S, C, I, P> ControlledHandler<S, C, I, P>
+impl<S, C, I, P> ControlledHandler<S, C, I, P, NoRevocation>
 where
     S: AuthorityStore + ExecutionJournal,
     C: Clock,
@@ -42,7 +41,39 @@ where
             clock,
             ids,
             policy,
+            revocation: NoRevocation,
         }
+    }
+}
+
+impl<S, C, I, P, R> ControlledHandler<S, C, I, P, R>
+where
+    S: AuthorityStore + ExecutionJournal,
+    C: Clock,
+    I: IdSource,
+    P: ControlPolicy,
+    R: ControlRevocation,
+{
+    /// Attaches a stateless authority-root revocation seam (`W4`).
+    #[must_use]
+    pub fn with_revocation<R2: ControlRevocation>(
+        self,
+        revocation: R2,
+    ) -> ControlledHandler<S, C, I, P, R2> {
+        ControlledHandler {
+            interaction: self.interaction,
+            store: self.store,
+            clock: self.clock,
+            ids: self.ids,
+            policy: self.policy,
+            revocation,
+        }
+    }
+
+    /// Returns a shared view of the revocation seam.
+    #[must_use]
+    pub const fn revocation(&self) -> &R {
+        &self.revocation
     }
 
     /// Returns the controlled interaction reference.
@@ -74,12 +105,25 @@ where
         )
     }
 
+    /// Decomposes the handler into its host-provided parts including the revocation seam.
+    #[must_use]
+    pub fn into_parts_with_revocation(self) -> (ControlInteractionRef, S, C, I, P, R) {
+        (
+            self.interaction,
+            self.store,
+            self.clock,
+            self.ids,
+            self.policy,
+            self.revocation,
+        )
+    }
+
     /// Creates and durably records an authorization proposal.
     ///
     /// # Errors
     ///
-    /// Returns [`ControlError`] when time, identity, policy, validation, or
-    /// durable insertion fails.
+    /// Returns [`ControlError`] when time, identity, policy, validation,
+    /// revocation, or durable insertion fails.
     pub fn request(
         &mut self,
         input: NormalizedInput,
@@ -98,8 +142,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`ControlError`] when time, policy, validation, durable
-    /// insertion, or exact-match verification fails.
+    /// Returns [`ControlError`] when time, policy, validation, revocation,
+    /// durable insertion, or exact-match verification fails.
     pub fn request_with_id(
         &mut self,
         proposal_id: ProposalId,
@@ -110,6 +154,118 @@ where
         self.insert_new_proposal(proposal_id, input, requested_by, lifetime, true)
     }
 
+    /// Creates or idempotently replays a proposal following the W4/W5/W6 request order:
+    /// key/precondition validation -> `notAppliedFence` -> idempotency lookup ->
+    /// `isRevoked` -> `check_precondition(Plan)` -> `policy.request` -> atomic insert.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControlError`] on invalid keys, null preconditions, fenced keys,
+    /// idempotency conflicts, revocation, precondition failure, policy denial,
+    /// or store failure.
+    pub fn request_with_options<E: ControlledEffect>(
+        &mut self,
+        input: NormalizedInput,
+        requested_by: Actor,
+        lifetime: DurationMillis,
+        options: ControlRequestOptions,
+        effect: &mut E,
+    ) -> Result<ProposalRecord, ControlError> {
+        let resolved_key = resolve_input_idempotency_key(&options, &input)?;
+        let tuple = match &resolved_key {
+            Some(key) => {
+                let tuple = RequestIdempotencyTuple::new(
+                    requested_by.clone(),
+                    self.interaction.interaction_id(),
+                    key.clone(),
+                )?;
+                if self
+                    .store
+                    .is_not_applied_fenced(&tuple)
+                    .map_err(store_error)?
+                {
+                    return Err(ControlError::IdempotencyFenced(
+                        "request idempotency key was permanently fenced after not-applied",
+                    ));
+                }
+                if let Some(existing) = self
+                    .store
+                    .proposal_by_idempotency_key(&tuple)
+                    .map_err(store_error)?
+                {
+                    validate_idempotent_proposal_match(
+                        &existing,
+                        &self.interaction,
+                        &input,
+                        options.preconditions.as_ref(),
+                        options.revocation_key.as_deref(),
+                    )?;
+                    self.check_revoked(existing.revocation_key())?;
+                    self.policy.request(&existing).map_err(policy_error)?;
+                    return Ok(existing);
+                }
+                Some(tuple)
+            }
+            None => None,
+        };
+
+        self.check_revoked(options.revocation_key.as_deref())?;
+        if let Some(preconditions) = &options.preconditions
+            && !effect.check_precondition(&input, preconditions, PreconditionPhase::Plan)?
+        {
+            return Err(ControlError::PreconditionFailed(
+                "precondition failed at plan arrival",
+            ));
+        }
+        let now = self.now()?;
+        let proposal_id = match options.proposal_id {
+            Some(id) => id,
+            None => ProposalId::new(self.next_id(IdKind::Proposal)?)?,
+        };
+        let proposal = ProposalRecord::new_with_metadata(
+            proposal_id,
+            self.interaction.clone(),
+            input,
+            requested_by,
+            now,
+            now.checked_add(lifetime)?,
+            resolved_key.clone(),
+            options.preconditions,
+            options.revocation_key,
+        )?;
+        self.policy.request(&proposal).map_err(policy_error)?;
+        if let Some(tuple) = &tuple
+            && self
+                .store
+                .is_not_applied_fenced(tuple)
+                .map_err(store_error)?
+        {
+            return Err(ControlError::IdempotencyFenced(
+                "request idempotency key was permanently fenced after not-applied",
+            ));
+        }
+        match self
+            .store
+            .insert_proposal_idempotent(proposal.clone())
+            .map_err(store_error)?
+        {
+            StoreInsert::Inserted => Ok(proposal),
+            StoreInsert::Existing(existing) if resolved_key.is_some() => {
+                validate_idempotent_proposal_match(
+                    &existing,
+                    proposal.interaction(),
+                    proposal.input(),
+                    proposal.preconditions(),
+                    proposal.revocation_key(),
+                )?;
+                self.check_revoked(existing.revocation_key())?;
+                self.policy.request(&existing).map_err(policy_error)?;
+                Ok(existing)
+            }
+            StoreInsert::Existing(_) => Err(ControlError::Conflict("proposal id collision")),
+        }
+    }
+
     fn insert_new_proposal(
         &mut self,
         proposal_id: ProposalId,
@@ -118,6 +274,7 @@ where
         lifetime: DurationMillis,
         allow_exact_existing: bool,
     ) -> Result<ProposalRecord, ControlError> {
+        self.check_revoked(None)?;
         let now = self.now()?;
         let proposal = ProposalRecord::new(
             proposal_id,
@@ -146,8 +303,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`ControlError`] when the proposal is absent, mismatched, or
-    /// expired, or when a host stage fails.
+    /// Returns [`ControlError`] when the proposal is absent, mismatched,
+    /// expired, or revoked, or when a host stage fails.
     pub fn approve(
         &mut self,
         proposal_id: &ProposalId,
@@ -158,6 +315,7 @@ where
         let now = self.now()?;
         let proposal = self.load_proposal(proposal_id)?;
         self.validate_proposal(&proposal, now)?;
+        self.check_revoked(proposal.revocation_key())?;
         let expires_at = now.checked_add(lifetime)?.min(proposal.expires_at());
         let approval = ApprovalRecord::new(
             ApprovalId::new(self.next_id(IdKind::Approval)?)?,
@@ -184,8 +342,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`ControlError`] when the approval chain is invalid, denied, or
-    /// expired, or when a host stage fails.
+    /// Returns [`ControlError`] when the approval chain is invalid, denied,
+    /// expired, or revoked, or when a host stage fails.
     pub fn grant(
         &mut self,
         approval_id: &ApprovalId,
@@ -196,6 +354,7 @@ where
         let approval = self.load_approval(approval_id)?;
         let proposal = self.load_proposal(approval.proposal_id())?;
         self.validate_approval(&proposal, &approval, now)?;
+        self.check_revoked(proposal.revocation_key())?;
         if approval.decision() != ApprovalDecision::Approved {
             return Err(ControlError::Denied);
         }
@@ -223,13 +382,20 @@ where
         }
     }
 
-    fn now(&self) -> Result<Timestamp, ControlError> {
+    pub(super) fn check_revoked(&self, key: Option<&str>) -> Result<(), ControlError> {
+        if eval_is_revoked(&self.revocation, key) {
+            return Err(ControlError::Revoked("authority root is revoked"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn now(&self) -> Result<Timestamp, ControlError> {
         self.clock
             .now()
             .map_err(|error| ControlError::Clock(error.to_string()))
     }
 
-    fn next_id(&mut self, kind: IdKind) -> Result<String, ControlError> {
+    pub(super) fn next_id(&mut self, kind: IdKind) -> Result<String, ControlError> {
         self.ids
             .next_id(kind)
             .map_err(|error| ControlError::IdSource(error.to_string()))

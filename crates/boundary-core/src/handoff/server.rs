@@ -1,9 +1,10 @@
 use super::bounds::HandoffLimits;
 use super::protocol::{
-    HandoffError, HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffResult,
-    HandoffValidationIssue, input_is_valid, validate_invocation_with_limits,
+    HandoffError, HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffRequestMeta,
+    HandoffResult, HandoffValidationIssue, input_is_valid, validate_invocation_with_limits,
     validate_outcome_with_limits,
 };
+use crate::control::resolve_request_idempotency_key;
 use crate::lifecycle::{
     Admission, Binding, BindingManifest, InteractionMode, InvocationCertainty,
     PortableInvocationOutcome,
@@ -84,6 +85,31 @@ where
                 HandoffResult::Fault {
                     cause: HandoffFaultCause::InvalidInput,
                     issues: vec![HandoffValidationIssue::invalid_input()],
+                },
+            );
+        }
+        if invocation.mode() == InteractionMode::Request
+            && let Some(idempotency_path) = self
+                .binding
+                .manifest()
+                .actual_program()
+                .interaction(invocation.interaction_id())
+                .and_then(|descriptor| descriptor.contract().idempotency_key())
+            && resolve_request_idempotency_key(
+                invocation
+                    .request_meta()
+                    .and_then(HandoffRequestMeta::idempotency_key),
+                Some(idempotency_path),
+                invocation.input(),
+            )
+            .is_err()
+        {
+            return HandoffOutcome::new(
+                &invocation,
+                InvocationCertainty::NotStarted,
+                HandoffResult::Fault {
+                    cause: HandoffFaultCause::InvalidInvocation,
+                    issues: Vec::new(),
                 },
             );
         }
