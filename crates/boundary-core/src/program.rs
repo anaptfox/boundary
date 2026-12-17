@@ -24,6 +24,7 @@ pub use authority_diff::{
     classify_projection_modes_diff,
 };
 pub use canonical::canonical_json;
+pub(crate) use canonical::hash_json_digest;
 
 /// Parses portable JSON while rejecting duplicate keys and invalid values.
 ///

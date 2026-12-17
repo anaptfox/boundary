@@ -5,7 +5,8 @@
 use std::error::Error;
 
 use super::{
-    ApprovalId, ApprovalRecord, GrantId, GrantRecord, ProposalId, ProposalRecord, Timestamp,
+    ApprovalId, ApprovalRecord, GrantId, GrantRecord, ProposalId, ProposalRecord,
+    RequestIdempotencyTuple, Timestamp,
 };
 
 mod effect;
@@ -13,7 +14,8 @@ mod journal;
 mod policy;
 
 pub use effect::{
-    ApplyFailure, ApplyResult, ControlledEffect, ReconcileContext, Reconciliation, Verification,
+    ApplyFailure, ApplyResult, ControlledEffect, PreconditionPhase, ReconcileContext,
+    Reconciliation, Verification,
 };
 pub use journal::{BeginAttempt, CommitReceipt, ExecutionJournal, LeaseClaim, LeaseRequest};
 pub use policy::{AllowAll, ControlPolicy};
@@ -95,4 +97,34 @@ pub trait AuthorityStore {
 
     /// Loads a grant by id.
     fn grant(&self, id: &GrantId) -> Result<Option<GrantRecord>, Self::Error>;
+
+    /// Looks up a proposal by W5 `(requestedBy, interactionId, idempotencyKey)`.
+    fn proposal_by_idempotency_key(
+        &self,
+        _tuple: &RequestIdempotencyTuple,
+    ) -> Result<Option<ProposalRecord>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Inserts an immutable proposal, indexing its optional request idempotency tuple atomically.
+    fn insert_proposal_idempotent(
+        &mut self,
+        record: ProposalRecord,
+    ) -> Result<StoreInsert<ProposalRecord>, Self::Error> {
+        self.insert_proposal(record)
+    }
+
+    /// Reports whether `(requestedBy, interactionId, idempotencyKey)` is permanently fenced
+    /// by a prior `not-applied` settlement tombstone.
+    fn is_not_applied_fenced(&self, _tuple: &RequestIdempotencyTuple) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
+    /// Permanently records a `notAppliedFence` tombstone for `(requestedBy, interactionId, idempotencyKey)`.
+    fn record_not_applied_fence(
+        &mut self,
+        _tuple: RequestIdempotencyTuple,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }

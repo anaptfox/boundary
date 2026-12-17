@@ -2,16 +2,19 @@ use super::ControlledHandler;
 use crate::control::outcome::{
     journal_uncertain, live_uncertain, map_verification, policy_error, store_error,
 };
+use crate::control::revocation::{ControlRevocation, eval_is_revoked};
 use crate::control::validation::{
-    validate_acquired_lease, validate_attempt, validate_live_lease, validate_receipt,
+    validate_acquired_lease, validate_attempt, validate_attempt_against_grant,
+    validate_grant_chain_structural, validate_live, validate_live_lease, validate_receipt,
     validate_reconcile_attempt,
 };
 use crate::control::{
     Actor, ApplyFailure, ApplyPermit, ApplyResult, AttemptId, AttemptRecord, AuthorityStore,
-    BeginAttempt, ClaimId, Clock, CommitReceipt, ControlError, ControlOutcome, ControlPolicy,
-    ControlledEffect, DurationMillis, ExecutionJournal, GrantId, IdKind, IdSource,
+    BeginAttempt, ClaimId, Clock, CommitReceipt, ControlError, ControlFault, ControlOutcome,
+    ControlPolicy, ControlledEffect, DurationMillis, ExecutionJournal, GrantId, IdKind, IdSource,
     InteractionIdempotencyKey, LeaseClaim, LeaseId, LeaseRecord, LeaseRequest, NormalizedInput,
-    ReceiptId, ReceiptOutcome, ReceiptRecord, ReconcileContext, Reconciliation, Timestamp,
+    PreconditionPhase, ProposalRecord, ReceiptId, ReceiptOutcome, ReceiptRecord, ReconcileContext,
+    Reconciliation, RequestIdempotencyTuple, Timestamp,
 };
 
 struct Claimed {
@@ -20,22 +23,25 @@ struct Claimed {
     lease: LeaseRecord,
 }
 
-impl<S, C, I, P> ControlledHandler<S, C, I, P>
+impl<S, C, I, P, R> ControlledHandler<S, C, I, P, R>
 where
     S: AuthorityStore + ExecutionJournal,
     C: Clock,
     I: IdSource,
     P: ControlPolicy,
+    R: ControlRevocation,
 {
     /// Starts or resumes one idempotent execution.
     ///
     /// A newly created attempt may call `apply` once. An existing attempt is
-    /// routed to reconciliation and can never receive an [`ApplyPermit`].
+    /// routed to reconciliation (bypassing `is_revoked`, `check_precondition`,
+    /// and `policy.preflight`) and can never receive an [`ApplyPermit`].
     ///
     /// # Errors
     ///
-    /// Returns [`ControlError`] before apply for invalid authority or host
-    /// failures. Post-apply uncertainty is returned as [`ControlOutcome`].
+    /// Returns [`ControlError`] before apply for invalid authority, revocation,
+    /// precondition failure, or host failures. Post-apply uncertainty is
+    /// returned as [`ControlOutcome`].
     pub fn execute<E>(
         &mut self,
         grant_id: &GrantId,
@@ -48,57 +54,127 @@ where
         E: ControlledEffect,
     {
         let now = self.now()?;
-        let authorized = self.load_authorized(grant_id, now)?;
+        let grant = self.load_grant(grant_id)?;
+        let approval = self.load_approval(grant.approval_id())?;
+        let proposal = self.load_proposal(grant.proposal_id())?;
+        validate_grant_chain_structural(&self.interaction, &proposal, &approval, &grant)?;
+
+        if let Some(existing) = self
+            .store
+            .attempt_by_key(&self.interaction, &idempotency_key)
+            .map_err(store_error)?
+        {
+            validate_attempt_against_grant(&existing, &grant, &idempotency_key)?;
+            return self.recover(
+                existing,
+                proposal.input().clone(),
+                owner,
+                now,
+                lease_lifetime,
+                effect,
+            );
+        }
+
+        validate_live(now, grant.valid_from(), grant.expires_at())?;
+        self.check_revoked(proposal.revocation_key())?;
         self.policy
-            .execute(
-                &authorized.proposal,
-                &authorized.grant,
-                &owner,
-                &idempotency_key,
-            )
+            .execute(&proposal, &grant, &owner, &idempotency_key)
             .map_err(policy_error)?;
-        let candidate = AttemptRecord::new(
+        if let Some(preconditions) = proposal.preconditions()
+            && !effect.check_precondition(
+                proposal.input(),
+                preconditions,
+                PreconditionPhase::Execute,
+            )?
+        {
+            return Err(ControlError::PreconditionFailed(
+                "precondition failed at execute preflight",
+            ));
+        }
+        self.policy
+            .preflight(&proposal, &grant)
+            .map_err(policy_error)?;
+        let attempt_now = self.now()?;
+        validate_live(attempt_now, grant.valid_from(), grant.expires_at())?;
+        self.check_revoked(proposal.revocation_key())?;
+
+        let candidate = AttemptRecord::new_with_revocation(
             AttemptId::new(self.next_id(IdKind::Attempt)?)?,
             idempotency_key,
-            &authorized.grant,
-            now,
+            &grant,
+            attempt_now,
+            proposal.revocation_key().map(str::to_owned),
         )?;
         match self
             .store
             .begin_attempt(candidate.clone())
             .map_err(store_error)?
         {
-            BeginAttempt::Started(attempt) => {
-                validate_attempt(&attempt, &candidate)?;
-                let receipt_id = ReceiptId::new(self.next_id(IdKind::Receipt)?)?;
-                let attempt_id = attempt.id().clone();
-                let claimed = match self.claim(
-                    attempt,
-                    authorized.proposal.input().clone(),
-                    owner,
-                    now,
-                    lease_lifetime,
-                ) {
-                    Ok(claimed) => claimed,
-                    Err(ControlError::Conflict("live executor")) => {
-                        return Ok(live_uncertain(attempt_id, None));
-                    }
-                    Err(error) => return Err(error),
-                };
-                self.apply_new(&claimed, receipt_id, now, effect)
-            }
+            BeginAttempt::Started(attempt) => self.execute_started_attempt(
+                attempt,
+                &candidate,
+                &proposal,
+                owner,
+                attempt_now,
+                lease_lifetime,
+                effect,
+            ),
             BeginAttempt::Existing(attempt) => {
                 validate_attempt(&attempt, &candidate)?;
                 self.recover(
                     attempt,
-                    authorized.proposal.input().clone(),
+                    proposal.input().clone(),
                     owner,
-                    now,
+                    attempt_now,
                     lease_lifetime,
                     effect,
                 )
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_started_attempt<E: ControlledEffect>(
+        &mut self,
+        attempt: AttemptRecord,
+        candidate: &AttemptRecord,
+        proposal: &ProposalRecord,
+        owner: Actor,
+        attempt_now: Timestamp,
+        lease_lifetime: DurationMillis,
+        effect: &mut E,
+    ) -> Result<ControlOutcome, ControlError> {
+        validate_attempt(&attempt, candidate)?;
+        self.revocation
+            .on_attempt_started(attempt.id(), proposal.revocation_key());
+        let receipt_id = ReceiptId::new(self.next_id(IdKind::Receipt)?)?;
+        let attempt_id = attempt.id().clone();
+        let claimed = match self.claim(
+            attempt,
+            proposal.input().clone(),
+            owner,
+            attempt_now,
+            lease_lifetime,
+        ) {
+            Ok(claimed) => claimed,
+            Err(ControlError::Conflict("live executor")) => {
+                return Ok(live_uncertain(attempt_id, None));
+            }
+            Err(error) => return Err(error),
+        };
+        if !self
+            .now()
+            .is_ok_and(|boundary_now| boundary_now < claimed.lease.expires_at())
+        {
+            return Ok(journal_uncertain(claimed.attempt.id().clone()));
+        }
+        if eval_is_revoked(&self.revocation, proposal.revocation_key()) {
+            let outcome = ReceiptOutcome::NotApplied {
+                fault: ControlFault::internal("revoked", "authority root revoked before apply"),
+            };
+            return self.commit(&claimed, receipt_id, outcome, attempt_now, false, None);
+        }
+        self.apply_new(&claimed, receipt_id, attempt_now, effect)
     }
 
     /// Explicitly recovers an attempt, including after its grant has expired.
@@ -231,7 +307,26 @@ where
             reconciled,
         )?;
         match self.store.commit_receipt(expected, &claimed.lease, receipt) {
-            Ok(CommitReceipt::Committed(record) | CommitReceipt::Existing(record)) => {
+            Ok(CommitReceipt::Committed(record)) => {
+                validate_receipt(&record, &claimed.attempt)?;
+                if matches!(record.outcome(), ReceiptOutcome::NotApplied { .. }) {
+                    if let Ok(proposal) = self.load_proposal(claimed.attempt.proposal_id())
+                        && let Some(key) = proposal.request_idempotency_key()
+                        && let Ok(tuple) = RequestIdempotencyTuple::new(
+                            proposal.requested_by().clone(),
+                            proposal.interaction().interaction_id(),
+                            key,
+                        )
+                    {
+                        let _ = self.store.record_not_applied_fence(tuple);
+                    }
+                    self.revocation.on_attempt_settled(claimed.attempt.id());
+                } else if matches!(record.outcome(), ReceiptOutcome::Completed { .. }) {
+                    self.revocation.on_attempt_settled(claimed.attempt.id());
+                }
+                ControlOutcome::from_receipt(record)
+            }
+            Ok(CommitReceipt::Existing(record)) => {
                 validate_receipt(&record, &claimed.attempt)?;
                 ControlOutcome::from_receipt(record)
             }

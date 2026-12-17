@@ -1,7 +1,19 @@
+use serde_json::Value;
+
+use crate::control::idempotency::json_equals;
 use crate::control::{
     ApplyPermit, AttemptRecord, ControlError, ControlFault, NormalizedInput, ReceiptRecord,
     Timestamp,
 };
+
+/// Lifecycle phase at which host-owned preconditions are evaluated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreconditionPhase {
+    /// Plan / proposal arrival phase.
+    Plan,
+    /// Execute preflight phase (before `policy.preflight` and `begin_attempt`).
+    Execute,
+}
 
 /// Successful application data awaiting independent verification.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,4 +144,34 @@ pub trait ControlledEffect {
         input: &NormalizedInput,
         context: ReconcileContext<'_>,
     ) -> Result<Reconciliation, Self::ReconcileError>;
+
+    /// Optional pure baseline snapshot returned by planning (`plan.baseline`),
+    /// used as the fallback when `check_precondition` is not overridden.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControlError`] when baseline inspection fails.
+    fn plan_baseline(&mut self, _input: &NormalizedInput) -> Result<Option<Value>, ControlError> {
+        Ok(None)
+    }
+
+    /// Evaluates host-owned commit-time preconditions against live host state.
+    ///
+    /// Evaluated at both `PreconditionPhase::Plan` and `PreconditionPhase::Execute`.
+    /// Defaults to comparing [`Self::plan_baseline`] against `preconditions`,
+    /// failing closed (`Ok(false)`) when no baseline is supplied.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ControlError`] when precondition evaluation fails.
+    fn check_precondition(
+        &mut self,
+        input: &NormalizedInput,
+        preconditions: &Value,
+        _phase: PreconditionPhase,
+    ) -> Result<bool, ControlError> {
+        Ok(self
+            .plan_baseline(input)?
+            .is_some_and(|baseline| json_equals(&baseline, preconditions)))
+    }
 }

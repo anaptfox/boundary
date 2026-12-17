@@ -91,7 +91,7 @@ where
             Some(input) => AdmissionInput::Portable(input),
             None => AdmissionInput::Native(&interaction),
         };
-        let live = || !self.binding.is_revoked();
+        let live = || !self.binding.is_revoked_for(context);
         let stage = AtomicUsize::new(0);
         match self
             .binding
@@ -117,7 +117,7 @@ where
                 );
             }
         }
-        if let Err(fault) = self.check_live() {
+        if let Err(fault) = self.check_live(context) {
             return (
                 Err(map_call_preflight(fault)),
                 DispatchSeamDetail::default(),
@@ -150,7 +150,7 @@ where
         if !self.binding.coordinators.is_empty() {
             return self.request_coordinated(context, bound, input).await;
         }
-        let live = || !self.binding.is_revoked();
+        let live = || !self.binding.is_revoked_for(context);
         let stage = AtomicUsize::new(0);
         match self
             .binding
@@ -176,7 +176,7 @@ where
                 );
             }
         }
-        if let Err(fault) = self.check_live() {
+        if let Err(fault) = self.check_live(context) {
             return (
                 Err(map_request_preflight(fault)),
                 DispatchSeamDetail::default(),

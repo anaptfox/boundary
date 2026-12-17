@@ -1,6 +1,5 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use thiserror::Error;
 
 use super::bounds::{HandoffLimits, parse_bounded_json};
 use crate::{ContractDigest, InteractionId};
@@ -10,160 +9,19 @@ use crate::lifecycle::{
     InvocationCertainty, RealizationId,
 };
 
+mod request_meta;
+mod types;
 mod validation;
 
+pub use request_meta::HandoffRequestMeta;
+pub use types::{
+    HandoffDiagnosticCode, HandoffError, HandoffFaultCause, HandoffResult, HandoffValidationIssue,
+};
 use validation::{bounds_failure, invalid_envelope, manifest_interaction, validate_result};
 pub(crate) use validation::{
     input_is_valid, validate_invocation_with_limits, validate_outcome,
     validate_outcome_with_limits, validate_response,
 };
-
-/// Stable public diagnostic category for rejected Handoff data.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum HandoffDiagnosticCode {
-    /// The wire shape or certainty/result law is invalid.
-    InvalidEnvelope,
-    /// The invocation or outcome names another Binding.
-    StaleBinding,
-    /// The invocation or outcome names another Installation.
-    StaleInstallation,
-    /// The interaction is absent from the pinned Binding.
-    InteractionNotExposed,
-    /// The requested mode is absent from the pinned Binding.
-    ModeNotExposed,
-    /// Expected or actual contract identity drifted.
-    StaleContract,
-    /// The exact realization identity drifted.
-    StaleRealization,
-    /// Returned portable data violates a pinned contract.
-    InvalidOutcome,
-    /// Raw wire payload exceeded `max_payload_bytes`.
-    PayloadTooLarge,
-    /// JSON nesting depth exceeded `max_json_depth`.
-    PayloadTooDeep,
-    /// A JSON object or array exceeded `max_container_entries`.
-    PayloadContainerTooWide,
-    /// A JSON string value or object key exceeded `max_string_length`.
-    PayloadStringTooLong,
-    /// Total JSON value nodes exceeded `max_total_nodes`.
-    PayloadTooManyNodes,
-}
-
-/// Sanitized failure from validating untrusted Handoff data.
-#[derive(Clone, Debug, Error, Eq, PartialEq)]
-#[error("Handoff data rejected at {path}: {message}")]
-pub struct HandoffError {
-    code: HandoffDiagnosticCode,
-    path: &'static str,
-    message: &'static str,
-}
-
-impl HandoffError {
-    /// Returns the stable diagnostic category.
-    #[must_use]
-    pub const fn code(&self) -> HandoffDiagnosticCode {
-        self.code
-    }
-
-    /// Returns the stable public path to the rejected field.
-    #[must_use]
-    pub const fn path(&self) -> &'static str {
-        self.path
-    }
-}
-
-/// Stable sanitized fault cause carried by a version 1 outcome.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum HandoffFaultCause {
-    /// Portable input was invalid before execution.
-    InvalidInput,
-    /// The live Binding or Installation was revoked.
-    Revoked,
-    /// Admission could not produce a trusted decision.
-    AdmissionFailed,
-    /// Request creation failed without applying the interaction.
-    RequestFailed,
-    /// A realization returned data outside its contract.
-    InvalidRealizationOutcome,
-    /// A realization failed without exposing its implementation details.
-    RealizationFailed,
-    /// Invocation data was invalid.
-    InvalidInvocation,
-}
-
-/// Portable, non-secret evidence for an invalid input.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HandoffValidationIssue {
-    path: String,
-    message: String,
-}
-
-impl HandoffValidationIssue {
-    pub(super) fn invalid_input() -> Self {
-        Self {
-            path: "invocation.input".to_owned(),
-            message: "input does not match both pinned contracts".to_owned(),
-        }
-    }
-
-    /// Returns the portable validation path.
-    #[must_use]
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-
-    /// Returns the portable validation message.
-    #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-
-    fn is_valid(&self) -> bool {
-        !self.path.trim().is_empty() && !self.message.trim().is_empty()
-    }
-}
-
-/// Exhaustive portable version 1 result.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-#[non_exhaustive]
-pub enum HandoffResult {
-    /// Direct execution returned declared output.
-    Returned {
-        /// Portable value satisfying both pinned output contracts.
-        value: Value,
-    },
-    /// Direct execution returned a declared portable error.
-    DeclaredError {
-        /// Stable definition-owned error code.
-        code: String,
-        /// Native error details; the complete `{ code, details }` value must
-        /// satisfy both pinned error contracts.
-        details: Value,
-    },
-    /// Request mode created public proposal data without applying the interaction.
-    Proposed {
-        /// Public proposal satisfying the pinned request preview schema.
-        proposal: Value,
-    },
-    /// Admission or request policy denied before the interaction began.
-    Denied {
-        /// Stable host-owned denial code.
-        code: String,
-    },
-    /// A sanitized lifecycle or realization failure.
-    Fault {
-        /// Stable sanitized fault cause.
-        cause: HandoffFaultCause,
-        /// Optional portable evidence, valid only for invalid input.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        issues: Vec<HandoffValidationIssue>,
-    },
-}
 
 /// Exact, owned version 1 invocation envelope.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -178,6 +36,8 @@ pub struct HandoffInvocation {
     mode: InteractionMode,
     realization_id: RealizationId,
     input: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_meta: Option<HandoffRequestMeta>,
 }
 
 impl HandoffInvocation {
@@ -194,6 +54,28 @@ impl HandoffInvocation {
     ) -> Result<Self, HandoffError> {
         let interaction = manifest_interaction(manifest, interaction_id, mode)?;
         Ok(Self::from_interaction(manifest, interaction, input))
+    }
+
+    /// Creates a request-mode invocation carrying optional [`HandoffRequestMeta`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HandoffError`] when `mode` is not [`InteractionMode::Request`],
+    /// the interaction/mode is unexposed, or `request_meta` is invalid.
+    pub fn new_with_request_meta(
+        manifest: &BindingManifest,
+        interaction_id: &InteractionId,
+        mode: InteractionMode,
+        input: Value,
+        request_meta: HandoffRequestMeta,
+    ) -> Result<Self, HandoffError> {
+        if mode != InteractionMode::Request {
+            return Err(invalid_envelope("invocation.requestMeta"));
+        }
+        request_meta.validate()?;
+        let mut invocation = Self::new(manifest, interaction_id, mode, input)?;
+        invocation.request_meta = Some(request_meta);
+        Ok(invocation)
     }
 
     /// Parses an untrusted wire invocation from UTF-8 bytes under [`HandoffLimits::DEFAULT`].
@@ -255,6 +137,7 @@ impl HandoffInvocation {
             mode: interaction.mode(),
             realization_id: interaction.realization_id().clone(),
             input,
+            request_meta: None,
         }
     }
 
@@ -262,6 +145,12 @@ impl HandoffInvocation {
     #[must_use]
     pub const fn input(&self) -> &Value {
         &self.input
+    }
+
+    /// Returns optional request-mode metadata (`requestMeta`), if attached.
+    #[must_use]
+    pub const fn request_meta(&self) -> Option<&HandoffRequestMeta> {
+        self.request_meta.as_ref()
     }
 
     /// Returns the selected interaction identifier.
@@ -289,6 +178,11 @@ struct RawInvocation {
     mode: InteractionMode,
     realization_id: RealizationId,
     input: Value,
+    #[serde(
+        default,
+        deserialize_with = "request_meta::deserialize_present_request_meta"
+    )]
+    request_meta: Option<HandoffRequestMeta>,
 }
 
 impl<'de> Deserialize<'de> for HandoffInvocation {
@@ -302,6 +196,11 @@ impl<'de> Deserialize<'de> for HandoffInvocation {
                 "only Handoff protocol version 1 is accepted",
             ));
         }
+        if raw.mode != InteractionMode::Request && raw.request_meta.is_some() {
+            return Err(serde::de::Error::custom(
+                "requestMeta is not permitted on direct invocations",
+            ));
+        }
         Ok(Self {
             version: raw.version,
             binding_digest: raw.binding_digest,
@@ -312,6 +211,7 @@ impl<'de> Deserialize<'de> for HandoffInvocation {
             mode: raw.mode,
             realization_id: raw.realization_id,
             input: raw.input,
+            request_meta: raw.request_meta,
         })
     }
 }

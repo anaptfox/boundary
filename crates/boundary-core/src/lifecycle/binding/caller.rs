@@ -298,7 +298,7 @@ where
         O: Interaction + Sync,
     {
         let start = self.binding.seam_start();
-        if let Err(fault) = self.check_live() {
+        if let Err(fault) = self.check_live(context) {
             self.emit_preflight_miss(fault, start, context).await;
             return Err(map_call_preflight(fault));
         }
@@ -330,7 +330,7 @@ where
         O: Interaction,
     {
         let start = self.binding.seam_start();
-        if let Err(fault) = self.check_live() {
+        if let Err(fault) = self.check_live(context) {
             self.emit_preflight_miss(fault, start, context).await;
             return Err(map_request_preflight(fault));
         }
@@ -347,8 +347,8 @@ where
         result
     }
 
-    fn check_live(&self) -> Result<(), PreflightFault> {
-        if self.binding.is_revoked() {
+    fn check_live(&self, context: &Context) -> Result<(), PreflightFault> {
+        if self.binding.is_revoked_for(context) {
             Err(PreflightFault::Revoked)
         } else {
             Ok(())

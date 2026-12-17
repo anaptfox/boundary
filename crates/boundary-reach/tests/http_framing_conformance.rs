@@ -72,6 +72,9 @@ fn cause_for(name: &str) -> HandoffFaultCause {
         "request-failed" => HandoffFaultCause::RequestFailed,
         "invalid-realization-outcome" => HandoffFaultCause::InvalidRealizationOutcome,
         "realization-failed" => HandoffFaultCause::RealizationFailed,
+        "idempotency-conflict" => HandoffFaultCause::IdempotencyConflict,
+        "idempotency-fenced" => HandoffFaultCause::IdempotencyFenced,
+        "precondition-failed" => HandoffFaultCause::PreconditionFailed,
         other => unreachable!("unknown reviewed fault cause {other:?}"),
     }
 }
@@ -194,6 +197,32 @@ fn the_vector_covers_every_fault_cause_the_protocol_defines() {
     ];
     known.sort();
     assert_eq!(reviewed, known);
+}
+
+#[test]
+fn request_conflict_mappings_from_handoff_rejection_vector_return_409() {
+    let rejection_vector: Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/v1/handoff-rejection.json"
+    ))
+    .expect("handoff-rejection vector parses");
+    let mappings = rejection_vector["requestOutcomeConflictMappings"]
+        .as_array()
+        .expect("requestOutcomeConflictMappings");
+    assert_eq!(mappings.len(), 3);
+    for mapping in mappings {
+        let cause = cause_for(text(mapping, &["outcomeCause"]));
+        let expected = status(&mapping["httpStatus"]);
+        let result = HandoffResult::Fault {
+            cause,
+            issues: Vec::new(),
+        };
+        assert_eq!(
+            status_for_result(&result),
+            expected,
+            "mapping for {}",
+            text(mapping, &["controlErrorCode"])
+        );
+    }
 }
 
 #[test]

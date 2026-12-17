@@ -1,8 +1,8 @@
 use std::error::Error;
 
 use crate::control::{
-    Actor, AttemptId, AttemptRecord, ClaimId, LeaseId, LeaseRecord, ReceiptId, ReceiptRecord,
-    Timestamp,
+    Actor, AttemptId, AttemptRecord, ClaimId, ControlInteractionRef, InteractionIdempotencyKey,
+    LeaseId, LeaseRecord, ReceiptId, ReceiptRecord, Timestamp,
 };
 
 /// Compare-and-swap result for an idempotent attempt.
@@ -123,4 +123,21 @@ pub trait ExecutionJournal {
         lease: &LeaseRecord,
         receipt: ReceiptRecord,
     ) -> Result<CommitReceipt, Self::Error>;
+
+    /// Looks up an existing attempt by `(interaction, idempotency_key)` without mutating state.
+    fn attempt_by_key(
+        &self,
+        _interaction: &ControlInteractionRef,
+        _idempotency_key: &InteractionIdempotencyKey,
+    ) -> Result<Option<AttemptRecord>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Returns all currently in-flight (non-terminal) attempt ids pinned to `revocation_key`.
+    fn in_flight_attempts_for_revocation_key(
+        &self,
+        _revocation_key: &str,
+    ) -> Result<Vec<AttemptId>, Self::Error> {
+        Ok(Vec::new())
+    }
 }

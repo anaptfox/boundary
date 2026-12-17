@@ -16,6 +16,15 @@ pub(crate) fn validate_invocation_with_limits<'a>(
     invocation: &HandoffInvocation,
     limits: HandoffLimits,
 ) -> Result<&'a BoundInteraction, HandoffError> {
+    if let Some(meta) = &invocation.request_meta {
+        if invocation.mode != InteractionMode::Request {
+            return Err(failure(
+                HandoffDiagnosticCode::InvalidEnvelope,
+                "invocation.requestMeta",
+            ));
+        }
+        meta.validate_with_limits(limits)?;
+    }
     guard_untrusted_value(&invocation.input, limits)
         .map_err(|error| bounds_failure(error, "invocation.input"))?;
     validate_pins(
@@ -232,7 +241,10 @@ fn fault_is_legal(
         | HandoffFaultCause::Revoked
         | HandoffFaultCause::AdmissionFailed
         | HandoffFaultCause::InvalidInvocation => certainty == InvocationCertainty::NotStarted,
-        HandoffFaultCause::RequestFailed => {
+        HandoffFaultCause::RequestFailed
+        | HandoffFaultCause::IdempotencyConflict
+        | HandoffFaultCause::IdempotencyFenced
+        | HandoffFaultCause::PreconditionFailed => {
             mode == InteractionMode::Request && certainty == InvocationCertainty::NotStarted
         }
         HandoffFaultCause::InvalidRealizationOutcome => {

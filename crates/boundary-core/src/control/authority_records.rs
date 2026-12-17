@@ -8,6 +8,26 @@ pub struct ProposalRecord {
     requested_by: Actor,
     requested_at: Timestamp,
     expires_at: Timestamp,
+    #[serde(
+        default,
+        rename = "idempotencyKey",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_opt_str"
+    )]
+    request_idempotency_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_opt_non_null"
+    )]
+    preconditions: Option<Value>,
+    #[serde(
+        default,
+        rename = "revocationKey",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_opt_str"
+    )]
+    revocation_key: Option<String>,
 }
 
 impl ProposalRecord {
@@ -19,6 +39,31 @@ impl ProposalRecord {
         requested_at: Timestamp,
         expires_at: Timestamp,
     ) -> Result<Self, ControlError> {
+        Self::new_with_metadata(
+            id,
+            interaction,
+            input,
+            requested_by,
+            requested_at,
+            expires_at,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_metadata(
+        id: ProposalId,
+        interaction: ControlInteractionRef,
+        input: NormalizedInput,
+        requested_by: Actor,
+        requested_at: Timestamp,
+        expires_at: Timestamp,
+        request_idempotency_key: Option<String>,
+        preconditions: Option<Value>,
+        revocation_key: Option<String>,
+    ) -> Result<Self, ControlError> {
         let record = Self {
             id,
             interaction,
@@ -26,6 +71,9 @@ impl ProposalRecord {
             requested_by,
             requested_at,
             expires_at,
+            request_idempotency_key,
+            preconditions,
+            revocation_key,
         };
         record.validate()?;
         Ok(record)
@@ -61,11 +109,35 @@ impl ProposalRecord {
     pub const fn expires_at(&self) -> Timestamp {
         self.expires_at
     }
+    /// Returns the optional journal-private request-level idempotency key.
+    #[must_use]
+    pub fn request_idempotency_key(&self) -> Option<&str> {
+        self.request_idempotency_key.as_deref()
+    }
+    /// Returns the optional journal-private commit-time preconditions.
+    #[must_use]
+    pub const fn preconditions(&self) -> Option<&Value> {
+        self.preconditions.as_ref()
+    }
+    /// Returns the optional journal-private authority-root revocation key.
+    #[must_use]
+    pub fn revocation_key(&self) -> Option<&str> {
+        self.revocation_key.as_deref()
+    }
 
     pub(crate) fn validate(&self) -> Result<(), ControlError> {
         self.interaction.validate()?;
         if self.requested_at >= self.expires_at {
             return Err(ControlError::InvalidValue("proposal time range"));
+        }
+        if let Some(key) = &self.request_idempotency_key {
+            validate_request_idempotency_key(key)?;
+        }
+        if let Some(preconditions) = &self.preconditions {
+            validate_preconditions(preconditions)?;
+        }
+        if let Some(revocation_key) = &self.revocation_key {
+            validate_revocation_key(revocation_key)?;
         }
         Ok(())
     }

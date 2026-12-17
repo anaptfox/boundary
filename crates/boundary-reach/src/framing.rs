@@ -113,8 +113,12 @@ pub fn status_for_result(result: &HandoffResult) -> u16 {
         HandoffResult::Fault { cause, .. } => match cause {
             // Before execution, and the caller can fix it.
             HandoffFaultCause::InvalidInput | HandoffFaultCause::InvalidInvocation => 400,
-            // The pin is stale; the caller should re-handshake rather than retry.
-            HandoffFaultCause::Revoked => 409,
+            // The pin is stale or a request-mode conflict/precondition failed; the caller
+            // should re-handshake or refresh rather than treat it as a generic failure.
+            HandoffFaultCause::Revoked
+            | HandoffFaultCause::IdempotencyConflict
+            | HandoffFaultCause::IdempotencyFenced
+            | HandoffFaultCause::PreconditionFailed => 409,
             // The consequence is unknown and the caller cannot resolve it.
             HandoffFaultCause::AdmissionFailed
             | HandoffFaultCause::RequestFailed

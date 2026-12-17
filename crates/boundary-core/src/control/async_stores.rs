@@ -4,12 +4,15 @@
 
 use std::{convert::Infallible, error::Error, future::Future};
 
+use serde_json::Value;
+
+use super::idempotency::json_equals;
 use super::{
     Actor, AllowAll, ApplyFailure, ApplyPermit, ApplyResult, ApprovalId, ApprovalRecord, AttemptId,
-    AttemptRecord, BeginAttempt, CommitReceipt, ControlFault, GrantId, GrantRecord,
-    InteractionIdempotencyKey, LeaseClaim, LeaseRecord, LeaseRequest, NormalizedInput, ProposalId,
-    ProposalRecord, ReceiptId, ReceiptRecord, ReconcileContext, Reconciliation, StoreInsert,
-    Verification,
+    AttemptRecord, BeginAttempt, CommitReceipt, ControlError, ControlFault, ControlInteractionRef,
+    GrantId, GrantRecord, InteractionIdempotencyKey, LeaseClaim, LeaseRecord, LeaseRequest,
+    NormalizedInput, PreconditionPhase, ProposalId, ProposalRecord, ReceiptId, ReceiptRecord,
+    ReconcileContext, Reconciliation, RequestIdempotencyTuple, StoreInsert, Verification,
 };
 
 /// Asynchronous durable storage for the request, approval, and grant stages.
@@ -55,6 +58,38 @@ pub trait AsyncAuthorityStore {
         &'a self,
         id: &'a GrantId,
     ) -> impl Future<Output = Result<Option<GrantRecord>, Self::Error>> + Send + 'a;
+
+    /// Looks up a proposal by W5 `(requestedBy, interactionId, idempotencyKey)`.
+    fn proposal_by_idempotency_key<'a>(
+        &'a self,
+        _tuple: &'a RequestIdempotencyTuple,
+    ) -> impl Future<Output = Result<Option<ProposalRecord>, Self::Error>> + Send + 'a {
+        std::future::ready(Ok(None))
+    }
+
+    /// Inserts an immutable proposal, indexing its optional request idempotency tuple atomically.
+    fn insert_proposal_idempotent(
+        &mut self,
+        record: ProposalRecord,
+    ) -> impl Future<Output = Result<StoreInsert<ProposalRecord>, Self::Error>> + Send {
+        self.insert_proposal(record)
+    }
+
+    /// Reports whether `(requestedBy, interactionId, idempotencyKey)` is permanently fenced.
+    fn is_not_applied_fenced<'a>(
+        &'a self,
+        _tuple: &'a RequestIdempotencyTuple,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send + 'a {
+        std::future::ready(Ok(false))
+    }
+
+    /// Permanently records a `notAppliedFence` tombstone.
+    fn record_not_applied_fence(
+        &mut self,
+        _tuple: RequestIdempotencyTuple,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        std::future::ready(Ok(()))
+    }
 }
 
 /// Asynchronous durable journal for attempts, fenced leases, and receipts.
@@ -96,6 +131,23 @@ pub trait AsyncExecutionJournal {
         lease: &'a LeaseRecord,
         receipt: ReceiptRecord,
     ) -> impl Future<Output = Result<CommitReceipt, Self::Error>> + Send + 'a;
+
+    /// Looks up an existing attempt by `(interaction, idempotency_key)` without mutating state.
+    fn attempt_by_key<'a>(
+        &'a self,
+        _interaction: &'a ControlInteractionRef,
+        _idempotency_key: &'a InteractionIdempotencyKey,
+    ) -> impl Future<Output = Result<Option<AttemptRecord>, Self::Error>> + Send + 'a {
+        std::future::ready(Ok(None))
+    }
+
+    /// Returns all currently in-flight attempt ids pinned to `revocation_key`.
+    fn in_flight_attempts_for_revocation_key<'a>(
+        &'a self,
+        _revocation_key: &'a str,
+    ) -> impl Future<Output = Result<Vec<AttemptId>, Self::Error>> + Send + 'a {
+        std::future::ready(Ok(Vec::new()))
+    }
 }
 
 /// Asynchronous policy hooks evaluated independently at every control stage.
@@ -132,6 +184,15 @@ pub trait AsyncControlPolicy {
         owner: &'a Actor,
         idempotency_key: &'a InteractionIdempotencyKey,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a;
+
+    /// Evaluates preflight budget/policy checks after `check_precondition` and before `begin_attempt`.
+    fn preflight<'a>(
+        &'a self,
+        _proposal: &'a ProposalRecord,
+        _grant: &'a GrantRecord,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a {
+        std::future::ready(Ok(()))
+    }
 
     /// Evaluates recovery before an expired attempt lease is claimed.
     fn reconcile<'a>(
@@ -218,4 +279,23 @@ pub trait AsyncControlledEffect {
         input: &'a NormalizedInput,
         context: ReconcileContext<'a>,
     ) -> impl Future<Output = Result<Reconciliation, Self::ReconcileError>> + Send + 'a;
+
+    /// Optional pure baseline snapshot returned by planning (`plan.baseline`),
+    /// used as the fallback when `check_precondition` is not overridden.
+    fn plan_baseline(&mut self, _input: &NormalizedInput) -> Result<Option<Value>, ControlError> {
+        Ok(None)
+    }
+
+    /// Evaluates host-owned commit-time preconditions against live host state.
+    fn check_precondition<'a>(
+        &'a mut self,
+        input: &'a NormalizedInput,
+        preconditions: &'a Value,
+        _phase: PreconditionPhase,
+    ) -> impl Future<Output = Result<bool, ControlError>> + Send + 'a {
+        let result = self
+            .plan_baseline(input)
+            .map(|baseline| baseline.is_some_and(|b| json_equals(&b, preconditions)));
+        std::future::ready(result)
+    }
 }

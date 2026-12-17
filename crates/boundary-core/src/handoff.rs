@@ -17,6 +17,6 @@ pub use client::{
 };
 pub use protocol::{
     HandoffDiagnosticCode, HandoffError, HandoffFaultCause, HandoffInvocation, HandoffOutcome,
-    HandoffResult, HandoffValidationIssue,
+    HandoffRequestMeta, HandoffResult, HandoffValidationIssue,
 };
 pub use server::{CheckedHandoff, checked_handoff, checked_handoff_with_limits};

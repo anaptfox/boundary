@@ -5,8 +5,15 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+use super::idempotency::{
+    validate_preconditions, validate_request_idempotency_key, validate_revocation_key,
+};
+use super::receipt_chain::{CONTROL_RECEIPT_DOMAIN, is_sha256_digest};
+use crate::hash_json_digest;
 
 const MAX_TOKEN_BYTES: usize = 256;
 const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -50,6 +57,51 @@ pub enum ControlError {
     /// A staged policy rejected or failed a transition.
     #[error("control policy failed: {0}")]
     Policy(String),
+    /// A request-level idempotency key failed syntax, path, or agreement validation.
+    #[error("invalid request idempotency key: {0}")]
+    InvalidIdempotencyKey(&'static str),
+    /// A host-derived revocation key failed validation.
+    #[error("invalid revocation key: {0}")]
+    InvalidRevocationKey(&'static str),
+    /// Commit-time preconditions were invalid (such as explicit `null`).
+    #[error("invalid control precondition: {0}")]
+    InvalidPrecondition(&'static str),
+    /// A request idempotency key was reused with different input, pins, preconditions, or revocation key.
+    #[error("request idempotency key conflict: {0}")]
+    IdempotencyConflict(&'static str),
+    /// A request idempotency key was permanently fenced after settling to not-applied.
+    #[error("request idempotency key is fenced after not-applied settlement: {0}")]
+    IdempotencyFenced(&'static str),
+    /// Commit-time host preconditions failed at plan arrival or execute preflight.
+    #[error("control precondition failed: {0}")]
+    PreconditionFailed(&'static str),
+    /// Durable control authority was revoked under its authority-root revocation key.
+    #[error("control authority was revoked: {0}")]
+    Revoked(&'static str),
+}
+
+impl ControlError {
+    /// Returns the stable diagnostic code corresponding to this error.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidValue(_) => "CONTROL_INVALID_RECORD",
+            Self::NotFound(_) => "CONTROL_UNKNOWN_RECORD",
+            Self::AuthorityMismatch(_) => "CONTROL_INTEGRITY_MISMATCH",
+            Self::AuthorityExpired { .. } => "CONTROL_EXPIRED_GRANT",
+            Self::Denied | Self::Policy(_) => "CONTROL_POLICY_DENIED",
+            Self::Conflict(_) | Self::Store(_) => "CONTROL_JOURNAL_CONFLICT",
+            Self::Clock(_) => "CONTROL_INVALID_CLOCK",
+            Self::IdSource(_) => "CONTROL_INVALID_ID",
+            Self::InvalidIdempotencyKey(_) => "CONTROL_INVALID_IDEMPOTENCY_KEY",
+            Self::InvalidRevocationKey(_) => "CONTROL_INVALID_REVOCATION_KEY",
+            Self::InvalidPrecondition(_) => "CONTROL_INVALID_PRECONDITION",
+            Self::IdempotencyConflict(_) => "CONTROL_IDEMPOTENCY_CONFLICT",
+            Self::IdempotencyFenced(_) => "CONTROL_IDEMPOTENCY_FENCED",
+            Self::PreconditionFailed(_) => "CONTROL_PRECONDITION_FAILED",
+            Self::Revoked(_) => "CONTROL_REVOKED",
+        }
+    }
 }
 
 fn valid_token(value: &str) -> bool {
@@ -374,6 +426,24 @@ impl<'de> Deserialize<'de> for FenceToken {
     {
         Self::new(u64::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
+}
+
+fn deserialize_present_opt_str<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_present_opt_non_null<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom("preconditions must not be null"));
+    }
+    Ok(Some(value))
 }
 
 include!("authority_records.rs");
