@@ -24,12 +24,24 @@ export type DiagnosticProvenance = Readonly<{
   readonly kind: string;
 }>;
 
+const INSTANCE_COUNTER_SYMBOL = Symbol.for(
+  "@foxworth/boundary/instance-counter",
+);
+
 function createLocalInstanceId(version: string): string {
-  const randomPart =
-    typeof globalThis.crypto?.randomUUID === "function"
-      ? globalThis.crypto.randomUUID().slice(0, 8)
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  return `boundary:${version}:${randomPart}`;
+  let seq = 1;
+  try {
+    const g = globalThis as Record<symbol, unknown>;
+    const prev =
+      typeof g[INSTANCE_COUNTER_SYMBOL] === "number"
+        ? (g[INSTANCE_COUNTER_SYMBOL] as number)
+        : 0;
+    seq = prev + 1;
+    g[INSTANCE_COUNTER_SYMBOL] = seq;
+  } catch {
+    // Restricted globalThis; fall back to 1.
+  }
+  return `boundary:${version}:${seq}`;
 }
 
 export const LOCAL_INSTANCE_ID = createLocalInstanceId(LOCAL_BOUNDARY_VERSION);
