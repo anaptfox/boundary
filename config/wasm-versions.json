@@ -3,8 +3,8 @@
   "version": 1,
   "resolvedOn": "2026-11-28",
   "rust": {
-    "wasmtime": "51.0.0",
-    "$wasmtimeNote": "Requires Rust 1.97.0. The composition and binary tiers follow this runtime minimum; the pure tier remains at Rust 1.88.",
+    "wasmtime": "52.0.0",
+    "$wasmtimeNote": "Requires Rust 1.98.0. The composition and binary tiers follow this runtime minimum; the pure tier remains at Rust 1.88.",
     "witBindgen": "0.63.0",
     "targets": [
       "wasm32-unknown-unknown",

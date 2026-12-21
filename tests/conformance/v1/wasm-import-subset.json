@@ -17,7 +17,7 @@
     {
       "name": "component-argument-retains-the-declared-exported-type",
       "component": "component-argument-imports",
-      "rustLoadRefusal": "unsupported type export",
+      "rustLoadRefusal": "missing expected export `extra`",
       "provided": ["images"],
       "required": ["derived#allowed"],
       "expected": {
@@ -30,6 +30,7 @@
     {
       "name": "export-ascription-narrows-the-aliased-type",
       "component": "ascribed-alias-imports",
+      "rustLoadRefusal": "ascribed type of export is not compatible",
       "provided": ["images"],
       "required": ["derived#allowed"],
       "expected": {
@@ -54,7 +55,7 @@
     {
       "name": "instantiated-type-alias-preserves-the-wider-argument",
       "component": "instantiated-alias-imports",
-      "rustLoadRefusal": "unsupported type export",
+      "rustLoadRefusal": "type mismatch for import `shape`",
       "provided": ["images"],
       "required": ["derived#allowed", "derived#extra"],
       "expected": {

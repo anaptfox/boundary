@@ -14,7 +14,7 @@ Use the Node version in `.node-version`, the pnpm version in `package.json`,
 and the Rust toolchain and components in `rust-toolchain.toml`. `just install`
 installs the workspace dependencies. CI
 uses `pnpm install --frozen-lockfile`. The pure Rust libraries support 1.88.0;
-the composition libraries and CLI require 1.97.0 for Wasmtime 51. CI runs the
+the composition libraries and CLI require 1.98.0 for Wasmtime 52. CI runs the
 whole repository at the composition minimum and checks the pure tier separately
 at 1.88.0.
 

@@ -227,9 +227,9 @@ fn resolve_interaction(
             Some(InteractionMode::Request) => " in request mode",
             None => "",
         };
-        let in_binding = requested_binding
-            .map(|binding| format!(" in requested Binding {binding}"))
-            .unwrap_or_default();
+        let in_binding = requested_binding.map_or_else(String::new, |binding| {
+            format!(" in requested Binding {binding}")
+        });
         return Err(if fetch_failures.is_empty() {
             format!(
                 "no reachable binding exposes interaction {interaction_id_raw:?}{in_mode}{in_binding}"
