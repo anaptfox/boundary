@@ -19,6 +19,9 @@
     ".": "./src/index.ts",
     "./package.json": "./package.json"
   },
+  "devDependencies": {
+    "@foxworth/boundary": "workspace:*"
+  },
   "peerDependencies": {
     "@foxworth/boundary": "0.3.0"
   },

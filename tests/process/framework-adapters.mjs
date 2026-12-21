@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Miniflare } from "miniflare";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { build } from "vite";
 import { RELEASE_FAMILY } from "../../scripts/build/sdk.ts";
 
@@ -61,6 +61,7 @@ function installHarnessModules() {
   for (const [name, source] of [
     ["vite", path.join(workspaceRoot, "node_modules/vite")],
     ["hono", path.join(workspaceRoot, "node_modules/hono")],
+    ["hono4", path.join(workspaceRoot, "node_modules/hono4")],
     ["next", path.join(workspaceRoot, "node_modules/next")],
     ["react", path.join(workspaceRoot, "node_modules/react")],
     ["react-dom", path.join(workspaceRoot, "node_modules/react-dom")],
@@ -80,10 +81,10 @@ function write(relative, source) {
   return file;
 }
 
-async function smokeHono() {
+async function smokeHono(name) {
   const file = write(
-    "hono-smoke.mjs",
-    `import { Hono } from "hono";
+    `${name}-smoke.mjs`,
+    `import { Hono } from "${name}";
 import { mountProjection } from "@foxworth/boundary/frameworks/hono";
 const app = new Hono();
 app.use("/boundary/*", mountProjection(async request =>
@@ -139,12 +140,12 @@ export default {
       rollupOptions: { output: { entryFileNames: "worker.mjs" } },
     },
   });
-  const miniflare = new Miniflare({
+  const miniflare = new Miniflare(convertV4MiniflareOptions({
     compatibilityDate: "2025-07-18",
     durableObjects: { PROJECTION: "ProjectionObject" },
     modules: true,
     script: readFileSync(path.join(output, "worker.mjs"), "utf8"),
-  });
+  }));
   try {
     const worker = await miniflare.dispatchFetch(
       "https://example.test/boundary/worker",
@@ -253,7 +254,8 @@ try {
 try {
   installHarnessModules();
   if (mode === "build") {
-    await smokeHono();
+    await smokeHono("hono4");
+    await smokeHono("hono");
     await smokeCloudflare();
     smokeNextBuild();
     console.log("framework smoke: Hono, Cloudflare Worker/DO, and Next build passed");

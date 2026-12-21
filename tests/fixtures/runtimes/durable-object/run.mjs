@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { build } from "vite";
-import { Miniflare } from "miniflare";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "boundary-do-native-"));
@@ -76,14 +76,14 @@ async function bundle(name, entry) {
 }
 
 function miniflare(script, deploymentId) {
-  return new Miniflare({
+  return new Miniflare(convertV4MiniflareOptions({
     bindings: { DEPLOYMENT_ID: deploymentId },
     compatibilityDate: "2025-07-18",
     durableObjects: { WORKSPACE: { className: "Workspace", useSQLite: true } },
-    durableObjectsPersist: persistence,
+    resourcePersistencePath: persistence,
     modules: true,
     script,
-  });
+  }));
 }
 
 async function request(instance, suffix, options = {}, workspaceId = "acme") {

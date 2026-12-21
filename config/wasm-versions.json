@@ -14,7 +14,7 @@
   "cli": {
     "wasmTools": "1.263.0",
     "witBindgenCli": "0.63.0",
-    "jco": "1.42.0",
+    "jco": "1.44.0",
     "componentizePy": "0.25.1",
     "cargoComponent": "0.21.1"
   },

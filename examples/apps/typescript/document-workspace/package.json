@@ -7,7 +7,7 @@
     "@ai-sdk/openai-compatible": "^3.0.96",
     "@base-ui/react": "^1.9.0",
     "@foxworth/boundary": "workspace:*",
-    "@modelcontextprotocol/server": "^2.4.0",
+    "@modelcontextprotocol/server": "^2.6.0",
     "@tiptap/core": "3.35.1",
     "@tiptap/markdown": "3.35.1",
     "@tiptap/pm": "^3.35.1",
