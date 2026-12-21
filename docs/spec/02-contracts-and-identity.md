@@ -76,11 +76,14 @@ otherwise it MUST retain the original template. Reviewed cases live in
 
 A contract MAY declare `idempotencyKey` and `compensates` traits. These are
 declarations of intended algebraic behavior, not proofs that an implementation
-is idempotent or that compensation restores prior state. When absent, each trait
-MUST be omitted from version 1 canonical contract JSON. Compatibility is
-directional: an actual contract MUST preserve every trait required by the
-expected contract, while adding a trait does not make a narrower expected
-contract incompatible. Reviewed cases live in
+is idempotent or that compensation restores prior state. In request mode, when
+the actual contract declares `idempotencyKey`, Control automatically extracts
+that dotted input path as the request idempotency key (see
+[section 3](./03-control-and-recovery.md#caller-idempotency-and-not-applied-fencing)).
+When absent, each trait MUST be omitted from version 1 canonical contract JSON.
+Compatibility is directional: an actual contract MUST preserve every trait
+required by the expected contract, while adding a trait does not make a narrower
+expected contract incompatible. Reviewed cases live in
 `tests/conformance/v1/contract-traits.json`.
 
 An atomic Binding MAY use that judgment. When it does, it MUST pin both expected

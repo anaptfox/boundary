@@ -1,6 +1,6 @@
 {
   "name": "@foxworth/boundary",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Typed, host-owned interfaces for narrow and accountable interaction",
   "license": "Apache-2.0",
   "author": "Taron Foxworth",
@@ -43,12 +43,12 @@
     "./mcp": "./callers/mcp/index.ts",
     "./observations": "./core/host/observations/index.ts",
     "./plan": "./core/plan/index.ts",
-    "./plugin": "./guests/plugin/index.ts",
     "./program": "./core/program/index.ts",
     "./program/zod": "./core/program/zod.ts",
     "./reach": "./discovery/reach/index.ts",
     "./react": "./callers/react/index.ts",
     "./testing": "./core/testing/index.ts",
+    "./waist": "./adapters/waist/index.ts",
     "./webmcp": "./callers/webmcp/index.ts",
     "./yjs": "./adapters/yjs/index.ts",
     "./package.json": "./package.json",
@@ -61,11 +61,10 @@
   },
   "peerDependencies": {
     "@automerge/automerge": "^3.5.0",
-    "@bytecodealliance/jco": "^1.37.0",
     "@modelcontextprotocol/server": "^2.3.1",
     "@trpc/server": "^11.18.0",
     "electron": ">=33.0.0",
-    "hono": "^4.0.0",
+    "hono": "^4.0.0 || ^5.0.0",
     "react": "^19.0.0",
     "vite": "^8.0.0",
     "yjs": "^13.6.33",
@@ -93,9 +92,6 @@
     "electron": {
       "optional": true
     },
-    "@bytecodealliance/jco": {
-      "optional": true
-    },
     "yjs": {
       "optional": true
     },
@@ -107,11 +103,13 @@
     "**/*.css"
   ],
   "devDependencies": {
-    "@bytecodealliance/jco": "1.42.0",
-    "@cloudflare/workers-types": "^5.20261128.1",
+    "@automerge/automerge": "3.6.0",
+    "hono": "5.0.3",
+    "@bytecodealliance/jco": "1.44.0",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@modelcontextprotocol/server": "^2.6.0",
     "@noble/hashes": "^2.4.0",
-    "electron": "^45.5.0",
-    "webmcp-types": "0.2.0"
+    "electron": "^45.5.0"
   },
   "publishConfig": {
     "access": "public",
@@ -157,15 +155,12 @@
       "./mcp": "./dist/mcp.js",
       "./observations": "./dist/observations.js",
       "./plan": "./dist/plan.js",
-      "./plugin": {
-        "types": "./dist/plugin.d.ts",
-        "node": "./dist/plugin.js"
-      },
       "./program": "./dist/program.js",
       "./program/zod": "./dist/program/zod.js",
       "./reach": "./dist/reach.js",
       "./react": "./dist/react.js",
       "./testing": "./dist/testing.js",
+      "./waist": "./dist/waist.js",
       "./webmcp": "./dist/webmcp.js",
       "./yjs": "./dist/yjs.js",
       "./package.json": "./package.json",

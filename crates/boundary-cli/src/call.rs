@@ -20,7 +20,7 @@ use boundary_reach::{ReachRecord, Transport, invoke};
 use serde_json::Value;
 
 use crate::discovery::{inspect_record, reachable_records};
-use crate::{describe, socket_from_env_or_default};
+use crate::{describe, flag_value, socket_flag, socket_from_env_or_default};
 
 /// Runs `boundary call <interactionId> [--input JSON] [--socket PATH]`.
 pub(crate) fn run(arguments: &[String]) -> Result<ExitCode, String> {
@@ -108,13 +108,14 @@ fn parse_arguments(arguments: &[String]) -> Result<Option<ParsedArguments>, Stri
                 index += 1;
             }
             "--binding" => {
-                if binding.is_some() {
-                    return Err("--binding may only be supplied once".to_owned());
-                }
-                let value = arguments
-                    .get(index + 1)
-                    .filter(|value| !value.starts_with('-'))
-                    .ok_or_else(|| "--binding needs a digest".to_owned())?;
+                let value = flag_value(
+                    binding.as_ref(),
+                    "--binding",
+                    arguments,
+                    index,
+                    |value| !value.starts_with('-'),
+                    "a digest",
+                )?;
                 binding = Some(
                     BindingDigest::parse(value)
                         .map_err(|error| format!("--binding is invalid: {error}"))?,
@@ -122,34 +123,31 @@ fn parse_arguments(arguments: &[String]) -> Result<Option<ParsedArguments>, Stri
                 index += 2;
             }
             "--input" => {
-                if input.is_some() {
-                    return Err("--input may only be supplied once".to_owned());
-                }
-                let value = arguments
-                    .get(index + 1)
-                    .ok_or_else(|| "--input needs a JSON value".to_owned())?;
-                input = Some(value.clone());
+                let value = flag_value(
+                    input.as_ref(),
+                    "--input",
+                    arguments,
+                    index,
+                    |_| true,
+                    "a JSON value",
+                )?;
+                input = Some(value.to_owned());
                 index += 2;
             }
             "--socket" => {
-                if socket.is_some() {
-                    return Err("--socket may only be supplied once".to_owned());
-                }
-                let value = arguments
-                    .get(index + 1)
-                    .filter(|value| !value.trim().is_empty() && !value.starts_with('-'))
-                    .ok_or_else(|| "--socket needs a path".to_owned())?;
-                socket = Some(PathBuf::from(value));
+                socket = Some(socket_flag(socket.as_ref(), arguments, index)?);
                 index += 2;
             }
             "--mode" => {
-                if mode.is_some() {
-                    return Err("--mode may only be supplied once".to_owned());
-                }
-                let value = arguments
-                    .get(index + 1)
-                    .ok_or_else(|| "--mode needs `direct` or `request`".to_owned())?;
-                mode = Some(match value.as_str() {
+                let value = flag_value(
+                    mode.as_ref(),
+                    "--mode",
+                    arguments,
+                    index,
+                    |_| true,
+                    "`direct` or `request`",
+                )?;
+                mode = Some(match value {
                     "direct" => InteractionMode::Direct,
                     "request" => InteractionMode::Request,
                     other => {
@@ -229,9 +227,9 @@ fn resolve_interaction(
             Some(InteractionMode::Request) => " in request mode",
             None => "",
         };
-        let in_binding = requested_binding
-            .map(|binding| format!(" in requested Binding {binding}"))
-            .unwrap_or_default();
+        let in_binding = requested_binding.map_or_else(String::new, |binding| {
+            format!(" in requested Binding {binding}")
+        });
         return Err(if fetch_failures.is_empty() {
             format!(
                 "no reachable binding exposes interaction {interaction_id_raw:?}{in_mode}{in_binding}"

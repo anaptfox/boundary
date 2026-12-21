@@ -33,6 +33,25 @@ pub(super) fn accepts_every(
     )
 }
 
+pub(super) fn ast_accepts_every(
+    wider: &SchemaAst,
+    narrower: &SchemaAst,
+    path: &str,
+    ignore_extra_properties: bool,
+) -> bool {
+    accepts_ast(
+        wider,
+        narrower,
+        path,
+        if ignore_extra_properties {
+            ExtraProperties::Ignore
+        } else {
+            ExtraProperties::Reject
+        },
+    )
+    .is_compatible()
+}
+
 fn accepts_ast(
     wider: &SchemaAst,
     narrower: &SchemaAst,

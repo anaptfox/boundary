@@ -10,7 +10,7 @@ usually a WebAssembly component; the component is the artifact format and a
 guest is the runtime instance created from it. Neither one becomes the source
 of interaction meaning or authority.
 
-`@foxworth/boundary/plugin` is a subpath in the public SDK candidate. The
+TypeScript hosts use the separate `@foxworth/sigil-component` package. The
 independent `boundary-plugin` Rust crate remains workspace-private. The examples below describe the checked-in APIs;
 they are not a publication or support promise.
 
@@ -56,7 +56,7 @@ them through the chosen profile.
 
 ## TypeScript
 
-`@foxworth/boundary/plugin` exports the WIT projector, host imports, inspection, and
+`@foxworth/sigil-component` exports the WIT projector, host imports, inspection, and
 loader:
 
 Assume `program` is the host's existing Program and `componentBytes` is the
@@ -69,7 +69,7 @@ import {
   inspectPlugin,
   loadPlugin,
   projectWit,
-} from "@foxworth/boundary/plugin";
+} from "@foxworth/sigil-component";
 import { createHash } from "node:crypto";
 
 const wit = projectWit(program);
@@ -283,16 +283,6 @@ total RSS bounds or WebAssembly fuel and linear-memory limits. Calls for one
 artifact are serialized. A queued timeout is `not-started`; a dispatched
 timeout is `unknown` and terminates the worker, invalidating bindings for that
 artifact. Calls are not retried automatically.
-
-The opt-in plugin benchmark is:
-
-```console
-pnpm exec vitest run --config config/vitest.perf.config.ts tests/typescript/perf/plugin.bench.ts
-```
-
-It records preparation, compilation, instantiation, invocation, and total
-wall-time measurements, plus payload size, event-loop delay, and RSS deltas.
-RSS is a sampled delta, not a peak-memory measurement.
 
 Digests establish artifact and authority identity. They do not establish that a
 plugin produces correct domain results or that two implementations behave the

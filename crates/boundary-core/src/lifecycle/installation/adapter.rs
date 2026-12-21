@@ -11,41 +11,16 @@ use thiserror::Error;
 
 use super::super::{CompiledInteraction, ErasedInteraction, RealizationId};
 use super::RequestIdentity;
+use crate::handoff::HandoffRequestMeta;
 use crate::{
     DeclaredErrorCodec, Handler, Interaction, InteractionDescriptor, PortableFault, WireCodec,
-    canonical_json,
 };
 
+mod request;
+use request::BoundRequest;
+pub use request::{RequestCapability, RequestCapabilityFault};
+
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// Public failure returned by a request realization.
-#[derive(Clone, Debug, Error, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum RequestCapabilityFault {
-    /// Host policy rejected the request.
-    #[error("request denied: {code}")]
-    Denied {
-        /// Stable host-owned denial code.
-        code: String,
-    },
-    /// Request creation failed without exposing implementation details.
-    #[error("request capability unavailable")]
-    Unavailable,
-}
-
-/// A typed capability that creates a request without applying the interaction.
-pub trait RequestCapability<O, Context = ()>: Send + Sync + 'static
-where
-    O: Interaction,
-    Context: Sync + ?Sized,
-{
-    /// Creates portable public request data.
-    fn request<'a>(
-        &'a self,
-        context: &'a Context,
-        interaction: O,
-    ) -> impl Future<Output = Result<Value, RequestCapabilityFault>> + Send + 'a;
-}
 
 /// One native-dispatch invocation with its exact compiled contract.
 pub struct NativeDispatchRequest<'a, Context: Sync + ?Sized> {
@@ -164,12 +139,17 @@ pub(in crate::lifecycle) trait DynamicRequest<C: Sync + ?Sized>:
         &'a self,
         context: &'a C,
         input: Value,
+        request_meta: Option<&'a HandoffRequestMeta>,
     ) -> BoxFuture<'a, Result<Value, InstallationRequestFault>>;
 }
 
 pub(in crate::lifecycle) enum InstallationRequestFault {
     InvalidInput,
     Denied(String),
+    IdempotencyConflict,
+    IdempotencyFenced,
+    PreconditionFailed,
+    Revoked,
     Unknown,
 }
 
@@ -228,41 +208,6 @@ where
                 }
                 Err(error) => Ok(InstallationOutcome::Declared(Box::new(error))),
             }
-        })
-    }
-}
-
-struct BoundRequest<O, C: Sync + ?Sized, H> {
-    handler: H,
-    _marker: PhantomData<fn(O, &C)>,
-}
-
-impl<O, C, H> DynamicRequest<C> for BoundRequest<O, C, H>
-where
-    O: Interaction,
-    C: Sync + ?Sized,
-    H: RequestCapability<O, C>,
-{
-    fn request<'a>(
-        &'a self,
-        context: &'a C,
-        input: Value,
-    ) -> BoxFuture<'a, Result<Value, InstallationRequestFault>> {
-        Box::pin(async move {
-            let interaction =
-                O::InputCodec::decode(input).map_err(|_| InstallationRequestFault::InvalidInput)?;
-            let proposal = self
-                .handler
-                .request(context, interaction)
-                .await
-                .map_err(|error| match error {
-                    RequestCapabilityFault::Denied { code } => {
-                        InstallationRequestFault::Denied(code)
-                    }
-                    RequestCapabilityFault::Unavailable => InstallationRequestFault::Unknown,
-                })?;
-            canonical_json(&proposal).map_err(|_| InstallationRequestFault::Unknown)?;
-            Ok(proposal)
         })
     }
 }

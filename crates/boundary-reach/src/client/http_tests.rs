@@ -375,13 +375,14 @@ fn tls_server() -> (u16, RootCerts, thread::JoinHandle<bool>) {
         let (tcp, _) = listener.accept().expect("accept TLS");
         tcp.set_read_timeout(Some(Duration::from_secs(5)))
             .expect("timeout");
-        let config =
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .expect("TLS versions")
-                .with_no_client_auth()
-                .with_single_cert(vec![cert_der], key)
-                .expect("TLS server config");
+        let config = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("TLS versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key)
+        .expect("TLS server config");
         let connection = ServerConnection::new(Arc::new(config)).expect("TLS server connection");
         let mut tls = StreamOwned::new(connection, tcp);
         while tls.conn.is_handshaking() {

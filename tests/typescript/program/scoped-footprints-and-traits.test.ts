@@ -14,7 +14,9 @@ import {
   resolveFootprints,
   scopedObservationFootprints,
   validateFootprint,
+  validateFootprintPlaceholders,
   type InteractionContract,
+  type JsonSchema,
   type JsonValue,
 } from "../../../packages/core/program/index";
 
@@ -28,6 +30,16 @@ describe("scoped footprints and declared contract traits", () => {
     for (const value of vectors.invalid) expect(() => validateFootprint(value)).toThrow(ProgramError);
     for (const test of vectors.subsumption) expect(footprintSubsumes(test.expected, test.offered), test.expected).toBe(test.subsumes);
     for (const test of vectors.resolution) expect(resolveFootprints(test.templates, test.input as JsonValue)).toEqual(test.expectedResolved);
+    for (const test of vectors.resolutionErrors) {
+      expect(() => resolveFootprints(test.templates, test.input as JsonValue), test.name).toThrow(ProgramError);
+    }
+    for (const check of vectors.compilePlaceholderChecks) {
+      if (check.valid) {
+        expect(() => validateFootprintPlaceholders(check.templates, check.inputSchema as JsonSchema), check.name).not.toThrow();
+      } else {
+        expect(() => validateFootprintPlaceholders(check.templates, check.inputSchema as JsonSchema), check.name).toThrow(ProgramError);
+      }
+    }
     expect(scopedObservationFootprints(["docs:{input.id}"], [], { id: "d1" })).toEqual({ scopedReads: ["docs:d1"] });
   });
 

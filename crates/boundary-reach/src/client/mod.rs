@@ -19,11 +19,13 @@ mod unix;
 
 use std::time::Duration;
 
-use boundary_core::handoff::{HandoffInvocation, HandoffOutcome};
+use boundary_core::handoff::{
+    HandoffInvocation, HandoffOutcome, HandoffTransport, HandoffTransportError, TransportFault,
+};
 use boundary_core::lifecycle::BindingManifest;
 
 use crate::framing::{
-    REQUEST_CONTENT_TYPE, RESPONSE_CONTENT_TYPE, Rejection, Route, manifest_etag,
+    REQUEST_CONTENT_TYPE, RESPONSE_CONTENT_TYPE, Rejection, RejectionKind, Route, manifest_etag,
 };
 use crate::record::Transport;
 use http::{HttpResponse, Target};
@@ -106,6 +108,50 @@ pub enum ClientError {
     },
 }
 
+impl ClientError {
+    /// Converts this HTTP/Unix client error into a transport-neutral
+    /// [`HandoffTransportError`].
+    ///
+    /// Validated `protocol` rejections remain `Rejected` (`NotStarted`);
+    /// `internal` rejections and I/O or framing failures remain
+    /// `Transport(TransportFault)` (`Unknown`).
+    #[must_use]
+    pub fn to_handoff_transport_error(&self) -> HandoffTransportError {
+        match self {
+            Self::Rejected { rejection, .. } => rejection.to_handoff_transport_error(),
+            Self::UnsupportedScheme { .. }
+            | Self::InvalidAddress { .. }
+            | Self::Io { .. }
+            | Self::InvalidBody { .. }
+            | Self::InvalidManifest { .. }
+            | Self::EtagMismatch { .. }
+            | Self::Unrecognized { .. } => HandoffTransportError::Transport(TransportFault),
+        }
+    }
+}
+
+impl From<&ClientError> for HandoffTransportError {
+    fn from(error: &ClientError) -> Self {
+        error.to_handoff_transport_error()
+    }
+}
+
+impl From<ClientError> for HandoffTransportError {
+    fn from(error: ClientError) -> Self {
+        error.to_handoff_transport_error()
+    }
+}
+
+impl HandoffTransport for Transport {
+    fn invoke(
+        &self,
+        invocation: HandoffInvocation,
+    ) -> impl std::future::Future<Output = Result<HandoffOutcome, HandoffTransportError>> + Send + '_
+    {
+        std::future::ready(invoke(self, &invocation).map_err(HandoffTransportError::from))
+    }
+}
+
 /// Fetches the version 1 Binding manifest from `{base}/manifest`.
 ///
 /// Checks that a returned `etag` header, if present, matches the fetched
@@ -175,11 +221,18 @@ pub fn invoke(
 
 fn reject_or_unrecognized(address: &str, response: &HttpResponse) -> ClientError {
     match serde_json::from_slice::<Rejection>(&response.body) {
-        Ok(rejection) => ClientError::Rejected {
-            address: address.to_owned(),
-            rejection: Box::new(rejection),
-        },
-        Err(_) => ClientError::Unrecognized {
+        Ok(rejection)
+            if (rejection.to_protocol_rejection().is_some()
+                && matches!(response.status, 400 | 401 | 403 | 404 | 409 | 413 | 429))
+                || (matches!(rejection.error.kind, RejectionKind::Internal)
+                    && response.status == 500) =>
+        {
+            ClientError::Rejected {
+                address: address.to_owned(),
+                rejection: Box::new(rejection),
+            }
+        }
+        _ => ClientError::Unrecognized {
             address: address.to_owned(),
             status: response.status,
         },

@@ -11,7 +11,12 @@ support commitment. Pin the exact package snapshot when trying them. This
 status applies to Boundary's adapters, not to Yjs or Automerge themselves.
 See [availability and support](../concepts/current-status.md#experimental-integrations).
 
-Import these adapters through `/yjs` or `/automerge`.
+Existing Boundary consumers can keep importing `/yjs` or `/automerge`.
+For applications using Float, use `@foxworth/float/automerge` for new
+Automerge integrations. Keep the collection basis as the write precondition.
+Pending history can change the basis while visible data and heads stay
+unchanged. Signing a new document with equivalent JSON creates a different
+history. Keep existing documents on their original history.
 
 Boundary has optional TypeScript subpaths for reading one captured version of a
 Yjs or Automerge document. Capture is synchronous. Each later `read(project)`
@@ -44,6 +49,14 @@ Boundary normalizes and freezes the returned projection. A projector can mutate
 its temporary document without changing the original or a later read of the
 capture. An asynchronous projector keeps its own temporary document until its
 promise settles.
+
+> [!CAUTION]
+> **Read Monotonicity (`W7`):** `captureAutomerge(doc).encode()` and
+> `captureYjs(doc).encode()` (when Yjs is created with `gc: false`) export raw
+> CRDT history — **including deleted secret fields**. Hosts MUST project public
+> state via `captured.read(projectPublic)` into a clean public-only document or
+> snapshot before syncing across trust boundaries; revoking keys or Bindings
+> later never unlearns already-synced data.
 
 ## Yjs — `@foxworth/boundary/yjs`
 
@@ -94,6 +107,30 @@ Neither version marker proves authorship, acceptance, freshness against a live
 document, or application validity. The host owns identity, schemas, policy,
 candidate IDs, candidate storage, and decisions to accept or persist a
 projection.
+
+### Published, signed Automerge history
+
+For an attested document, use the experimental `captureAttestedAutomerge`
+with Automerge 3.6 or newer. The host supplies a receiver author, a valid
+Ed25519 public key in Automerge's hex format. It retains its signing keys.
+
+```ts
+import { captureAttestedAutomerge } from "@foxworth/boundary/automerge";
+
+const snapshot = captureAttestedAutomerge(signedDoc, { receiverAuthor });
+const count = await snapshot.read(doc => doc.items.length);
+```
+
+Capture throws synchronously for ordinary documents, unpublished local edits
+and unsupported historical forks. It reloads signed bytes in attested mode
+and checks that the heads match before returning. Each read opens a fresh
+attested document. To reopen encoded bytes outside Boundary, pass
+`{ attested: true, author: receiverAuthor }` to `Automerge.load`.
+
+Automerge verifies signatures. The host still decides which authors to trust
+and whether the snapshot is current enough for the operation. Never retry a
+failed signed capture with the plain adapter. Pending edits must be published
+by the host before capture.
 
 ## Synchronization and storage stay with the host
 

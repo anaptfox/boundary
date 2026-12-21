@@ -4,16 +4,27 @@
 
 //! Local, opt-in baseline timings for boundary-core public hot paths.
 
-use std::{env, fs, process, time::Instant};
+use std::{
+    env, fs, process,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
 
 use boundary_core::{
     ChangeFootprint, ChangesState, Handler, Interaction, JsonCodec, PortableFault, PortableSchema,
-    handoff::{HandoffInvocation, HandoffResult, checked_handoff},
+    handoff::{
+        HandoffBoundsError, HandoffInvocation, HandoffLimits, HandoffResult, checked_handoff,
+        parse_bounded_json,
+    },
     interaction_id,
     lifecycle::{
         Admission, AdmissionDecision, AdmissionRequest, BindResult, InstallationId,
-        InteractionMode, ProjectionHandle, ProjectionModes, RealizationId, admit_all, bind,
-        compile_interaction, direct_realization, install, project, select,
+        InteractionMode, ProjectionHandle, ProjectionModes, RealizationId, SeamFact, SeamTap,
+        TrustTier, admit_all, bind, compile_interaction, direct_realization, install, project,
+        select,
     },
 };
 use futures::executor::block_on;
@@ -191,6 +202,92 @@ fn live_binding() -> (
     (bound, handle, interaction_id)
 }
 
+struct CountingTap {
+    count: Arc<AtomicUsize>,
+}
+
+impl SeamTap for CountingTap {
+    fn on_fact(&self, fact: &SeamFact<'_>) {
+        if matches!(fact, SeamFact::Invoked { .. }) {
+            self.count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+fn seam_and_bounds_cases(
+    cases: &mut Vec<BenchCase>,
+    bound: &boundary_core::lifecycle::Bound<AppContext, ContextAdmission>,
+    handle: &ProjectionHandle<ChangeCounter>,
+    context: &AppContext,
+) {
+    cases.push(case("rust.caller.tap_off", "per-call", 40, 400, || {
+        let output = require(block_on(bound.binding.caller().call(
+            context,
+            handle,
+            ChangeCounter {
+                by: "2".to_owned(),
+                reject: false,
+            },
+        )));
+        if output != "2" {
+            fail("unexpected tap-off caller output");
+        }
+    }));
+
+    let tap_count = Arc::new(AtomicUsize::new(0));
+    let (tapped_bound, tapped_handle, _) = live_binding();
+    let tapped_bound = tapped_bound
+        .with_trust_tier(TrustTier::Internal)
+        .with_caller_name("bench")
+        .with_tap(CountingTap {
+            count: Arc::clone(&tap_count),
+        });
+    cases.push(case("rust.caller.tap_sync", "per-call", 40, 400, || {
+        let output = require(block_on(tapped_bound.binding.caller().call(
+            context,
+            &tapped_handle,
+            ChangeCounter {
+                by: "2".to_owned(),
+                reject: false,
+            },
+        )));
+        if output != "2" {
+            fail("unexpected tap-sync caller output");
+        }
+    }));
+    if tap_count.load(Ordering::Relaxed) != 440 {
+        fail("tap-sync benchmark did not observe every invocation");
+    }
+
+    let two_mb_bomb = format!(
+        "{{\"by\":\"{}\",\"reject\":false}}",
+        "x".repeat(2 * 1024 * 1024)
+    );
+    let depth_5000_bomb = format!("{}{}", "[".repeat(5_000), "]".repeat(5_000));
+    cases.push(case(
+        "rust.handoff.bounds_bomb",
+        "per-call",
+        10,
+        100,
+        || {
+            let size_result = parse_bounded_json(
+                std::hint::black_box(two_mb_bomb.as_bytes()),
+                HandoffLimits::DEFAULT,
+            );
+            if !matches!(size_result, Err(HandoffBoundsError::PayloadTooLarge { .. })) {
+                fail("expected PayloadTooLarge for 2MB wire bomb");
+            }
+            let depth_result = parse_bounded_json(
+                std::hint::black_box(depth_5000_bomb.as_bytes()),
+                HandoffLimits::DEFAULT,
+            );
+            if !matches!(depth_result, Err(HandoffBoundsError::PayloadTooDeep { .. })) {
+                fail("expected PayloadTooDeep for depth-5000 wire bomb");
+            }
+        },
+    ));
+}
+
 fn schema_scaling_cases(cases: &mut Vec<BenchCase>) {
     let plain_string = require(PortableSchema::from_value(json!({ "type": "string" })));
     for size in [1_024, 1_048_576] {
@@ -287,6 +384,7 @@ fn main() {
     ));
 
     schema_scaling_cases(&mut cases);
+    seam_and_bounds_cases(&mut cases, &bound, &handle, &context);
 
     let handoff = checked_handoff(&bound.binding);
     let invocation = require(HandoffInvocation::new(

@@ -62,16 +62,6 @@ export interface DraftRejectOutput {
   readonly reason: DraftRejectReason;
 }
 
-function requireDraftDigest(
-  value: string,
-  fail: (message: string) => never,
-): Sha256Digest {
-  if (!isSha256Digest(value)) {
-    fail(`draftDigest is not a valid digest: ${value}`);
-  }
-  return value;
-}
-
 async function readFault<Value>(
   action: () => MaybePromise<Value>,
   message: string,
@@ -113,9 +103,12 @@ export async function proposeDraft(
   store: DraftStore,
   input: DraftInput,
 ): Promise<DraftProposeOutput> {
-  const draftDigest = requireDraftDigest(input.draftDigest, (message) => {
-    throw declaredInteractionError(draftsPropose, "invalidDraft", { message });
-  });
+  const { draftDigest } = input;
+  if (!isSha256Digest(draftDigest)) {
+    throw declaredInteractionError(draftsPropose, "invalidDraft", {
+      message: `draftDigest is not a valid digest: ${draftDigest}`,
+    });
+  }
   const draft: Draft = Object.freeze({
     version: 1,
     contract: input.contract as unknown as InteractionContract,
@@ -157,17 +150,17 @@ export async function proposeDraft(
 async function requireDraft(
   store: DraftStore,
   rawDraftDigest: string,
-  fail: (details: JsonObject) => never,
+  notFound: (details: JsonObject) => Error,
 ): Promise<Draft> {
   if (!isSha256Digest(rawDraftDigest)) {
-    fail({ draftDigest: rawDraftDigest });
+    throw notFound({ draftDigest: rawDraftDigest });
   }
   const draft = await readFault(
     () => store.get(rawDraftDigest),
     "the draft store failed to look up a draft",
   );
   if (draft === undefined) {
-    fail({ draftDigest: rawDraftDigest });
+    throw notFound({ draftDigest: rawDraftDigest });
   }
   try {
     verifyDraft(draft);
@@ -199,9 +192,9 @@ export async function acceptDraft(
   store: DraftStore,
   input: DraftDecisionInput,
 ): Promise<DraftAcceptOutput> {
-  const draft = await requireDraft(store, input.draftDigest, (details) => {
-    throw declaredInteractionError(draftsAccept, "draftNotFound", details);
-  });
+  const draft = await requireDraft(store, input.draftDigest, (details) =>
+    declaredInteractionError(draftsAccept, "draftNotFound", details),
+  );
   const contractDigest = digestInteractionContract(draft.contract);
   await writeFault(
     () =>
@@ -233,9 +226,9 @@ export async function rejectDraft(
     });
   }
   const reason = input.reason;
-  const draft = await requireDraft(store, input.draftDigest, (details) => {
-    throw declaredInteractionError(draftsReject, "draftNotFound", details);
-  });
+  const draft = await requireDraft(store, input.draftDigest, (details) =>
+    declaredInteractionError(draftsReject, "draftNotFound", details),
+  );
   await writeFault(
     () =>
       store.recordDecision(

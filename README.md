@@ -27,11 +27,28 @@ Just as moving from arithmetic to algebra turns concrete calculations into symbo
 
 ---
 
+## Try a review with a lost reply
+
+An assistant requests a shortlist change. A reviewer approves it, the host saves it,
+and the approval reply disappears. What can the editor safely show?
+
+After installing the [workspace dependencies](#run-the-readme-example), run this example.
+
+```console
+pnpm exec tsx examples/concepts/typescript/checked-review/run.ts
+```
+
+Look for `writesBeforeApproval: 0`, an `unknown` delivery and one write. A read
+using the original proposal ID and digest finds the receipt. Only then does
+the app report `saved`. The [example](./examples/concepts/typescript/checked-review/README.md)
+uses SQLite and an injected transport. It can also hide the receipt to demonstrate
+why a caller must sometimes leave the result unconfirmed.
+
 ## 30 Seconds of Real Code
 
 Here is a document review workflow with three actions (`read`, `suggest`, `accept`) shared by an editor and an AI assistant.
 
-First, declare the actions with Boundary's built-in zero-dependency schema builder `b` *(already using Zod? Pass `z.strictObject(...)` directly—same portable contract)*:
+First, declare the actions with Boundary's built-in zero-dependency schema builder `b` (for Zod, [register the optional adapter](./docs/guides/concise-authoring.md)):
 
 <!-- snippet:examples/snippets/typescript/document-review-interactions.ts#hero-interactions -->
 ```ts
@@ -216,7 +233,7 @@ Application handlers    ──▶ Installation ────┴──▶ Binding 
 
 ## Two Native Implementations, Zero Lock-In
 
-- **TypeScript (`@foxworth/boundary`):** Zero runtime dependencies; works in Node, browsers, Cloudflare Workers, Bun, Deno, and Electron. Built-in `b.*` schemas or Zod. First-party subpaths for HTTP, MCP, WebMCP, React, Hono, Next, tRPC, Vite, Cloudflare, Electron, WASM plugins, Plans, and contract testing. *(Experimental read-only Yjs and Automerge snapshot adapters are also included; see [availability and support](./docs/concepts/current-status.md).)*
+- **TypeScript (`@foxworth/boundary`):** Zero runtime dependencies; works in Node, browsers, Cloudflare Workers, Bun, Deno, and Electron. Built-in `b.*` schemas or Zod. First-party subpaths for HTTP, MCP, WebMCP, React, Hono, Next, tRPC, Vite, Cloudflare, Electron, Plans, and contract testing. TypeScript WASM plugins use the separate `@foxworth/sigil-component` package. *(Experimental read-only Yjs and Automerge snapshot adapters are also included; see [availability and support](./docs/concepts/current-status.md).)*
 - **Rust (`boundary-core` + `boundary-ffi`):** Independent native Rust implementation—no JS runtime, no wrapper—cross-checked against shared JSON conformance vectors, with a C ABI for C/C++ hosts.
 
 Both implementations agree on the portable contract, digest, projection, plan, and control laws while letting each language stay idiomatic.
@@ -272,6 +289,8 @@ See [Use Boundary locally](./docs/guides/local-consumers.md) for digest verifica
 | Goal | Start here |
 | --- | --- |
 | Understand the model deeply (interactive walkthrough) | [Why interactions?](./docs/concepts/interaction-first-programming.md) · [Build the thumbnail tool](./docs/guides/getting-started.md) |
+| Assemble reusable libraries and mix direct calls with requests | [Modules](./docs/guides/modules.md) |
+| Connect to an HTTP installation | [Remote sessions](./docs/guides/remote-session.md) |
 | Shortest native TypeScript setup (`createHost`) | [Concise authoring](./docs/guides/concise-authoring.md) |
 | Add an HTTP API, CLI, React UI, or AI agent (MCP/WebMCP) | [Adding a caller](./docs/guides/adding-a-caller.md) · [Humans and agents](./docs/guides/humans-and-agents.md) |
 | Add proposals, approvals, and crash reconciliation | [Controlled effects](./docs/guides/controlled-effects.md) |

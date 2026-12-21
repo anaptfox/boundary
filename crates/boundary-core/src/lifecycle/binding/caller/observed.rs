@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::{Admission, Caller, CallerError, InteractionMode, RequestError};
 use crate::{
-    Interaction, WireCodec,
+    Interaction, WireCodec, canonical_json,
     lifecycle::{
         InvocationCertainty, InvocationObservation, InvocationResultKind, ProjectionHandle,
         build_observation,
@@ -63,7 +63,8 @@ where
                     !matches!(error, CallerError::InvalidInput),
                 ),
             };
-            if let Some(observation) = build_observation(
+            let correlation = correlation.filter(|value| canonical_json(value).is_ok());
+            if let Ok(observation) = build_observation(
                 self.binding.manifest(),
                 &bound,
                 certainty,
@@ -123,7 +124,8 @@ where
                     !matches!(error, RequestError::InvalidInput),
                 ),
             };
-            if let Some(observation) = build_observation(
+            let correlation = correlation.filter(|value| canonical_json(value).is_ok());
+            if let Ok(observation) = build_observation(
                 self.binding.manifest(),
                 &bound,
                 certainty,

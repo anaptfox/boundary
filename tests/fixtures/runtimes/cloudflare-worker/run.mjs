@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "vite";
-import { Miniflare } from "miniflare";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 let temporary;
@@ -82,7 +82,7 @@ output = path.join(temporary, "worker");
 linkPublishedPackage("boundary");
 const { createHandoffInvocation } = await import(pathToFileURL(path.join(temporary, "node_modules", "@foxworth", "boundary", "dist", "handoff.js")).href);
 const worker = await buildNativeWorker();
-miniflare = new Miniflare({
+miniflare = new Miniflare(convertV4MiniflareOptions({
   compatibilityDate: "2025-07-18",
   workers: [
     {
@@ -101,7 +101,7 @@ miniflare = new Miniflare({
       kvNamespaces: ["TODOS"],
     },
   ],
-});
+}));
   const screenHeaders = (tenant) => ({ authorization: `Bearer fixture-${tenant}` });
   const [acme, other, denied, fallback] = await Promise.all([
     miniflare.dispatchFetch("https://example.test/boundary/acme/todos", { headers: screenHeaders("acme") }),

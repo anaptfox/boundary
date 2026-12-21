@@ -367,9 +367,18 @@ where
     let error_schema =
         O::ErrorCodec::declared_schema().map_err(|error| codec_error("errorSchema", error))?;
     let footprint = O::Effect::parts(O::footprint());
+    let reads: Vec<String> = footprint.reads.iter().copied().map(str::to_owned).collect();
+    let changes: Vec<String> = footprint
+        .changes
+        .iter()
+        .copied()
+        .map(str::to_owned)
+        .collect();
+    super::footprint::validate_footprint_placeholders_at(&reads, &input, "contract.reads")?;
+    super::footprint::validate_footprint_placeholders_at(&changes, &input, "contract.changes")?;
     let mut contract = InteractionContract::builder(O::ID.as_str(), input, output)
-        .reads(footprint.reads.iter().copied())
-        .changes(footprint.changes.iter().copied());
+        .reads(reads)
+        .changes(changes);
     if let Some(error_schema) = error_schema {
         contract = contract.error_schema(error_schema);
     }

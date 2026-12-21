@@ -14,8 +14,8 @@ use boundary_core::{
     WireCodec, WireError,
     handoff::{
         CheckedHandoff, HandoffDiagnosticCode, HandoffFaultCause, HandoffInvocation,
-        HandoffOutcome, HandoffResult, HandoffTransport, RemoteCallError, RemoteCaller,
-        TransportFault, checked_handoff,
+        HandoffOutcome, HandoffResult, HandoffTransport, HandoffTransportError, RemoteCallError,
+        RemoteCaller, TransportFault, checked_handoff,
     },
     interaction_id,
     lifecycle::{
@@ -182,11 +182,11 @@ impl HandoffTransport for Loopback<'_> {
     async fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
         self.checked
             .invoke(invocation, self.context)
             .await
-            .map_err(|_| TransportFault)
+            .map_err(HandoffTransportError::from)
     }
 }
 
@@ -491,8 +491,8 @@ impl HandoffTransport for FailingTransport {
     async fn invoke(
         &self,
         _invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
-        Err(TransportFault)
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
+        Err(TransportFault.into())
     }
 }
 
@@ -508,10 +508,10 @@ impl HandoffTransport for ForgedTransport {
     async fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
         let mut wire = serde_json::to_value(invocation).map_err(|_| TransportFault)?;
         let Some(object) = wire.as_object_mut() else {
-            return Err(TransportFault);
+            return Err(TransportFault.into());
         };
         object.remove("input");
         object.insert("certainty".to_owned(), json!("completed"));
@@ -522,7 +522,7 @@ impl HandoffTransport for ForgedTransport {
         if matches!(self.0, Forgery::StaleRealization) {
             object.insert("realizationId".to_owned(), json!("realization:forged:v1"));
         }
-        serde_json::from_value(wire).map_err(|_| TransportFault)
+        Ok(serde_json::from_value(wire).map_err(|_| TransportFault)?)
     }
 }
 
@@ -570,7 +570,7 @@ impl HandoffTransport for ReviewedResponseTransport {
     async fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut wire = serde_json::to_value(invocation).map_err(|_| TransportFault)?;
         let object = wire.as_object_mut().ok_or(TransportFault)?;
@@ -588,7 +588,7 @@ impl HandoffTransport for ReviewedResponseTransport {
                 json!({"kind": "denied", "code": "denied"}),
             );
         }
-        serde_json::from_value(wire).map_err(|_| TransportFault)
+        Ok(serde_json::from_value(wire).map_err(|_| TransportFault)?)
     }
 }
 

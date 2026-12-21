@@ -1,10 +1,14 @@
 import { JsonError, canonicalJson, normalizeJson, type JsonValue } from "./json";
 
-/** A structured, class-agnostic failure. `fail` turns it into a thrown error. */
+/** A structured, class-agnostic failure. Callers supply the matching error class. */
 export type SnapshotFailure = { code: string; path: string; message: string };
 
-type ExactObjectOptions = {
+type SnapshotOptions = {
   readonly path: string;
+  readonly error: (failure: SnapshotFailure) => Error;
+};
+
+type ExactObjectOptions = SnapshotOptions & {
   /**
    * The exact expected key set, or `"discover"` to accept every own string
    * key the object actually has (still rejecting symbols, accessors, and
@@ -15,7 +19,6 @@ type ExactObjectOptions = {
    */
   readonly keys: readonly string[] | "discover";
   readonly optionalKeys?: readonly string[];
-  readonly fail: (failure: SnapshotFailure) => never;
 };
 
 function propertyPath(path: string, key: string): string {
@@ -32,58 +35,58 @@ export function exactObject(
   value: unknown,
   options: ExactObjectOptions,
 ): Record<string, unknown> {
-  const { path, keys, fail } = options;
+  const { path, keys, error } = options;
   const discover = keys === "discover";
   const optionalKeys = options.optionalKeys ?? [];
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return fail({
+    throw error({
       code: "SNAPSHOT_NOT_OBJECT",
       path,
       message: "value must be a plain object",
     });
   }
   let prototype: object | null;
-  let ownKeys: readonly PropertyKey[];
+  let ownKeys: readonly (string | symbol)[];
   try {
     prototype = Object.getPrototypeOf(value) as object | null;
     ownKeys = Reflect.ownKeys(value);
   } catch {
-    return fail({
+    throw error({
       code: "SNAPSHOT_INSPECTION_FAILED",
       path,
       message: "object could not be inspected",
     });
   }
   if (prototype !== Object.prototype && prototype !== null) {
-    return fail({
+    throw error({
       code: "SNAPSHOT_NOT_OBJECT",
       path,
       message: "value must be a plain object",
     });
   }
   const allowed = discover ? undefined : new Set([...keys, ...optionalKeys]);
+  const dataKeys: string[] = [];
   for (const key of ownKeys) {
-    if (typeof key === "symbol") {
-      return fail({
+    if (typeof key !== "string") {
+      throw error({
         code: "SNAPSHOT_SYMBOL_KEY",
         path,
         message: "object must not have symbol-keyed properties",
       });
     }
-    // Reflect.ownKeys never yields a `number`; PropertyKey only claims it can.
-    const stringKey = key as string;
-    if (allowed !== undefined && !allowed.has(stringKey)) {
-      return fail({
+    dataKeys.push(key);
+    if (allowed !== undefined && !allowed.has(key)) {
+      throw error({
         code: "SNAPSHOT_UNEXPECTED_KEY",
-        path: propertyPath(path, stringKey),
-        message: `unexpected property: ${stringKey}`,
+        path: propertyPath(path, key),
+        message: `unexpected property: ${key}`,
       });
     }
   }
   if (!discover) {
     for (const key of keys) {
       if (!ownKeys.includes(key)) {
-        return fail({
+        throw error({
           code: "SNAPSHOT_MISSING_KEY",
           path: propertyPath(path, key),
           message: `required property is missing: ${key}`,
@@ -92,20 +95,20 @@ export function exactObject(
     }
   }
   const result: Record<string, unknown> = {};
-  for (const key of ownKeys as readonly string[]) {
+  for (const key of dataKeys) {
     const keyPath = propertyPath(path, key);
     let descriptor: PropertyDescriptor | undefined;
     try {
-      descriptor = Object.getOwnPropertyDescriptor(value, key);
+      descriptor = Reflect.getOwnPropertyDescriptor(value, key);
     } catch {
-      return fail({
+      throw error({
         code: "SNAPSHOT_INSPECTION_FAILED",
         path: keyPath,
         message: "property could not be inspected",
       });
     }
     if (!descriptor?.enumerable || !("value" in descriptor)) {
-      return fail({
+      throw error({
         code: "SNAPSHOT_INVALID_PROPERTY",
         path: keyPath,
         message: "property must be an enumerable data property",
@@ -126,20 +129,20 @@ export function exactObject(
 }
 
 /**
- * Deep-copy a value into owned, frozen, plain JSON data. Throws via `fail`
+ * Deep-copy a value into owned, frozen, plain JSON data. Throws the caller's error
  * on non-JSON shapes. Delegates to the workspace's one JSON walker so the
  * accessor/symbol/prototype rules stay in exactly one place.
  */
 export function snapshotJson(
   value: unknown,
-  options: { readonly path: string; readonly fail: (failure: SnapshotFailure) => never },
+  options: SnapshotOptions,
 ): JsonValue {
   try {
     return normalizeJson(value, options.path);
   } catch (error) {
     if (error instanceof JsonError) {
       const prefix = `${error.code} at ${error.path}: `;
-      return options.fail({
+      throw options.error({
         code: error.code,
         path: error.path,
         message: error.message.startsWith(prefix)

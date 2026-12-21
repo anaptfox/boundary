@@ -1,5 +1,7 @@
 export {
   AdapterError,
+  httpStatusForRejectionCode,
+  isConflictRejectionCode,
   isDomainErrorFor,
   RemoteDomainError,
   RemoteInvocationError,
@@ -8,8 +10,11 @@ export {
   RemoteProtocolError,
   type AdapterDiagnosticCode,
   type InteractionDeclaredError,
+  type ProtocolRejectionCode,
+  type ProtocolRejectionHttpStatus,
   type RemoteInteractionDomainError,
   type RemoteInteractionError,
+  type RemoteProtocolRejectionOptions,
 } from "./errors";
 
 export {

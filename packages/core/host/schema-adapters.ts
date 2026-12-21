@@ -1,6 +1,14 @@
-import { isPortableSchema, type PortableSchema, type SchemaCompilation } from "@foxworth/boundary/program";
-import { compileSchema } from "#program/internal";
-import { failHost } from "./errors";
+import {
+  isPortableSchema,
+  type PortableSchema,
+  type SchemaCompilation,
+} from "@foxworth/boundary/program";
+import {
+  compileSchema,
+  formatDuplicateBoundaryInstanceMessage,
+  readForeignProvenance,
+} from "#program/internal";
+import { HostError } from "./errors";
 import type { CompileInteractionsOptions, SchemaAdapter } from "./types";
 
 const portableAuthoringSchemaAdapter: SchemaAdapter<PortableSchema> =
@@ -20,7 +28,7 @@ export function schemaAdapters(
 ): readonly SchemaAdapter<any>[] {
   if (value === undefined) return builtinSchemaAdapters;
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       "compileInteractions.options",
       "compile options must be an object",
@@ -28,7 +36,7 @@ export function schemaAdapters(
   }
   const unexpected = Reflect.ownKeys(value).find((key) => key !== "schemas");
   if (unexpected !== undefined) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       `compileInteractions.options.${String(unexpected)}`,
       "compile options support only schema adapters",
@@ -36,7 +44,7 @@ export function schemaAdapters(
   }
   if (value.schemas === undefined) return builtinSchemaAdapters;
   if (!Array.isArray(value.schemas)) {
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       "compileInteractions.options.schemas",
       "schema adapters must be an array",
@@ -49,7 +57,7 @@ export function schemaAdapters(
       typeof adapter.supports !== "function" ||
       typeof adapter.compile !== "function"
     ) {
-      return failHost(
+      throw new HostError(
         "INVALID_DECLARATION",
         `compileInteractions.options.schemas[${index}]`,
         "each schema adapter must expose supports and compile functions",
@@ -84,11 +92,11 @@ export function compileAuthoringSchema(
     try {
       supported = candidate.supports(schema);
     } catch (cause) {
-      return failHost(
+      throw new HostError(
         "INVALID_DECLARATION",
         path,
         "schema adapter support detection failed",
-        cause,
+        { cause },
       );
     }
     if (supported) {
@@ -97,14 +105,22 @@ export function compileAuthoringSchema(
     }
   }
   if (!adapter) {
+    const foreign = readForeignProvenance(schema);
+    if (foreign) {
+      throw new HostError(
+        "DUPLICATE_BOUNDARY_INSTANCE",
+        path,
+        formatDuplicateBoundaryInstanceMessage("PortableSchema", foreign),
+      );
+    }
     if (schema !== null && typeof schema === "object" && "_zod" in schema) {
-      return failHost(
+      throw new HostError(
         "INVALID_DECLARATION",
         path,
         'Zod schemas require passing { schemas: [zodSchemaAdapter] } from "@foxworth/boundary/program/zod"',
       );
     }
-    return failHost(
+    throw new HostError(
       "INVALID_DECLARATION",
       path,
       "no schema adapter supports this authoring schema",

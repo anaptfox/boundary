@@ -297,8 +297,7 @@ fn serve_manifest_with_etag(
             let _ = stream.read(&mut scratch);
             let etag_header = etag
                 .as_deref()
-                .map(|value| format!("ETag: {value}\r\n"))
-                .unwrap_or_default();
+                .map_or_else(String::new, |value| format!("ETag: {value}\r\n"));
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{etag_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()

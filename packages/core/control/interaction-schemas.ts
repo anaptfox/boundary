@@ -335,6 +335,9 @@ const RECEIPT_SCHEMA = Object.freeze({
     output: {},
     evidence: {},
     completedAt: { type: "number" },
+    sequence: { type: "integer", minimum: 1 },
+    prevReceiptDigest: DIGEST,
+    receiptDigest: DIGEST,
   },
   required: [
     "version",

@@ -3,7 +3,7 @@
 Boundary is one mixed-language monorepo with two native implementations:
 
 - `packages/` is the single `@foxworth/boundary` TypeScript SDK. Its source
-  modules are grouped under `core/`, `discovery/`, `guests/`, `callers/`, and
+  modules are grouped under `core/`, `discovery/`, `callers/`, and
   `adapters/`. Each public subpath points directly to its owning module.
 - `tests/typescript/` contains TypeScript in-process tests.
 - `crates/` and `examples/concepts/rust/` contain the native Rust
@@ -96,13 +96,18 @@ source files over 500 lines.
 
 ## TypeScript contract
 
-The SDK has one manifest at `packages/package.json`. Its `exports` point at
+The core SDK has one manifest at `packages/package.json`. Its `exports` point at
 source for the workspace; tsdown (`packages/tsdown.config.ts`) builds
 `packages/dist` and keeps `publishConfig.exports` pointing at the built files,
 and `pnpm pack` applies `publishConfig`. `just build` stages the packed result
 in `dist/boundary`. Publishing straight from `packages/` is refused. Applications and proofs remain in
 example and test roots. Source modules own capabilities; directory grouping
 and optional SDK subpaths do not imply separate publication or maturity.
+
+The pure sibling telemetry package lives at `telemetry/package.json`
+(`@foxworth/boundary-telemetry`) with a one-way peer dependency on
+`@foxworth/boundary` and zero runtime dependencies. It packs separately so hosts
+that want zero telemetry never install it.
 
 `package.json` exposes single-purpose leaves (`typecheck`, `test`,
 `build:packages`, …) and aliases to composed just recipes. Keep recipe

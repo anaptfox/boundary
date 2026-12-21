@@ -46,40 +46,42 @@ type NativeDispatchOutcomeRecord =
 
 declare const nativeDispatchOutcomeType: unique symbol;
 
-const issuedRecords = new WeakMap<
-  object,
-  Readonly<{ factory: object; record: NativeDispatchOutcomeRecord }>
->();
 const capturedRecords = new WeakMap<object, NativeDispatchOutcomeRecord>();
-
-function issue<Definition extends AnyInteractionDefinition>(
-  factory: object,
-  record: NativeDispatchOutcomeRecord,
-): NativeDispatchOutcome<Definition> {
-  const outcome = Object.freeze({});
-  issuedRecords.set(outcome, Object.freeze({ factory, record }));
-  return outcome as NativeDispatchOutcome<Definition>;
-}
 
 export function createNativeDispatchOutcomes<
   Definition extends AnyInteractionDefinition = AnyInteractionDefinition,
->(): NativeDispatchOutcomes<Definition> {
+>() {
+  // Only this dispatch's capture closure can recognize its tokens. Neither the
+  // capture function nor the registry crosses into the installed dispatcher.
+  const records = new WeakMap<object, NativeDispatchOutcomeRecord>();
+  function issue(record: NativeDispatchOutcomeRecord): NativeDispatchOutcome<Definition> {
+    const outcome = Object.freeze({});
+    records.set(outcome, record);
+    return outcome as NativeDispatchOutcome<Definition>;
+  }
+  function capture(value: unknown): object | undefined {
+    if (value === null || typeof value !== "object") return undefined;
+    const record = records.get(value);
+    if (!record) return undefined;
+    const captured = Object.freeze({});
+    capturedRecords.set(captured, record);
+    return captured;
+  }
+
   const outcomes: NativeDispatchOutcomes<Definition> = {
     returned(value: DefinitionOutput<Definition>) {
-      return issue<Definition>(outcomes, Object.freeze({ kind: "returned", value }));
+      return issue(Object.freeze({ kind: "returned", value }));
     },
     declared<Code extends keyof DefinitionErrors<Definition> & string>(
       code: Code,
       details: ErrorValues<DefinitionErrors<Definition>>[Code],
     ) {
-      return issue<Definition>(
-        outcomes,
+      return issue(
         Object.freeze({ kind: "declared-error", code, details }),
       );
     },
     denied(code: string, reason?: string) {
-      return issue<Definition>(
-        outcomes,
+      return issue(
         Object.freeze({
           kind: "denied",
           code,
@@ -88,8 +90,7 @@ export function createNativeDispatchOutcomes<
       );
     },
     notStarted(diagnostic?: unknown) {
-      return issue<Definition>(
-        outcomes,
+      return issue(
         Object.freeze({
           kind: "fault",
           certainty: "not-started",
@@ -98,8 +99,7 @@ export function createNativeDispatchOutcomes<
       );
     },
     notCompleted(diagnostic?: unknown) {
-      return issue<Definition>(
-        outcomes,
+      return issue(
         Object.freeze({
           kind: "fault",
           certainty: "not-completed",
@@ -108,8 +108,7 @@ export function createNativeDispatchOutcomes<
       );
     },
     unknown(diagnostic?: unknown) {
-      return issue<Definition>(
-        outcomes,
+      return issue(
         Object.freeze({
           kind: "fault",
           certainty: "unknown",
@@ -118,7 +117,7 @@ export function createNativeDispatchOutcomes<
       );
     },
   };
-  return Object.freeze(outcomes);
+  return { outcomes: Object.freeze(outcomes), capture };
 }
 
 export function nativeDispatchOutcomeRecord(
@@ -127,22 +126,4 @@ export function nativeDispatchOutcomeRecord(
   return value !== null && typeof value === "object"
     ? capturedRecords.get(value)
     : undefined;
-}
-
-/**
- * Captures an outcome only when the native dispatcher returned a token issued
- * by this exact request's factory. The captured token is private to the
- * installation boundary; a retained token from another call becomes ordinary
- * output and cannot carry denial or certainty across an invocation.
- */
-export function captureNativeDispatchOutcome(
-  value: unknown,
-  outcomes: object,
-): object | undefined {
-  if (value === null || typeof value !== "object") return undefined;
-  const issued = issuedRecords.get(value);
-  if (!issued || issued.factory !== outcomes) return undefined;
-  const captured = Object.freeze({});
-  capturedRecords.set(captured, issued.record);
-  return captured;
 }

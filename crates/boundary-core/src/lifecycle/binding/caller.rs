@@ -1,14 +1,15 @@
 use std::{
-    any::{Any, TypeId},
+    any::Any,
     error::Error,
     future::Future,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use serde_json::Value;
 use thiserror::Error;
 
 use super::{Binding, BoundInteraction, InvocationCertainty, InvocationResultKind};
-use crate::{Interaction, WireCodec};
+use crate::Interaction;
 
 use super::super::installation::{
     DirectInputKind, InstallationCallFault, InstallationInput, InstallationOutcome,
@@ -19,6 +20,7 @@ use crate::lifecycle::ProjectionHandle;
 mod coordinated;
 mod observed;
 mod portable;
+mod seam;
 
 pub(crate) use portable::PortableInvocationOutcome;
 
@@ -29,6 +31,7 @@ pub struct AdmissionRequest<'a, Context: Sync + ?Sized> {
     mode: InteractionMode,
     input: AdmissionInput<'a>,
     live: &'a (dyn Fn() -> bool + Send + Sync),
+    admission_stage: &'a AtomicUsize,
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +48,12 @@ impl<'a, Context: Sync + ?Sized> AdmissionRequest<'a, Context> {
             mode: self.mode,
             input: self.input,
             live: self.live,
+            admission_stage: self.admission_stage,
         }
+    }
+
+    pub(super) fn advance_stage(&self) {
+        self.admission_stage.fetch_add(1, Ordering::AcqRel);
     }
 
     pub(super) fn is_live(&self) -> bool {
@@ -223,6 +231,15 @@ pub enum RequestError {
     /// The binding or its pinned installation was revoked.
     #[error("binding is revoked")]
     Revoked,
+    /// Request-level idempotency key conflicted with a different existing proposal.
+    #[error("request idempotency conflict")]
+    IdempotencyConflict,
+    /// Request-level idempotency key was permanently fenced after not-applied settlement.
+    #[error("request idempotency fenced")]
+    IdempotencyFenced,
+    /// Commit-time host preconditions failed.
+    #[error("request precondition failed")]
+    PreconditionFailed,
     /// The interaction codec could not produce valid portable input.
     #[error("interaction input is invalid")]
     InvalidInput,
@@ -256,6 +273,9 @@ impl RequestError {
         match self {
             Self::Denied { .. } => InvocationResultKind::Denied,
             Self::Revoked
+            | Self::IdempotencyConflict
+            | Self::IdempotencyFenced
+            | Self::PreconditionFailed
             | Self::InvalidInput
             | Self::ModeNotSelected
             | Self::WrongProjection
@@ -289,87 +309,22 @@ where
     where
         O: Interaction + Sync,
     {
-        self.check_live().map_err(map_call_preflight)?;
-        let bound = self
-            .selected(handle, InteractionMode::Direct)
-            .map_err(map_call_preflight)?;
-        if !self.binding.coordinators.is_empty() {
-            let input = O::InputCodec::encode(&interaction)
-                .and_then(O::InputCodec::normalize)
-                .map_err(|_| CallerError::InvalidInput)?;
-            return self.call_coordinated::<O>(context, bound, input).await;
+        let start = self.binding.seam_start();
+        if let Err(fault) = self.check_live(context) {
+            self.emit_preflight_miss(fault, start, context).await;
+            return Err(map_call_preflight(fault));
         }
-        let realization = self
-            .binding
-            .installation
-            .direct(bound.interaction_id(), bound.actual_contract_digest())
-            .ok_or(CallerError::Unknown)?;
-        let exact_contract = bound.expected_contract_digest() == bound.actual_contract_digest();
-        let portable_input = match realization.input_kind() {
-            DirectInputKind::Native(actual_type)
-                if exact_contract && actual_type == TypeId::of::<O>() =>
-            {
-                None
+        let bound = match self.selected(handle, InteractionMode::Direct) {
+            Ok(bound) => bound,
+            Err(fault) => {
+                self.emit_preflight_miss(fault, start, context).await;
+                return Err(map_call_preflight(fault));
             }
-            DirectInputKind::Native(_) | DirectInputKind::Portable => Some(
-                O::InputCodec::encode(&interaction)
-                    .and_then(O::InputCodec::normalize)
-                    .map_err(|_| CallerError::InvalidInput)?,
-            ),
         };
-        let admission_input = match portable_input.as_ref() {
-            Some(input) => AdmissionInput::Portable(input),
-            None => AdmissionInput::Native(&interaction),
-        };
-        let live = || !self.binding.is_revoked();
-        match self
-            .binding
-            .admission
-            .admit(AdmissionRequest {
-                context,
-                interaction: bound,
-                mode: InteractionMode::Direct,
-                input: admission_input,
-                live: &live,
-            })
-            .await
-        {
-            AdmissionDecision::Admit => {}
-            AdmissionDecision::Deny { code } => return Err(CallerError::Denied { code }),
-        }
-        self.check_live().map_err(map_call_preflight)?;
-        let input = match portable_input {
-            Some(input) => InstallationInput::Portable(input),
-            None => InstallationInput::Native(Box::new(interaction)),
-        };
-        match realization.call(context, input).await {
-            Ok(InstallationOutcome::Returned(value)) => value
-                .downcast::<O::Output>()
-                .map(|output| *output)
-                .map_err(|_| CallerError::Unknown),
-            Ok(InstallationOutcome::Declared(value)) => {
-                let error = value
-                    .downcast::<O::Error>()
-                    .map_err(|_| CallerError::Unknown)?;
-                Err(CallerError::Declared(*error))
-            }
-            Ok(InstallationOutcome::PortableReturned(value)) => {
-                O::OutputCodec::decode(value).map_err(|_| CallerError::Unknown)
-            }
-            Ok(InstallationOutcome::PortableDeclared { code, details }) => {
-                let error =
-                    crate::codec::decode_declared::<O::Error, O::ErrorCodec>(&code, details)
-                        .map_err(|_| CallerError::Unknown)?;
-                Err(CallerError::Declared(error))
-            }
-            Ok(InstallationOutcome::Denied(code)) => Err(CallerError::Denied { code }),
-            Err(InstallationCallFault::InvalidInput) => Err(CallerError::InvalidInput),
-            Err(InstallationCallFault::NotStarted) => Err(CallerError::NotStarted),
-            Err(InstallationCallFault::NotCompleted) => Err(CallerError::NotCompleted),
-            Err(InstallationCallFault::InvalidOutcome | InstallationCallFault::Unknown) => {
-                Err(CallerError::Unknown)
-            }
-        }
+        let (result, detail) = self.call_bound(context, bound, interaction).await;
+        self.emit_call_result::<O>(bound, &result, detail, start, context)
+            .await;
+        result
     }
 
     /// Creates a request using context borrowed only for this invocation.
@@ -386,48 +341,26 @@ where
     where
         O: Interaction,
     {
-        self.check_live().map_err(map_request_preflight)?;
-        let bound = self
-            .selected(handle, InteractionMode::Request)
-            .map_err(map_request_preflight)?;
-        let input = O::InputCodec::encode(&interaction)
-            .and_then(O::InputCodec::normalize)
-            .map_err(|_| RequestError::InvalidInput)?;
-        if !self.binding.coordinators.is_empty() {
-            return self.request_coordinated(context, bound, input).await;
+        let start = self.binding.seam_start();
+        if let Err(fault) = self.check_live(context) {
+            self.emit_preflight_miss(fault, start, context).await;
+            return Err(map_request_preflight(fault));
         }
-        let live = || !self.binding.is_revoked();
-        match self
-            .binding
-            .admission
-            .admit(AdmissionRequest {
-                context,
-                interaction: bound,
-                mode: InteractionMode::Request,
-                input: AdmissionInput::Portable(&input),
-                live: &live,
-            })
-            .await
-        {
-            AdmissionDecision::Admit => {}
-            AdmissionDecision::Deny { code } => return Err(RequestError::Denied { code }),
-        }
-        self.check_live().map_err(map_request_preflight)?;
-        let realization = self
-            .binding
-            .installation
-            .request(bound.interaction_id(), bound.actual_contract_digest())
-            .ok_or(RequestError::Unknown)?;
-        match realization.request(context, input).await {
-            Ok(proposal) => Ok(proposal),
-            Err(InstallationRequestFault::InvalidInput) => Err(RequestError::InvalidInput),
-            Err(InstallationRequestFault::Denied(code)) => Err(RequestError::Denied { code }),
-            Err(InstallationRequestFault::Unknown) => Err(RequestError::Unknown),
-        }
+        let bound = match self.selected(handle, InteractionMode::Request) {
+            Ok(bound) => bound,
+            Err(fault) => {
+                self.emit_preflight_miss(fault, start, context).await;
+                return Err(map_request_preflight(fault));
+            }
+        };
+        let (result, detail) = self.request_bound(context, bound, interaction).await;
+        self.emit_request_result(bound, &result, detail, start, context)
+            .await;
+        result
     }
 
-    fn check_live(&self) -> Result<(), PreflightFault> {
-        if self.binding.is_revoked() {
+    fn check_live(&self, context: &Context) -> Result<(), PreflightFault> {
+        if self.binding.is_revoked_for(context) {
             Err(PreflightFault::Revoked)
         } else {
             Ok(())
@@ -448,11 +381,22 @@ where
         if !handle.modes().contains(mode) {
             return Err(PreflightFault::ModeNotSelected);
         }
-        let bound = self
-            .binding
-            .manifest
-            .interaction(handle.alias(), mode)
-            .ok_or(PreflightFault::WrongProjection)?;
+        let Some(bound) = self.binding.manifest.interaction(handle.alias(), mode) else {
+            let other_mode = match mode {
+                InteractionMode::Direct => InteractionMode::Request,
+                InteractionMode::Request => InteractionMode::Direct,
+            };
+            return if self
+                .binding
+                .manifest
+                .interaction(handle.alias(), other_mode)
+                .is_some()
+            {
+                Err(PreflightFault::ModeNotSelected)
+            } else {
+                Err(PreflightFault::UnknownInteraction)
+            };
+        };
         if bound.interaction_id() != handle.interaction_id()
             || bound.expected_contract_digest() != handle.contract_digest()
             || bound.input_arity() != handle.input_arity()
@@ -467,6 +411,7 @@ where
 enum PreflightFault {
     Revoked,
     ModeNotSelected,
+    UnknownInteraction,
     WrongProjection,
 }
 
@@ -474,7 +419,9 @@ fn map_call_preflight<E: Error + 'static>(fault: PreflightFault) -> CallerError<
     match fault {
         PreflightFault::Revoked => CallerError::Revoked,
         PreflightFault::ModeNotSelected => CallerError::ModeNotSelected,
-        PreflightFault::WrongProjection => CallerError::WrongProjection,
+        PreflightFault::UnknownInteraction | PreflightFault::WrongProjection => {
+            CallerError::WrongProjection
+        }
     }
 }
 
@@ -482,6 +429,8 @@ fn map_request_preflight(fault: PreflightFault) -> RequestError {
     match fault {
         PreflightFault::Revoked => RequestError::Revoked,
         PreflightFault::ModeNotSelected => RequestError::ModeNotSelected,
-        PreflightFault::WrongProjection => RequestError::WrongProjection,
+        PreflightFault::UnknownInteraction | PreflightFault::WrongProjection => {
+            RequestError::WrongProjection
+        }
     }
 }

@@ -9,14 +9,22 @@ pub struct AttemptRecord {
     interaction: ControlInteractionRef,
     input_fingerprint: InputFingerprint,
     started_at: Timestamp,
+    #[serde(
+        default,
+        rename = "revocationKey",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_opt_str"
+    )]
+    revocation_key: Option<String>,
 }
 
 impl AttemptRecord {
-    pub(crate) fn new(
+    pub(crate) fn new_with_revocation(
         id: AttemptId,
         idempotency_key: InteractionIdempotencyKey,
         grant: &GrantRecord,
         started_at: Timestamp,
+        revocation_key: Option<String>,
     ) -> Result<Self, ControlError> {
         let record = Self {
             id,
@@ -26,6 +34,7 @@ impl AttemptRecord {
             interaction: grant.interaction.clone(),
             input_fingerprint: grant.input_fingerprint,
             started_at,
+            revocation_key,
         };
         record.validate()?;
         Ok(record)
@@ -66,9 +75,18 @@ impl AttemptRecord {
     pub const fn started_at(&self) -> Timestamp {
         self.started_at
     }
+    /// Returns the optional authority-root revocation key pinned from the proposal.
+    #[must_use]
+    pub fn revocation_key(&self) -> Option<&str> {
+        self.revocation_key.as_deref()
+    }
 
     pub(crate) fn validate(&self) -> Result<(), ControlError> {
-        self.interaction.validate()
+        self.interaction.validate()?;
+        if let Some(key) = &self.revocation_key {
+            validate_revocation_key(key)?;
+        }
+        Ok(())
     }
 }
 
@@ -154,120 +172,6 @@ impl LeaseRecord {
     pub(crate) fn validate(&self) -> Result<(), ControlError> {
         if self.acquired_at >= self.expires_at {
             return Err(ControlError::InvalidValue("lease time range"));
-        }
-        Ok(())
-    }
-}
-
-/// Durable result classification for an attempt.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum ReceiptOutcome {
-    /// Apply and verification established completion.
-    Completed {
-        /// Encoded output returned by the controlled interaction.
-        output: Vec<u8>,
-    },
-    /// The effect is known not to have happened.
-    NotApplied {
-        /// Sanitized reason the effect did not happen.
-        fault: ControlFault,
-    },
-    /// Whether the effect happened cannot yet be established.
-    Uncertain {
-        /// Sanitized reason completion could not be established.
-        fault: ControlFault,
-    },
-}
-
-/// Durable receipt committed under the lease fence that observed the outcome.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReceiptRecord {
-    id: ReceiptId,
-    attempt_id: AttemptId,
-    interaction: ControlInteractionRef,
-    input_fingerprint: InputFingerprint,
-    outcome: ReceiptOutcome,
-    fence: FenceToken,
-    recorded_at: Timestamp,
-    reconciled: bool,
-}
-
-impl ReceiptRecord {
-    pub(crate) fn new(
-        id: ReceiptId,
-        attempt: &AttemptRecord,
-        outcome: ReceiptOutcome,
-        lease: &LeaseRecord,
-        recorded_at: Timestamp,
-        reconciled: bool,
-    ) -> Result<Self, ControlError> {
-        let record = Self {
-            id,
-            attempt_id: attempt.id.clone(),
-            interaction: attempt.interaction.clone(),
-            input_fingerprint: attempt.input_fingerprint,
-            outcome,
-            fence: lease.fence,
-            recorded_at,
-            reconciled,
-        };
-        record.validate()?;
-        Ok(record)
-    }
-
-    /// Returns the receipt id.
-    #[must_use]
-    pub fn id(&self) -> &ReceiptId {
-        &self.id
-    }
-    /// Returns the attempt id.
-    #[must_use]
-    pub fn attempt_id(&self) -> &AttemptId {
-        &self.attempt_id
-    }
-    /// Returns the exact interaction reference.
-    #[must_use]
-    pub fn interaction(&self) -> &ControlInteractionRef {
-        &self.interaction
-    }
-    /// Returns the input fingerprint.
-    #[must_use]
-    pub const fn input_fingerprint(&self) -> InputFingerprint {
-        self.input_fingerprint
-    }
-    /// Returns the classified outcome.
-    #[must_use]
-    pub const fn outcome(&self) -> &ReceiptOutcome {
-        &self.outcome
-    }
-    /// Returns the committing fence.
-    #[must_use]
-    pub const fn fence(&self) -> FenceToken {
-        self.fence
-    }
-    /// Returns the receipt time.
-    #[must_use]
-    pub const fn recorded_at(&self) -> Timestamp {
-        self.recorded_at
-    }
-    /// Reports whether this receipt was produced by reconciliation.
-    #[must_use]
-    pub const fn reconciled(&self) -> bool {
-        self.reconciled
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), ControlError> {
-        self.interaction.validate()?;
-        match &self.outcome {
-            ReceiptOutcome::Completed { output } if output.len() > MAX_OUTPUT_BYTES => {
-                return Err(ControlError::InvalidValue("output exceeds size limit"));
-            }
-            ReceiptOutcome::NotApplied { fault } | ReceiptOutcome::Uncertain { fault } => {
-                fault.validate()?;
-            }
-            ReceiptOutcome::Completed { .. } => {}
         }
         Ok(())
     }

@@ -6,7 +6,8 @@ import type { JsonValue } from "@foxworth/boundary/program";
 import { compileBindingResolution, interactionKey, type ResolvedBindingInteraction } from "@foxworth/boundary/handoff";
 import { isObjectInputSchema, overlayInputSchema, stableJson } from "./schema";
 import type { WebMcpBindingSyncOptions, WebMcpSyncOptions, WebMcpToolSummary } from "./types";
-import { TOOL_NAME, fail, inputAnnotations, toolDeclarations } from "./tools";
+import { WebMcpError } from "./errors";
+import { TOOL_NAME, inputAnnotations, toolDeclarations } from "./tools";
 
 export type PreparedTool<Context> = Readonly<{
   interactionId: string;
@@ -42,7 +43,7 @@ async function handoffFromTransport(
     typeof transport.inspect !== "function" ||
     typeof transport.invoke !== "function"
   ) {
-    fail(
+    throw new WebMcpError(
       "INVALID_TOOL",
       "transport",
       "transport must provide inspect() and invoke()",
@@ -52,7 +53,7 @@ async function handoffFromTransport(
   try {
     inspected = await transport.inspect();
   } catch {
-    fail("INVALID_TOOL", "transport.inspect", "the Binding handshake failed");
+    throw new WebMcpError("INVALID_TOOL", "transport.inspect", "the Binding handshake failed");
   }
   const manifest = validateProjectionBindingManifest(inspected);
   return Object.freeze({
@@ -78,7 +79,7 @@ export async function prepareCatalog<Context>(
 ): Promise<PreparedTool<Context>[]> {
   for (const [index, declaration] of syncOptions.tools.entries()) {
     if (!toolDeclarations.has(declaration)) {
-      fail(
+      throw new WebMcpError(
         "INVALID_TOOL",
         `tools[${index}]`,
         "tools must be created by webMcpTool()",
@@ -106,7 +107,7 @@ export async function prepareCatalog<Context>(
     const name = declaration.name ?? interactionId;
     const path = `tools[${index}]`;
     if (!TOOL_NAME.test(name)) {
-      fail(
+      throw new WebMcpError(
         "INVALID_TOOL",
         `${path}.name`,
         declaration.name === undefined
@@ -115,7 +116,7 @@ export async function prepareCatalog<Context>(
       );
     }
     if (names.has(name)) {
-      fail("DUPLICATE_NAME", `${path}.name`, `duplicate WebMCP tool name: ${name}`);
+      throw new WebMcpError("DUPLICATE_NAME", `${path}.name`, `duplicate WebMCP tool name: ${name}`);
     }
     names.add(name);
 
@@ -124,7 +125,7 @@ export async function prepareCatalog<Context>(
       resolution.expected.docs.description ??
       resolution.expected.docs.summary;
     if (typeof description !== "string" || !description.trim()) {
-      fail(
+      throw new WebMcpError(
         "INVALID_TOOL",
         `${path}.description`,
         "tool description is required (declaration, interaction description, or summary)",
@@ -144,7 +145,7 @@ export async function prepareCatalog<Context>(
       inputAnnotations(resolution.expected),
     );
     if (!isObjectInputSchema(inputSchema)) {
-      fail(
+      throw new WebMcpError(
         "INVALID_TOOL",
         `${path}.inputSchema`,
         "WebMCP tools require an object-shaped one-input contract",

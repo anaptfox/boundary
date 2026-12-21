@@ -1,0 +1,288 @@
+{
+  "version": 1,
+  "$comment": "Reviewed cross-language conformance vectors for transport-neutral Handoff protocol rejections, conflict classification, HTTP status mapping, issues preservation, and client not-started certainty.",
+  "conflictRule": {
+    "status": 409,
+    "codePrefixes": ["STALE_"],
+    "codes": [
+      "INTERACTION_NOT_EXPOSED",
+      "MODE_NOT_EXPOSED"
+    ],
+    "otherwise": 400
+  },
+  "requestOutcomeConflictMappings": [
+    {
+      "controlErrorCode": "CONTROL_IDEMPOTENCY_CONFLICT",
+      "outcomeResultKind": "fault",
+      "outcomeCause": "idempotency-conflict",
+      "certainty": "not-started",
+      "httpStatus": 409,
+      "dispatched": true
+    },
+    {
+      "controlErrorCode": "CONTROL_IDEMPOTENCY_FENCED",
+      "outcomeResultKind": "fault",
+      "outcomeCause": "idempotency-fenced",
+      "certainty": "not-started",
+      "httpStatus": 409,
+      "dispatched": true
+    },
+    {
+      "controlErrorCode": "CONTROL_PRECONDITION_FAILED",
+      "outcomeResultKind": "fault",
+      "outcomeCause": "precondition-failed",
+      "certainty": "not-started",
+      "httpStatus": 409,
+      "dispatched": true
+    }
+  ],
+  "diagnosticCodes": [
+    {
+      "code": "STALE_BINDING",
+      "kind": "protocol",
+      "path": "invocation.bindingDigest",
+      "isConflict": true,
+      "httpStatus": 409,
+      "certainty": "not-started",
+      "dispatched": false
+    },
+    {
+      "code": "STALE_INSTALLATION",
+      "kind": "protocol",
+      "path": "invocation.installationId",
+      "isConflict": true,
+      "httpStatus": 409,
+      "certainty": "not-started",
+      "dispatched": false
+    },
+    {
+      "code": "STALE_CONTRACT",
+      "kind": "protocol",
+      "path": "invocation.expectedContractDigest",
+      "isConflict": true,
+      "httpStatus": 409,
+      "certainty": "not-started",
+      "dispatched": false
+    },
+    {
+      "code": "STALE_REALIZATION",
+      "kind": "protocol",
+      "path": "invocation.realizationId",
+      "isConflict": true,
+      "httpStatus": 409,
+      "certainty": "not-started",
+      "dispatched": false
+    },
+    {
+      "code": "INTERACTION_NOT_EXPOSED",
+      "kind": "protocol",
+      "path": "invocation.interactionId",
+      "isConflict": true,
+      "httpStatus": 409,
+      "certainty": "not-started",
+      "dispatched": false
+    },
+    {
+      "code": "MODE_NOT_EXPOSED",
+      "kind": "protocol",
+      "path": "invocation.mode",
+      "isConflict": true,
+      "httpStatus": 409,
+      "certainty": "not-started",
+      "dispatched": false
+    },
+    {
+      "code": "INVALID_INVOCATION",
+      "kind": "protocol",
+      "path": "invocation",
+      "isConflict": false,
+      "httpStatus": 400,
+      "certainty": "not-started",
+      "dispatched": false
+    },
+    {
+      "code": "UNSUPPORTED_VERSION",
+      "kind": "protocol",
+      "path": "invocation.version",
+      "isConflict": false,
+      "httpStatus": 400,
+      "certainty": "not-started",
+      "dispatched": false
+    },
+    {
+      "code": "INVALID_REQUEST",
+      "kind": "protocol",
+      "path": "request.body",
+      "isConflict": false,
+      "httpStatus": 400,
+      "certainty": "not-started",
+      "dispatched": false
+    },
+    {
+      "code": "STALE_TENANT",
+      "kind": "protocol",
+      "path": "invocation.bindingDigest",
+      "forwardCompat": true,
+      "isConflict": true,
+      "httpStatus": 409,
+      "certainty": "not-started",
+      "dispatched": false
+    }
+  ],
+  "issuesPreservationCases": [
+    {
+      "name": "single-validation-issue-preserved",
+      "envelope": {
+        "error": {
+          "kind": "protocol",
+          "code": "INVALID_INVOCATION",
+          "path": "invocation",
+          "issues": [
+            { "path": "invocation.bindingDigest", "message": "bindingDigest must be a valid sha256 digest" }
+          ],
+          "message": "The version 1 Handoff invocation was rejected."
+        }
+      },
+      "expected": {
+        "code": "INVALID_INVOCATION",
+        "path": "invocation",
+        "isConflict": false,
+        "certainty": "not-started",
+        "issues": [
+          { "path": "invocation.bindingDigest", "message": "bindingDigest must be a valid sha256 digest" }
+        ]
+      }
+    },
+    {
+      "name": "multiple-issues-preserved-in-exact-order",
+      "envelope": {
+        "error": {
+          "kind": "protocol",
+          "code": "INVALID_INVOCATION",
+          "path": "invocation",
+          "issues": [
+            { "path": "invocation.requestMeta", "message": "requestMeta is not permitted on direct invocations" },
+            { "path": "invocation.bindingDigest", "message": "bindingDigest must be a valid sha256 digest" }
+          ],
+          "message": "The version 1 Handoff invocation was rejected."
+        }
+      },
+      "expected": {
+        "code": "INVALID_INVOCATION",
+        "path": "invocation",
+        "isConflict": false,
+        "certainty": "not-started",
+        "issues": [
+          { "path": "invocation.requestMeta", "message": "requestMeta is not permitted on direct invocations" },
+          { "path": "invocation.bindingDigest", "message": "bindingDigest must be a valid sha256 digest" }
+        ]
+      }
+    },
+    {
+      "name": "absent-issues-stays-absent",
+      "envelope": {
+        "error": {
+          "kind": "protocol",
+          "code": "STALE_BINDING",
+          "path": "invocation.bindingDigest",
+          "message": "The version 1 Handoff invocation was rejected."
+        }
+      },
+      "expected": {
+        "code": "STALE_BINDING",
+        "path": "invocation.bindingDigest",
+        "isConflict": true,
+        "certainty": "not-started",
+        "hasIssues": false
+      }
+    }
+  ],
+  "clientCertaintyCases": [
+    {
+      "name": "validated-wire-protocol-rejection-http-409-stays-not-started",
+      "transport": "http",
+      "httpStatus": 409,
+      "wireRejection": {
+        "kind": "protocol",
+        "code": "STALE_BINDING",
+        "path": "invocation.bindingDigest",
+        "message": "The version 1 Handoff invocation was rejected."
+      },
+      "expectedClientVariant": "RemoteProtocolRejection",
+      "expectedCertainty": "not-started",
+      "mustNotDegradeToUnknown": true
+    },
+    {
+      "name": "validated-wire-protocol-rejection-non-http-courier-stays-not-started",
+      "transport": "transport-neutral",
+      "httpStatus": null,
+      "wireRejection": {
+        "kind": "protocol",
+        "code": "MODE_NOT_EXPOSED",
+        "path": "invocation.mode",
+        "message": "The version 1 Handoff invocation was rejected."
+      },
+      "expectedClientVariant": "RemoteProtocolRejection",
+      "expectedCertainty": "not-started",
+      "mustNotDegradeToUnknown": true
+    },
+    {
+      "name": "validated-forward-compat-stale-rejection-stays-not-started",
+      "transport": "transport-neutral",
+      "httpStatus": null,
+      "wireRejection": {
+        "kind": "protocol",
+        "code": "STALE_TENANT",
+        "path": "invocation.bindingDigest",
+        "message": "The version 1 Handoff invocation was rejected."
+      },
+      "expectedClientVariant": "RemoteProtocolRejection",
+      "expectedIsConflict": true,
+      "expectedCertainty": "not-started",
+      "mustNotDegradeToUnknown": true
+    },
+    {
+      "name": "validated-http-413-payload-too-large-stays-not-started",
+      "transport": "http",
+      "httpStatus": 413,
+      "wireRejection": {
+        "kind": "protocol",
+        "code": "PAYLOAD_TOO_LARGE",
+        "path": "request.body",
+        "message": "The version 1 Handoff invocation was rejected."
+      },
+      "expectedClientVariant": "RemoteProtocolRejection",
+      "expectedIsConflict": false,
+      "expectedCertainty": "not-started",
+      "mustNotDegradeToUnknown": true
+    },
+    {
+      "name": "validated-http-404-route-not-found-stays-not-started",
+      "transport": "http",
+      "httpStatus": 404,
+      "wireRejection": {
+        "kind": "protocol",
+        "code": "ROUTE_NOT_FOUND",
+        "path": "request.url",
+        "message": "No version 1 protocol route matched."
+      },
+      "expectedClientVariant": "RemoteProtocolRejection",
+      "expectedIsConflict": false,
+      "expectedCertainty": "not-started",
+      "mustNotDegradeToUnknown": true
+    },
+    {
+      "name": "internal-500-rejection-after-dispatch-or-transport-drop-remains-unknown",
+      "transport": "http",
+      "httpStatus": 500,
+      "wireRejection": {
+        "kind": "internal",
+        "code": "REMOTE_EXECUTION_FAILED",
+        "message": "The interaction could not be completed."
+      },
+      "expectedPathOmitted": true,
+      "expectedClientVariant": "TransportFault",
+      "expectedCertainty": "unknown"
+    }
+  ]
+}

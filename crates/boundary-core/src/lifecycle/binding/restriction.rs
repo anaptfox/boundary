@@ -2,7 +2,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use super::{
     Admission, AdmissionDecision, AdmissionRequest, BindResult, Binding, BindingManifest,
-    BoundInteraction, UnrealizedIssue, UnrealizedReason, UnrealizedReport, finish_binding,
+    BindingRevocation, BoundInteraction, UnrealizedIssue, UnrealizedReason, UnrealizedReport,
+    finish_binding,
 };
 use crate::{
     ProgramBuilder,
@@ -46,6 +47,7 @@ where
         match self.parent.admit(request.rebind(inherited)).await {
             AdmissionDecision::Admit => {
                 if request.is_live() {
+                    request.advance_stage();
                     self.additional.admit(request).await
                 } else {
                     // The caller's immediate post-admission liveness check returns
@@ -68,6 +70,39 @@ pub fn restrict_binding<C, Parent, Additional>(
     parent: &Binding<C, Parent>,
     projection: &Projection,
     additional: Additional,
+) -> BindResult<C, RestrictedAdmission<C, Parent, Additional>>
+where
+    C: Sync + ?Sized + 'static,
+    Parent: Admission<C>,
+    Additional: Admission<C>,
+{
+    restrict_binding_inner(parent, projection, additional, None)
+}
+
+/// Derives a narrower binding while retaining the parent's policies,
+/// lifecycle, and inherited `is_revoked` seams, and appending an additional
+/// stateless `is_revoked(context)` predicate evaluated after parent checks.
+#[must_use]
+pub fn restrict_binding_with_revocation<C, Parent, Additional, R>(
+    parent: &Binding<C, Parent>,
+    projection: &Projection,
+    additional: Additional,
+    is_revoked: R,
+) -> BindResult<C, RestrictedAdmission<C, Parent, Additional>>
+where
+    C: Sync + ?Sized + 'static,
+    Parent: Admission<C>,
+    Additional: Admission<C>,
+    R: BindingRevocation<C>,
+{
+    restrict_binding_inner(parent, projection, additional, Some(Arc::new(is_revoked)))
+}
+
+fn restrict_binding_inner<C, Parent, Additional>(
+    parent: &Binding<C, Parent>,
+    projection: &Projection,
+    additional: Additional,
+    child_revocation: Option<Arc<dyn BindingRevocation<C>>>,
 ) -> BindResult<C, RestrictedAdmission<C, Parent, Additional>>
 where
     C: Sync + ?Sized + 'static,
@@ -107,6 +142,10 @@ where
     }
     let mut ancestors = parent.ancestors.clone();
     ancestors.push(Arc::clone(&parent.revoked));
+    let mut revocation_checks = parent.revocation_checks.clone();
+    if let Some(check) = child_revocation {
+        revocation_checks.push(check);
+    }
     let revoked = Arc::new(AtomicBool::new(false));
     let admission = RestrictedAdmission {
         parent: Arc::clone(&parent.admission),
@@ -114,13 +153,16 @@ where
         additional,
         _context: std::marker::PhantomData,
     };
+    let seam = parent.seam.inherit_for(&manifest);
     finish_binding(
         manifest,
         Arc::clone(&parent.installation),
         Arc::new(admission),
         ancestors,
         revoked,
+        revocation_checks,
         parent.coordinators.clone(),
+        seam,
     )
 }
 

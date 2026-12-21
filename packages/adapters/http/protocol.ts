@@ -3,25 +3,37 @@ import type {
   ProjectionBindingManifest,
 } from "@foxworth/boundary";
 import {
-  createCheckedHandoff,
+  AdapterError,
+  createHandoffDispatcher,
+  DEFAULT_HANDOFF_LIMITS,
+  guardRawWireBytes,
   HandoffError,
-  validateHandoffInvocation,
-  validateHandoffOutcome,
+  httpStatusForRejectionCode,
+  isConflictRejectionCode,
+  statusForRemoteResult,
+  validateHandoffLimits,
   type HandoffInvocation,
+  type HandoffLimits,
   type HandoffOutcome,
+  type HandoffRejection,
+  type HandoffTarget,
 } from "@foxworth/boundary/handoff";
-import { AdapterError, RemoteProtocolRejection } from "@foxworth/boundary/handoff";
+import type {
+  ClientInspectOptions,
+  ClientInspectResult,
+  ClientInvokeFraming,
+  ClientTransport,
+} from "@foxworth/boundary/client";
 import type { HttpHandler } from "./handler";
-import { statusForRemoteResult } from "@foxworth/boundary/handoff";
+import { responseJson } from "./response-json";
 
 export type ProgramHandshake = ProjectionBindingManifest;
 
-import type { ClientTransport, ClientInvokeFraming } from "@foxworth/boundary/client";
-
 export type CreateProtocolHandlerOptions<Context> = Readonly<{
-  binding: ProjectionBinding<any, Context>;
+  binding: HandoffTarget<ProjectionBinding<any, Context>>;
   context(request: Request): Context | Promise<Context>;
   path: string;
+  limits?: Partial<HandoffLimits>;
 }>;
 
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
@@ -36,88 +48,183 @@ function json(body: unknown, status = 200, headers: HeadersInit = {}): Response 
 
 function protocolPath(path: string): string {
   if (!path.startsWith("/") || path.includes("?") || path.includes("#")) {
-    throw new AdapterError("INVALID_DECLARATION", "createProtocolHandler.path", "protocol path must be an absolute pathname");
+    throw new AdapterError(
+      "INVALID_DECLARATION",
+      "createProtocolHandler.path",
+      "protocol path must be an absolute pathname",
+    );
   }
   const normalized = path.length > 1 ? path.replace(/\/+$/u, "") : path;
   if (normalized === "/") {
-    throw new AdapterError("INVALID_DECLARATION", "createProtocolHandler.path", "protocol path must not claim the application root");
+    throw new AdapterError(
+      "INVALID_DECLARATION",
+      "createProtocolHandler.path",
+      "protocol path must not claim the application root",
+    );
   }
   return normalized;
 }
 
-async function body(request: Request): Promise<unknown> {
+function declaredContentLength(request: Request): number | undefined {
+  const raw = request.headers.get("content-length");
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+async function body(request: Request, limits: HandoffLimits): Promise<unknown> {
+  const declared = declaredContentLength(request);
+  if (declared !== undefined && declared > limits.maxPayloadBytes) {
+    throw new HandoffError(
+      "PAYLOAD_TOO_LARGE",
+      "request.body",
+      `wire payload exceeds maxPayloadBytes (${limits.maxPayloadBytes})`,
+    );
+  }
   const text = await request.text();
   if (!text) {
-    throw new AdapterError("INVALID_REQUEST", "request.body", "version 1 Handoff invocation is required");
+    throw new AdapterError(
+      "INVALID_REQUEST",
+      "request.body",
+      "version 1 Handoff invocation is required",
+    );
   }
+  guardRawWireBytes(text, limits, "request.body");
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new AdapterError("INVALID_REQUEST", "request.body", "request body must be valid JSON");
+    throw new AdapterError(
+      "INVALID_REQUEST",
+      "request.body",
+      "request body must be valid JSON",
+    );
   }
 }
 
-function failure(error: unknown): Response {
-  const known = error instanceof AdapterError || error instanceof HandoffError;
-  const code = known ? String((error as { code: unknown }).code) : "REMOTE_EXECUTION_FAILED";
-  const path = known ? String((error as { path: unknown }).path) : "protocol";
-  const conflict = code.startsWith("STALE_") || code === "INTERACTION_NOT_EXPOSED" || code === "MODE_NOT_EXPOSED";
-  const issues = error instanceof HandoffError ? error.issues : undefined;
-  return json({
-    error: {
-      kind: known ? "protocol" : "internal",
-      code,
-      ...(known ? { path } : {}),
-      ...(issues === undefined ? {} : { issues }),
-      message: known
-        ? "The version 1 Handoff invocation was rejected."
-        : "The interaction could not be completed.",
+function rejectionResponse(rejection: HandoffRejection): Response {
+  if (rejection.kind === "internal") {
+    return json(
+      {
+        error: {
+          kind: "internal",
+          code: rejection.code,
+          message: rejection.message,
+        },
+      },
+      500,
+    );
+  }
+  const status =
+    rejection.code === "PAYLOAD_TOO_LARGE"
+      ? 413
+      : httpStatusForRejectionCode(rejection.code);
+  return json(
+    {
+      error: {
+        kind: "protocol",
+        code: rejection.code,
+        path: rejection.path,
+        ...(rejection.issues === undefined ? {} : { issues: rejection.issues }),
+        message: rejection.message,
+      },
     },
-  }, known ? (conflict ? 409 : 400) : 500);
+    status,
+  );
 }
 
-/** Opt-in version 1 Handoff protocol for one pinned live Binding. */
+function errorResponse(error: unknown): Response {
+  if (error instanceof HandoffError) {
+    return rejectionResponse({
+      kind: "protocol",
+      certainty: "not-started",
+      code: error.code,
+      path: error.path,
+      ...(error.issues === undefined ? {} : { issues: error.issues }),
+      isConflict: isConflictRejectionCode(error.code),
+      message: "The version 1 Handoff invocation was rejected.",
+    });
+  }
+  if (error instanceof AdapterError) {
+    return rejectionResponse({
+      kind: "protocol",
+      certainty: "not-started",
+      code: error.code,
+      path: error.path,
+      isConflict: isConflictRejectionCode(error.code),
+      message: "The version 1 Handoff invocation was rejected.",
+    });
+  }
+  return rejectionResponse({
+    kind: "internal",
+    certainty: "not-started",
+    code: "REMOTE_EXECUTION_FAILED",
+    message: "The interaction could not be completed.",
+  });
+}
+
+/** Opt-in version 1 Handoff protocol for one pinned live Binding or BindingSlot. */
 export function createProtocolHandler<Context>(
   options: CreateProtocolHandlerOptions<Context>,
 ): HttpHandler {
   if (!options || typeof options.context !== "function") {
-    throw new AdapterError("INVALID_DECLARATION", "createProtocolHandler.context", "context must resolve one invocation-scoped host value");
+    throw new AdapterError(
+      "INVALID_DECLARATION",
+      "createProtocolHandler.context",
+      "context must resolve one invocation-scoped host value",
+    );
   }
+  const limits =
+    options.limits === undefined
+      ? DEFAULT_HANDOFF_LIMITS
+      : validateHandoffLimits(options.limits);
   const base = protocolPath(options.path);
-  const checked = createCheckedHandoff(options.binding);
+  const dispatcher = createHandoffDispatcher<Context>(
+    options.binding,
+    options.limits === undefined ? {} : { limits },
+  );
 
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === `${base}/manifest`) {
       try {
-        const handoff = await checked;
-        const etag = `"${handoff.manifest.bindingDigest}"`;
+        const manifest = await dispatcher.inspect();
+        const etag = `"${manifest.bindingDigest}"`;
         if (request.headers.get("if-none-match") === etag) {
           return new Response(null, { status: 304, headers: { etag } });
         }
-        return json(handoff.manifest, 200, { etag, "cache-control": "no-cache" });
+        return json(manifest, 200, { etag, "cache-control": "no-cache" });
       } catch (error) {
-        return failure(error);
+        return errorResponse(error);
       }
     }
     if (request.method === "POST" && url.pathname === `${base}/invoke`) {
+      let rawBody: unknown;
       try {
-        const invocation = validateHandoffInvocation(await body(request));
-        const handoff = await checked;
-        const outcome = await handoff.invoke(invocation, await options.context(request));
-        return json(outcome, statusForRemoteResult(outcome));
+        rawBody = await body(request, limits);
       } catch (error) {
-        return failure(error);
+        return errorResponse(error);
       }
+      const result = await dispatcher.dispatch(rawBody, () =>
+        options.context(request),
+      );
+      if (result.kind === "outcome") {
+        return json(result.outcome, statusForRemoteResult(result.outcome));
+      }
+      return rejectionResponse(result.rejection);
     }
-    return json({
-      error: {
-        kind: "protocol",
-        code: "ROUTE_NOT_FOUND",
-        path: "request.url",
-        message: "No version 1 protocol route matched.",
+    return json(
+      {
+        error: {
+          kind: "protocol",
+          code: "ROUTE_NOT_FOUND",
+          path: "request.url",
+          message: "No version 1 protocol route matched.",
+        },
       },
-    }, 404);
+      404,
+    );
   };
 }
 
@@ -127,73 +234,81 @@ export type FetchTransportOptions = Readonly<{
   headers?: HeadersInit;
 }>;
 
-async function responseJson(
-  response: Response,
-  path: string,
-  acceptOutcome = false,
-): Promise<unknown> {
-  let value: unknown;
-  try {
-    value = await response.json();
-  } catch {
-    throw new AdapterError("TRANSPORT_FAILURE", path, "transport returned invalid JSON");
-  }
-  if (!response.ok) {
-    if (acceptOutcome) {
-      try {
-        return validateHandoffOutcome(value);
-      } catch {
-        // Fall through to the sanitized transport diagnostic below.
-      }
-    }
-    const remote = value && typeof value === "object" && "error" in value
-      ? (value as { error?: { kind?: unknown; code?: unknown; path?: unknown } }).error
-      : undefined;
-    if (
-      acceptOutcome &&
-      (response.status === 400 || response.status === 409) &&
-      remote?.kind === "protocol" &&
-      typeof remote.code === "string" &&
-      typeof remote.path === "string"
-    ) {
-      throw new RemoteProtocolRejection(
-        response.status,
-        remote.code,
-        remote.path,
-      );
-    }
-    throw new AdapterError(
-      response.status === 409 ? "STALE_BINDING" : "TRANSPORT_FAILURE",
-      path,
-      typeof remote?.code === "string" ? `remote rejected the request: ${remote.code}` : `transport returned HTTP ${response.status}`,
-    );
-  }
-  return value;
-}
-
 /** Fetch transport for the exact two-endpoint version 1 protocol. */
 export function fetchTransport(options: FetchTransportOptions): ClientTransport {
   const fetcher = options.fetch ?? globalThis.fetch;
   if (typeof fetcher !== "function") {
-    throw new AdapterError("INVALID_DECLARATION", "fetchTransport.fetch", "fetch is unavailable");
+    throw new AdapterError(
+      "INVALID_DECLARATION",
+      "fetchTransport.fetch",
+      "fetch is unavailable",
+    );
   }
   const base = options.baseUrl.replace(/\/+$/u, "");
   if (!base) {
-    throw new AdapterError("INVALID_DECLARATION", "fetchTransport.baseUrl", "baseUrl is required");
+    throw new AdapterError(
+      "INVALID_DECLARATION",
+      "fetchTransport.baseUrl",
+      "baseUrl is required",
+    );
   }
+  const baseHeaders =
+    options.headers === undefined ? undefined : new Headers(options.headers);
+
   return Object.freeze({
-    async inspect(): Promise<ProjectionBindingManifest> {
+    async inspect(
+      inspectOptions?: ClientInspectOptions,
+    ): Promise<ClientInspectResult> {
+      const headers = new Headers(baseHeaders);
+      if (inspectOptions?.ifNoneMatch !== undefined) {
+        headers.set("if-none-match", inspectOptions.ifNoneMatch);
+      }
+      const hasHeaders = !headers.entries().next().done;
       const response = await fetcher(`${base}/manifest`, {
         method: "GET",
-        ...(options.headers === undefined ? {} : { headers: options.headers }),
+        ...(hasHeaders ? { headers } : {}),
+        ...(inspectOptions?.signal === undefined
+          ? {}
+          : { signal: inspectOptions.signal }),
       });
-      return await responseJson(response, "transport.inspect") as ProjectionBindingManifest;
+      if (response.status === 304) {
+        const etag = response.headers.get("etag") ?? undefined;
+        return Object.freeze({
+          notModified: true as const,
+          ...(etag === undefined ? {} : { etag }),
+        });
+      }
+      if (!response.ok) {
+        throw new AdapterError(
+          "TRANSPORT_FAILURE",
+          "transport.inspect",
+          `transport returned HTTP ${response.status}`,
+        );
+      }
+      let manifest: unknown;
+      try {
+        manifest = await response.json();
+      } catch {
+        throw new AdapterError(
+          "INVALID_RESPONSE",
+          "transport.inspect",
+          "transport returned invalid JSON",
+        );
+      }
+      if (inspectOptions === undefined) {
+        return manifest as ProjectionBindingManifest;
+      }
+      const etag = response.headers.get("etag") ?? undefined;
+      return Object.freeze({
+        manifest: manifest as ProjectionBindingManifest,
+        ...(etag === undefined ? {} : { etag }),
+      });
     },
     async invoke(
       invocation: HandoffInvocation,
       framing?: ClientInvokeFraming,
     ): Promise<HandoffOutcome> {
-      const headers = new Headers(options.headers);
+      const headers = new Headers(baseHeaders);
       if (framing?.headers) {
         new Headers(framing.headers).forEach((value, key) => {
           headers.set(key, value);
@@ -204,12 +319,13 @@ export function fetchTransport(options: FetchTransportOptions): ClientTransport 
         method: "POST",
         headers,
         body: JSON.stringify(invocation),
+        ...(framing?.signal === undefined ? {} : { signal: framing.signal }),
       });
-      return await responseJson(
+      return (await responseJson(
         response,
         "transport.invoke",
         true,
-      ) as HandoffOutcome;
+      )) as HandoffOutcome;
     },
   });
 }

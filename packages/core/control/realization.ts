@@ -1,6 +1,10 @@
 import { cloneJson, hashJson, isInteractionId, isSha256Digest, type JsonObject, type JsonValue, type InteractionIdentity, type Sha256Digest } from "@foxworth/boundary/program";
 import { exactObject } from "#program/internal";
 import { controlError } from "./errors";
+import {
+  rejectWithInstanceDiagnostic,
+  stampInstanceDiagnostic,
+} from "./instance-diagnostic";
 import type { AnyControlHook, ControlHook, ControlTarget } from "./types";
 
 export const CONTROL_REALIZATION_DOMAIN = "boundary.control-realization/v1";
@@ -65,6 +69,7 @@ const CONTROL_HOOK_FIELDS = Object.freeze([
   "verify",
   "reconcile",
 ] as const);
+const CONTROL_HOOK_OPTIONAL_FIELDS = Object.freeze(["checkPrecondition"] as const);
 
 function snapshotInteractionIdentity(value: unknown): ControlRealizationIdentity {
   let candidate: JsonValue;
@@ -90,13 +95,7 @@ function snapshotInteractionIdentity(value: unknown): ControlRealizationIdentity
   const object = exactObject(candidate, {
     path: "control.identity",
     keys: ["interactionId", "contractDigest"],
-    fail: (failure) => {
-      throw controlError(
-        "CONTROL_INVALID_REALIZATION",
-        failure.path,
-        failure.message,
-      );
-    },
+    error: (failure) => controlError("CONTROL_INVALID_REALIZATION", failure.path, failure.message),
   });
   if (!isInteractionId(object.interactionId)) {
     throw controlError(
@@ -122,10 +121,12 @@ export function requireResolvedControl<Context>(
   control: ResolvedControl<Context>,
 ): ResolvedControl<Context> {
   if (!control || typeof control !== "object" || !resolvedControls.has(control)) {
-    throw controlError(
+    throw rejectWithInstanceDiagnostic(
       "CONTROL_INVALID_REALIZATION",
       "control",
       "an authentic digested controlled realization is required",
+      control,
+      "ResolvedControl",
     );
   }
   return control;
@@ -159,13 +160,7 @@ function snapshotRuntimeIdentity(value: unknown): ControlRuntimeIdentity {
       "requestRealizationId",
       "executionRealizationId",
     ],
-    fail: (failure) => {
-      throw controlError(
-        "CONTROL_INVALID_REALIZATION",
-        failure.path,
-        failure.message,
-      );
-    },
+    error: (failure) => controlError("CONTROL_INVALID_REALIZATION", failure.path, failure.message),
   });
   for (const field of [
     "bindingDigest",
@@ -307,8 +302,9 @@ export function validateControlHook<Context = unknown>(
   const fields = exactObject(value, {
     path,
     keys: CONTROL_HOOK_FIELDS,
-    fail: (failure) => {
-      throw failure.code === "SNAPSHOT_INVALID_PROPERTY"
+    optionalKeys: CONTROL_HOOK_OPTIONAL_FIELDS,
+    error: (failure) => {
+      return failure.code === "SNAPSHOT_INVALID_PROPERTY"
         ? controlError(
             "CONTROL_INVALID_REALIZATION",
             failure.path,
@@ -317,14 +313,27 @@ export function validateControlHook<Context = unknown>(
         : controlError(
             "CONTROL_INVALID_REALIZATION",
             path,
-            "control realization must contain exactly realizationDigest, state, preview, plan, apply, verify, and reconcile",
+            "control realization must contain realizationDigest, state, preview, plan, apply, verify, and reconcile",
           );
     },
-  }) as Record<(typeof CONTROL_HOOK_FIELDS)[number], unknown>;
+  }) as Record<
+    (typeof CONTROL_HOOK_FIELDS)[number] | (typeof CONTROL_HOOK_OPTIONAL_FIELDS)[number],
+    unknown
+  >;
   requiredFunction(fields.plan, `${path}.plan`);
   requiredFunction(fields.apply, `${path}.apply`);
   requiredFunction(fields.verify, `${path}.verify`);
   requiredFunction(fields.reconcile, `${path}.reconcile`);
+  if (
+    fields.checkPrecondition !== undefined &&
+    typeof fields.checkPrecondition !== "function"
+  ) {
+    throw controlError(
+      "CONTROL_INVALID_REALIZATION",
+      `${path}.checkPrecondition`,
+      "control checkPrecondition must be a function",
+    );
+  }
   if (!isSha256Digest(fields.realizationDigest)) {
     throw controlError(
       "CONTROL_INVALID_REALIZATION",
@@ -340,6 +349,9 @@ export function validateControlHook<Context = unknown>(
     apply: fields.apply,
     verify: fields.verify,
     reconcile: fields.reconcile,
+    ...(fields.checkPrecondition === undefined
+      ? {}
+      : { checkPrecondition: fields.checkPrecondition }),
   }) as AnyControlHook<Context>;
   controlHookSnapshots.set(value, snapshot);
   controlHookSnapshots.set(snapshot, snapshot);
@@ -418,16 +430,21 @@ export function digestControlRealization<Context = unknown>(
     stateSchema,
     previewSchema,
   });
-  const resolved = Object.freeze({
-    identity: exactIdentity,
-    hook,
-    controlDigest: hashJson(
-      CONTROL_REALIZATION_DOMAIN,
-      digestIdentity as unknown as JsonObject,
+  const resolved = Object.freeze(
+    stampInstanceDiagnostic(
+      {
+        identity: exactIdentity,
+        hook,
+        controlDigest: hashJson(
+          CONTROL_REALIZATION_DOMAIN,
+          digestIdentity as unknown as JsonObject,
+        ),
+        stateSchema,
+        previewSchema,
+      },
+      "ResolvedControl",
     ),
-    stateSchema,
-    previewSchema,
-  });
+  );
   resolvedControls.add(resolved);
   return resolved;
 }

@@ -76,7 +76,6 @@ Import the subpath that owns the capability you need. Ordinary TypeScript integr
 | `@foxworth/boundary/react` and `@foxworth/boundary/react/styles.css` | React hooks, cache invalidation, and optional styles | [Adapters](./reference/adapters.md) |
 | `@foxworth/boundary/cloudflare` and `@foxworth/boundary/electron` | Platform integrations | [Adapters](./reference/adapters.md) |
 | `@foxworth/boundary/yjs` and `@foxworth/boundary/automerge` | **Experimental** local CRDT snapshot capture and JSON projection | [CRDT snapshots](./guides/crdt-snapshots.md) |
-| `@foxworth/boundary/plugin` | WIT projection, WASM plugin inspection, and loading | [Plugins](./reference/plugin.md) |
 | `@foxworth/boundary/reach` and `@foxworth/boundary/bus` | Reach records and the local bus client | [Reach](./reference/reach.md) |
 
 The [Rust reference](./reference/rust.md) covers the independent native Rust crate (`boundary-core`). The [normative specification](./spec/README.md) defines exact cross-language laws and conformance vectors.

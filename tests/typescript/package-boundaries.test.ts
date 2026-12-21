@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { moduleSpecifiers, runtimeModuleSpecifiers, sourceResolver } from "../../scripts/check/module-graph.mjs";
 
 const root = path.join(process.cwd(), "packages");
-const groups = ["core", "discovery", "guests", "callers", "adapters"];
+const groups = ["core", "discovery", "callers", "adapters"];
 describe("SDK ownership boundaries", () => {
   it("publishes one SDK with explicit capability subpaths", () => {
     const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
@@ -15,7 +15,9 @@ describe("SDK ownership boundaries", () => {
     expect(manifest.private).toBeUndefined();
     expect(manifest.publishConfig.access).toBe("public");
     expect(manifest.scripts.prepublishOnly).toContain("publishing is disabled");
-    for (const subpath of ["program", "handoff", "control", "reach", "bus", "plugin", "client", "http", "react", "mcp", "webmcp"]) {
+    expect(manifest.exports["./plugin"]).toBeUndefined();
+    expect(manifest.peerDependencies["@bytecodealliance/jco"]).toBeUndefined();
+    for (const subpath of ["program", "handoff", "control", "reach", "bus", "client", "http", "react", "mcp", "webmcp"]) {
       expect(manifest.exports).toHaveProperty(`./${subpath}`);
     }
     for (const [key, target] of Object.entries(manifest.exports) as [string, string][]) {

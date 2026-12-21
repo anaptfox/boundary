@@ -1,9 +1,10 @@
 use super::{
-    Admission, BoundInteraction, Caller, CallerError, PortableInvocationOutcome, RequestError,
+    Admission, BoundInteraction, Caller, CallerError, InteractionMode, PortableInvocationOutcome,
+    RequestError, seam::DispatchSeamDetail,
 };
 use crate::handoff::{
-    HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffResult, input_is_valid,
-    validate_outcome, validate_response,
+    HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffRequestMeta, HandoffResult,
+    input_is_valid, validate_outcome, validate_response,
 };
 use crate::lifecycle::{
     CoordinatedInvocation, CoordinationError, CoordinationFuture, InvocationCertainty,
@@ -48,16 +49,30 @@ where
         context: &C,
         bound: &BoundInteraction,
         input: Value,
+        request_meta: Option<HandoffRequestMeta>,
     ) -> PortableInvocationOutcome {
         if self.binding.coordinators.is_empty() {
-            return self.dispatch_portable(context, bound, input).await;
+            return self
+                .dispatch_portable(context, bound, input, request_meta)
+                .await;
         }
-        let Ok(invocation) = HandoffInvocation::new(
-            &self.binding.manifest,
-            bound.interaction_id(),
-            bound.mode(),
-            input,
-        ) else {
+        let invocation = match (bound.mode(), request_meta) {
+            (InteractionMode::Request, Some(meta)) => HandoffInvocation::new_with_request_meta(
+                &self.binding.manifest,
+                bound.interaction_id(),
+                bound.mode(),
+                input,
+                meta,
+            ),
+            (_, None) => HandoffInvocation::new(
+                &self.binding.manifest,
+                bound.interaction_id(),
+                bound.mode(),
+                input,
+            ),
+            (InteractionMode::Direct, Some(_)) => return unknown(),
+        };
+        let Ok(invocation) = invocation else {
             return unknown();
         };
         let dispatched = AtomicBool::new(false);
@@ -80,7 +95,7 @@ where
     ) -> CoordinationFuture<'a> {
         Box::pin(async move {
             // Every owned continuation rechecks revocation after any host queue awaits.
-            if self.check_live().is_err() {
+            if self.check_live(context).is_err() {
                 return HandoffOutcome::new(
                     invocation,
                     InvocationCertainty::NotStarted,
@@ -94,7 +109,12 @@ where
             let Some(coordinator) = self.binding.coordinators.get(index) else {
                 dispatched.store(true, Ordering::Release);
                 let result = self
-                    .dispatch_portable(context, bound, invocation.input().clone())
+                    .dispatch_portable(
+                        context,
+                        bound,
+                        invocation.input().clone(),
+                        invocation.request_meta().cloned(),
+                    )
                     .await;
                 return into_handoff(result, invocation);
             };
@@ -114,7 +134,7 @@ where
             let outcome = GuardedFuture(future).await?;
             // A queued retained disclosure remains subject to live revocation.
             // Once dispatch entered, preserve its observed execution truth.
-            if !dispatched.load(Ordering::Acquire) && self.check_live().is_err() {
+            if !dispatched.load(Ordering::Acquire) && self.check_live(context).is_err() {
                 return HandoffOutcome::new(
                     invocation,
                     InvocationCertainty::NotStarted,
@@ -136,37 +156,83 @@ where
         context: &C,
         bound: &BoundInteraction,
         input: Value,
-    ) -> Result<O::Output, CallerError<O::Error>> {
-        match self.invoke_portable(context, bound, input).await {
-            PortableInvocationOutcome::Returned(value) => {
-                O::OutputCodec::decode(value).map_err(|_| CallerError::Unknown)
+    ) -> (Result<O::Output, CallerError<O::Error>>, DispatchSeamDetail) {
+        let (outcome, denial_stage) = self.invoke_portable_raw(context, bound, input, None).await;
+        match outcome {
+            PortableInvocationOutcome::Returned(value) => match O::OutputCodec::decode(value) {
+                Ok(output) => (Ok(output), DispatchSeamDetail::default()),
+                Err(_) => (
+                    Err(CallerError::Unknown),
+                    DispatchSeamDetail {
+                        denial_stage: 0,
+                        fault_cause: Some(HandoffFaultCause::InvalidRealizationOutcome),
+                    },
+                ),
+            },
+            PortableInvocationOutcome::Declared { code, details } => {
+                match crate::codec::decode_declared::<O::Error, O::ErrorCodec>(&code, details) {
+                    Ok(error) => (
+                        Err(CallerError::Declared(error)),
+                        DispatchSeamDetail::default(),
+                    ),
+                    Err(_) => (
+                        Err(CallerError::Unknown),
+                        DispatchSeamDetail {
+                            denial_stage: 0,
+                            fault_cause: Some(HandoffFaultCause::InvalidRealizationOutcome),
+                        },
+                    ),
+                }
             }
-            PortableInvocationOutcome::Declared { code, details } => Err(CallerError::Declared(
-                crate::codec::decode_declared::<O::Error, O::ErrorCodec>(&code, details)
-                    .map_err(|_| CallerError::Unknown)?,
-            )),
-            PortableInvocationOutcome::Denied(code) => Err(CallerError::Denied { code }),
+            PortableInvocationOutcome::Denied(code) => (
+                Err(CallerError::Denied { code }),
+                DispatchSeamDetail {
+                    denial_stage,
+                    fault_cause: None,
+                },
+            ),
             PortableInvocationOutcome::Fault {
+                cause,
                 certainty: InvocationCertainty::Unknown,
-                ..
-            } => Err(CallerError::Unknown),
+            } => (
+                Err(CallerError::Unknown),
+                DispatchSeamDetail {
+                    denial_stage: 0,
+                    fault_cause: Some(cause),
+                },
+            ),
             PortableInvocationOutcome::Fault {
+                cause,
                 certainty: InvocationCertainty::NotCompleted,
-                ..
-            } => Err(CallerError::NotCompleted),
+            } => (
+                Err(CallerError::NotCompleted),
+                DispatchSeamDetail {
+                    denial_stage: 0,
+                    fault_cause: Some(cause),
+                },
+            ),
             PortableInvocationOutcome::Fault {
                 cause: HandoffFaultCause::Revoked,
                 ..
-            } => Err(CallerError::Revoked),
+            } => (Err(CallerError::Revoked), DispatchSeamDetail::default()),
             PortableInvocationOutcome::Fault {
                 cause: HandoffFaultCause::InvalidInput,
                 ..
-            } => Err(CallerError::InvalidInput),
+            } => (
+                Err(CallerError::InvalidInput),
+                DispatchSeamDetail::default(),
+            ),
             PortableInvocationOutcome::Fault {
+                cause,
                 certainty: InvocationCertainty::NotStarted,
-                ..
-            } => Err(CallerError::NotStarted),
-            _ => Err(CallerError::Unknown),
+            } => (
+                Err(CallerError::NotStarted),
+                DispatchSeamDetail {
+                    denial_stage: 0,
+                    fault_cause: Some(cause),
+                },
+            ),
+            _ => (Err(CallerError::Unknown), DispatchSeamDetail::default()),
         }
     }
 
@@ -175,23 +241,69 @@ where
         context: &C,
         bound: &BoundInteraction,
         input: Value,
-    ) -> Result<Value, RequestError> {
-        match self.invoke_portable(context, bound, input).await {
-            PortableInvocationOutcome::Proposed(value) => Ok(value),
-            PortableInvocationOutcome::Denied(code) => Err(RequestError::Denied { code }),
+    ) -> (Result<Value, RequestError>, DispatchSeamDetail) {
+        let (outcome, denial_stage) = self.invoke_portable_raw(context, bound, input, None).await;
+        match outcome {
+            PortableInvocationOutcome::Proposed(value) => {
+                (Ok(value), DispatchSeamDetail::default())
+            }
+            PortableInvocationOutcome::Denied(code) => (
+                Err(RequestError::Denied { code }),
+                DispatchSeamDetail {
+                    denial_stage,
+                    fault_cause: None,
+                },
+            ),
             PortableInvocationOutcome::Fault {
+                cause,
                 certainty: InvocationCertainty::Unknown,
-                ..
-            } => Err(RequestError::Uncertain),
+            } => (
+                Err(RequestError::Uncertain),
+                DispatchSeamDetail {
+                    denial_stage: 0,
+                    fault_cause: Some(cause),
+                },
+            ),
             PortableInvocationOutcome::Fault {
                 cause: HandoffFaultCause::Revoked,
                 ..
-            } => Err(RequestError::Revoked),
+            } => (Err(RequestError::Revoked), DispatchSeamDetail::default()),
+            PortableInvocationOutcome::Fault {
+                cause: HandoffFaultCause::IdempotencyConflict,
+                ..
+            } => (
+                Err(RequestError::IdempotencyConflict),
+                DispatchSeamDetail::default(),
+            ),
+            PortableInvocationOutcome::Fault {
+                cause: HandoffFaultCause::IdempotencyFenced,
+                ..
+            } => (
+                Err(RequestError::IdempotencyFenced),
+                DispatchSeamDetail::default(),
+            ),
+            PortableInvocationOutcome::Fault {
+                cause: HandoffFaultCause::PreconditionFailed,
+                ..
+            } => (
+                Err(RequestError::PreconditionFailed),
+                DispatchSeamDetail::default(),
+            ),
             PortableInvocationOutcome::Fault {
                 cause: HandoffFaultCause::InvalidInput,
                 ..
-            } => Err(RequestError::InvalidInput),
-            _ => Err(RequestError::Unknown),
+            } => (
+                Err(RequestError::InvalidInput),
+                DispatchSeamDetail::default(),
+            ),
+            PortableInvocationOutcome::Fault { cause, .. } => (
+                Err(RequestError::Unknown),
+                DispatchSeamDetail {
+                    denial_stage: 0,
+                    fault_cause: Some(cause),
+                },
+            ),
+            _ => (Err(RequestError::Unknown), DispatchSeamDetail::default()),
         }
     }
 }

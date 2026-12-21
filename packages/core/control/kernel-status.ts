@@ -1,6 +1,6 @@
 import { cloneJson, type JsonValue } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
-import { controlError } from "./errors";
+import { controlError, type ControlError } from "./errors";
 import {
   publicGrant,
   snapshotGrantRecord,
@@ -23,8 +23,8 @@ import {
 } from "./reader-scope";
 import type { ControlJournal, ControlReaderScope, ControlPageQuery, ControlPage, ControlStatusChain } from "./types";
 
-function invalidStatus(path: string, message: string): never {
-  throw controlError("CONTROL_INTEGRITY_MISMATCH", path, message);
+function invalidStatus(path: string, message: string): ControlError {
+  return controlError("CONTROL_INTEGRITY_MISMATCH", path, message);
 }
 
 export async function statusControl(
@@ -43,7 +43,7 @@ export async function statusControl(
   }
   const proposal = requireValidProposal(rawProposal);
   if (proposal.id !== proposalId) {
-    invalidStatus(
+    throw invalidStatus(
       "status.proposal.id",
       "journal proposal id does not match its requested key",
     );
@@ -70,19 +70,19 @@ function statusFromChain(
   proposal: Awaited<ReturnType<typeof requireValidProposal>>,
   chain: ControlStatusChain,
 ): PublicControlStatus {
-  if (chain.proposalDigest !== proposal.proposalDigest) invalidStatus("status.chain", "batch key mismatch");
+  if (chain.proposalDigest !== proposal.proposalDigest) throw invalidStatus("status.chain", "batch key mismatch");
   const { grant: rawGrant, attempt: rawAttempt, receipt: rawReceipt } = chain;
   const grant = rawGrant === undefined
     ? undefined
     : snapshotGrantRecord(rawGrant, "status.grant");
   if (grant && !grantMatchesProposal(grant, proposal)) {
-    invalidStatus("status.grant", "grant does not match the exact proposal identity");
+    throw invalidStatus("status.grant", "grant does not match the exact proposal identity");
   }
   const attempt = rawAttempt === undefined
     ? undefined
     : snapshotAttemptRecord(rawAttempt);
   if (attempt && (!grant || !attemptMatches(attempt, proposal, grant))) {
-    invalidStatus("status.attempt", "attempt does not match an exact proposal and grant");
+    throw invalidStatus("status.attempt", "attempt does not match an exact proposal and grant");
   }
   const receipt = rawReceipt === undefined
     ? undefined
@@ -91,7 +91,7 @@ function statusFromChain(
     receipt &&
     (!grant || !attempt || !receiptMatches(receipt, attempt, proposal, grant))
   ) {
-    invalidStatus(
+    throw invalidStatus(
       "status.receipt",
       "receipt does not match an exact completed and verified attempt",
     );
@@ -111,7 +111,7 @@ export async function listControl(
 ): Promise<readonly PublicControlStatus[]> {
   const scope = snapshotControlReaderScope(scopeValue);
   const found = filter?.proposalId === undefined ? undefined : await journal.getProposal(filter.proposalId);
-  if (found && found.id !== filter?.proposalId) invalidStatus("list.proposal.id", "journal key mismatch");
+  if (found && found.id !== filter?.proposalId) throw invalidStatus("list.proposal.id", "journal key mismatch");
   const rawProposals = filter?.proposalId === undefined
     ? await journal.listProposals() : found === undefined ? [] : [found];
   if (!Array.isArray(rawProposals)) {
@@ -145,12 +145,12 @@ export async function listControl(
     if (journal.readStatusChains) {
       const chains = await journal.readStatusChains(batch.map((proposal) => proposal.proposalDigest));
       if (!Array.isArray(chains) || chains.length !== batch.length) {
-        invalidStatus("list.chains", "batch length mismatch");
+        throw invalidStatus("list.chains", "batch length mismatch");
       }
       statuses.push(...batch.map((proposal, index) => {
         const chain = chains[index];
         if (!chain || typeof chain !== "object" || Array.isArray(chain)) {
-          invalidStatus("list.chains", "batch entry must be an object");
+          throw invalidStatus("list.chains", "batch entry must be an object");
         }
         return statusFromChain(proposal, chain);
       }));
@@ -186,22 +186,22 @@ export async function pageControl(
     return Object.freeze({ items: Object.freeze([]) });
   }
   const rows = await journal.queryProposals(Object.freeze({ ...query, scope, limit: query.limit + 1 }));
-  if (!Array.isArray(rows) || rows.length > query.limit + 1) invalidStatus("page.rows", "journal exceeded page bound");
+  if (!Array.isArray(rows) || rows.length > query.limit + 1) throw invalidStatus("page.rows", "journal exceeded page bound");
   let previous = query.afterId;
   const proposals = [];
   for (const row of rows) {
     if (!controlReaderScopeIncludes(scope, row) ||
         (query.interactionId !== undefined && row.interactionId !== query.interactionId)) {
-      invalidStatus("page.scope", "journal returned a row outside requested scope");
+      throw invalidStatus("page.scope", "journal returned a row outside requested scope");
     }
     const proposal = requireValidProposal(row);
-    if (previous !== undefined && compareUtf8(previous, proposal.id) >= 0) invalidStatus("page.cursor", "journal rows must strictly advance cursor");
+    if (previous !== undefined && compareUtf8(previous, proposal.id) >= 0) throw invalidStatus("page.cursor", "journal rows must strictly advance cursor");
     previous = proposal.id;
     proposals.push(proposal);
   }
   const selected = proposals.slice(0, query.limit);
   const chains = await journal.readStatusChains(selected.map((proposal) => proposal.proposalDigest));
-  if (!Array.isArray(chains) || chains.length !== selected.length) invalidStatus("page.chains", "batch length mismatch");
+  if (!Array.isArray(chains) || chains.length !== selected.length) throw invalidStatus("page.chains", "batch length mismatch");
   const items = Object.freeze(selected.map((proposal, index) => statusFromChain(proposal, chains[index]!)));
   return Object.freeze({ items,
     ...(proposals.length > query.limit ? { nextAfterId: selected.at(-1)!.id } : {}) });

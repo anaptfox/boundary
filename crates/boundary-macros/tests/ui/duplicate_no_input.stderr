@@ -1,0 +1,5 @@
+error: BOUNDARY_INTERACTION_DUPLICATE: `no_input` may only be specified once
+ --> tests/ui/duplicate_no_input.rs:4:50
+  |
+4 | #[interaction(id = "one", output = (), no_input, no_input)]
+  |                                                  ^^^^^^^^

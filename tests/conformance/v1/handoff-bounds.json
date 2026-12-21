@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "defaults": {
+    "maxPayloadBytes": 262144,
+    "maxJsonDepth": 32,
+    "maxContainerEntries": 1000,
+    "maxStringLength": 65536,
+    "maxTotalNodes": 10000
+  },
+  "invalidLimits": [
+    { "name": "zero-payload-bytes", "limits": { "maxPayloadBytes": 0 } },
+    { "name": "negative-depth", "limits": { "maxJsonDepth": -1 } },
+    { "name": "zero-container-entries", "limits": { "maxContainerEntries": 0 } },
+    { "name": "zero-string-length", "limits": { "maxStringLength": 0 } },
+    { "name": "zero-total-nodes", "limits": { "maxTotalNodes": 0 } }
+  ],
+  "cases": [
+    {
+      "name": "small-valid-payload",
+      "limits": { "maxPayloadBytes": 1024, "maxJsonDepth": 8, "maxContainerEntries": 16, "maxStringLength": 128, "maxTotalNodes": 64 },
+      "payload": { "id": "doc-1", "tags": ["a", "b"], "nested": { "ok": true } },
+      "accepted": true
+    },
+    {
+      "name": "proto-key-preserved-as-data",
+      "limits": { "maxPayloadBytes": 1024, "maxJsonDepth": 8, "maxContainerEntries": 16, "maxStringLength": 128, "maxTotalNodes": 64 },
+      "rawJson": "{\"__proto__\":{\"safe\":true}}",
+      "accepted": true
+    },
+    {
+      "name": "wire-bytes-exceeded-ascii",
+      "limits": { "maxPayloadBytes": 16, "maxJsonDepth": 8, "maxContainerEntries": 16, "maxStringLength": 128, "maxTotalNodes": 64 },
+      "rawJson": "{\"text\":\"0123456789abcdef\"}",
+      "accepted": false,
+      "code": "PAYLOAD_TOO_LARGE"
+    },
+    {
+      "name": "wire-bytes-exceeded-multibyte-utf8",
+      "limits": { "maxPayloadBytes": 12, "maxJsonDepth": 8, "maxContainerEntries": 16, "maxStringLength": 128, "maxTotalNodes": 64 },
+      "rawJson": "\"😀😀😀😀\"",
+      "accepted": false,
+      "code": "PAYLOAD_TOO_LARGE"
+    },
+    {
+      "name": "depth-exceeded",
+      "limits": { "maxPayloadBytes": 65536, "maxJsonDepth": 4, "maxContainerEntries": 16, "maxStringLength": 128, "maxTotalNodes": 64 },
+      "generate": { "kind": "nested-object", "depth": 6 },
+      "accepted": false,
+      "code": "PAYLOAD_TOO_DEEP"
+    },
+    {
+      "name": "deep-stack-safety-5000",
+      "limits": { "maxPayloadBytes": 1048576, "maxJsonDepth": 32, "maxContainerEntries": 1000, "maxStringLength": 65536, "maxTotalNodes": 10000 },
+      "generate": { "kind": "nested-object", "depth": 5000 },
+      "accepted": false,
+      "code": "PAYLOAD_TOO_DEEP"
+    },
+    {
+      "name": "wide-object-exceeded",
+      "limits": { "maxPayloadBytes": 65536, "maxJsonDepth": 8, "maxContainerEntries": 5, "maxStringLength": 128, "maxTotalNodes": 64 },
+      "generate": { "kind": "wide-object", "keys": 8 },
+      "accepted": false,
+      "code": "PAYLOAD_CONTAINER_TOO_WIDE"
+    },
+    {
+      "name": "wide-array-exceeded",
+      "limits": { "maxPayloadBytes": 65536, "maxJsonDepth": 8, "maxContainerEntries": 5, "maxStringLength": 128, "maxTotalNodes": 64 },
+      "generate": { "kind": "wide-array", "length": 8 },
+      "accepted": false,
+      "code": "PAYLOAD_CONTAINER_TOO_WIDE"
+    },
+    {
+      "name": "string-length-exceeded",
+      "limits": { "maxPayloadBytes": 65536, "maxJsonDepth": 8, "maxContainerEntries": 16, "maxStringLength": 10, "maxTotalNodes": 64 },
+      "payload": { "s": "0123456789a" },
+      "accepted": false,
+      "code": "PAYLOAD_STRING_TOO_LONG"
+    },
+    {
+      "name": "total-nodes-exceeded",
+      "limits": { "maxPayloadBytes": 65536, "maxJsonDepth": 8, "maxContainerEntries": 10, "maxStringLength": 128, "maxTotalNodes": 12 },
+      "generate": { "kind": "matrix", "rows": 4, "cols": 4 },
+      "accepted": false,
+      "code": "PAYLOAD_TOO_MANY_NODES"
+    }
+  ]
+}

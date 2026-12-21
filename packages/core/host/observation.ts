@@ -30,7 +30,11 @@ export type HostObservationContext = Readonly<{
   faultDiagnostic?: unknown;
 }>;
 
-/** Host-held observer; publication is awaited and failures cannot change execution truth. */
+/**
+ * Host-held observer; publication is awaited and failures cannot change execution truth.
+ * @deprecated Prefer `SeamTap` (zero-payload synchronous telemetry) and `AuditSink` (live-context audit)
+ * with explicit `toInvocationObservation(fact, correlation?)` conversion.
+ */
 export interface InvocationObserver<Context> {
   publish(
     event: InvocationObservation,

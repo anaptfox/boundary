@@ -41,3 +41,10 @@ Ollama behavior. It is part of L5 `just e2e`.
 current SDK through `@modelcontextprotocol/client/stdio`. It establishes modern
 discovery, catalog parsing and preservation of an unknown synthetic outcome.
 It does not establish a real application Binding or complete SDK parity.
+
+`just adapter-independence` builds a temporary SDK without MCP,
+Automerge and Yjs sources or their declared peers. It installs the locked
+build tools offline, runs package checks, removes build dependencies and
+checks retained imports and rejection of omitted paths. This L3 proof
+also verifies that the retired plugin path stays unavailable. Run a frozen install first to populate
+the pnpm store.

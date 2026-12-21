@@ -1,0 +1,5 @@
+error: BOUNDARY_INTERACTION_DUPLICATE: `error_codec` may only be specified once
+ --> tests/ui/duplicate_error_codec.rs:4:70
+  |
+4 | #[interaction(id = "one", output = (), error = (), error_codec = (), error_codec = ())]
+  |                                                                      ^^^^^^^^^^^

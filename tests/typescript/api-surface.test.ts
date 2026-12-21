@@ -45,6 +45,14 @@ export type After = E;`,
     expect(surface.Starred).toBe("interface Starred{t:T}");
   });
 
+  it("resolves exported aliases before private names in bundled chunks", () => {
+    const surface = readerFor({
+      "index.d.ts": 'import { b as InputArity } from "./chunk.js"; export { InputArity };',
+      "chunk.d.ts": 'declare const b: string; type InputArity = 0 | 1; export { InputArity as b };',
+    })("index.d.ts");
+    expect(surface.InputArity).toBe("type InputArity=0|1;");
+  });
+
   it("collects every overload of a function", () => {
     const surface = readerFor({
       "index.d.ts": `export declare function f(x: string): string;\nexport declare function f(x: number): number;`,

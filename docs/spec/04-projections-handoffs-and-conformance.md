@@ -28,13 +28,19 @@ live capability is returned, and both identities MUST remain pinned.
 
 A Binding MUST pin one Installation ID and digest and one exact Realization ID
 per selected mode. It MUST NOT span Installations, mutate, or silently rebind.
-Revocation MUST be idempotent and checked before admission and immediately
-before dispatch. It cannot cancel work that already started.
+`bindProjection` MAY accept a stateless host `isRevoked(context)` seam alongside
+the Binding controller. Revocation MUST be idempotent and checked together with
+`isRevoked(context)` pre-admit (before admission), inter-stage and post-admit
+(after awaited admission), and synchronously pre-dispatch immediately before
+calling the realization. If `isRevoked(context)` throws, the host MUST fail
+closed as revoked (`certainty: "not-started"`). It cannot cancel work that
+already started.
 
 A restriction MUST select only parent interaction IDs, exact expected contracts,
 arities, and modes, retain exact actual realization pins, and obey inherited
-admission and revocation. Private policy and lineage MUST NOT alter Binding
-identity. The detailed native restriction law is specified in
+admission, `isRevoked(context)`, and controller revocation (composed from oldest
+parent to child). Private policy and lineage MUST NOT alter Binding identity. The
+detailed native restriction law is specified in
 [Host authoring](./05-host-authoring-and-artifacts.md#binding-restriction).
 
 ## Binding manifest version 1
@@ -59,9 +65,13 @@ authority.
 
 A version 1 invocation MUST carry `bindingDigest`, `installationId`,
 `interactionId`, expected and actual contract digests, mode, `realizationId`, and
-portable input. Handoff MUST snapshot the complete invocation and input before
-its first asynchronous step and validate every pin against the Binding manifest
-before admission or dispatch.
+portable input. An invocation with `mode === "request"` MAY additionally carry
+optional `requestMeta?: { idempotencyKey?: string; preconditions?: JsonValue }`.
+`requestMeta` MUST be omitted when absent so existing version 1 invocations
+remain byte-identical, and MUST be rejected (`certainty: "not-started"`) if
+supplied on `mode === "direct"`. Handoff MUST snapshot the complete invocation
+and input before its first asynchronous step and validate every pin against the
+Binding manifest before admission or dispatch.
 
 Context MUST be invocation-scoped, remain absent from wire and durable records,
 and reach admission and native dispatch by exact reference. A transport-derived
@@ -77,6 +87,35 @@ retention and exact request-to-input association remain host responsibilities.
 Handoff MUST perform untrusted manifest, invocation, input, and outcome
 validation. A transport MUST only frame and carry bytes and MUST NOT bypass or
 duplicate those laws.
+
+## Protocol rejections
+
+When a receiver rejects an invocation **before** dispatch and before producing
+an outcome (including pin/version/limit checks and invalid `requestMeta` syntax
+or `requestMeta` supplied on `mode === "direct"`), it MUST surface a
+transport-neutral protocol rejection. On the wire, a structured rejection
+carries `code` (exact Boundary diagnostic code), `path` (non-secret portable
+location string, omitted on `internal` failures), and optional `issues` (array
+of `{ path, message }` validation evidence). Clients derive:
+
+- `certainty`: `"not-started"` for every validated protocol rejection; and
+- `isConflict`: `true` for pin/surface staleness codes (`STALE_*`,
+  `INTERACTION_NOT_EXPOSED`, `MODE_NOT_EXPOSED`), `false` otherwise.
+
+Clients MUST accept forward-compatible unknown diagnostic codes (such as
+`STALE_TENANT`) without collapsing them or degrading `certainty` to `unknown`.
+Non-HTTP couriers (IPC, mailboxes, WebSockets, P2P streams) and Rust
+`HandoffTransport` implementations MUST preserve exact Boundary diagnostic codes
+and `certainty: "not-started"` across the transport seam rather than degrading
+recognized protocol rejections into `unknown` transport faults or conflating
+them with HTTP `400`/`409` framing. HTTP status mapping is specified separately in
+[section 6](./06-http-framing.md).
+
+Post-dispatch request-mode rejections (idempotency conflicts, fenced
+`not-applied` keys, and commit-time precondition failures) are typed `fault`
+outcomes with `certainty: "not-started"` (`idempotency-conflict`,
+`idempotency-fenced`, `precondition-failed`), not pre-dispatch protocol
+rejections.
 
 ## Outcome and certainty
 
@@ -241,3 +280,23 @@ The implementation suites also compare intentionally incomplete evidence against
 fresh evaluation to detect unsound reuse. These vectors do not prove the completeness of
 arbitrary host snapshots, evaluator purity, runtime performance, or a portable
 evidence interchange format.
+
+`tests/conformance/v1/control-idempotency-preconditions.json` supplies reviewed
+cases for version 1 proposal-digest stability when optional fields are absent,
+exact idempotent replay, `CONTROL_IDEMPOTENCY_CONFLICT`, permanent
+`notAppliedFence` rejection of delayed replay, arrival/execute-time
+`CONTROL_PRECONDITION_FAILED`, and unrelated state advancement.
+
+`tests/conformance/v1/revocation-fence.json` supplies reviewed cases for 3-tier
+revocation separation (Binding vs `revocationKey` vs Installation), async
+`admit`/`restrictBinding` races, N-hop restricted subtree fencing, and read-only
+`reconcile` bypass.
+
+`tests/conformance/v1/handoff-rejection.json` supplies reviewed cases for
+transport-neutral protocol rejection codes, `issues`, `isConflict`, and
+preserved `certainty: "not-started"`.
+
+`tests/conformance/v1/receipt-chain.json` supplies reviewed cases for
+terminal-only receipt chaining (`sequence`, `prevReceiptDigest`, `receiptDigest`)
+and tamper detection across mutation, deletion, reordering, splicing, genesis
+tampering, and external-anchor tail checks.

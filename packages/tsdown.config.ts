@@ -33,22 +33,8 @@ function nodeOnlyEntries(chunks: readonly Chunk[]): Set<string> {
   return new Set(chunks.filter((chunk) => chunk.isEntry && chunk.name && reachesNode(chunk)).map((chunk) => chunk.name!));
 }
 
-// The plugin starts its executor with `new Worker(new URL("./plugin-worker.ts",
-// import.meta.url))`. The worker is built as an internal entry next to the
-// plugin chunks and the URL is rewritten to the built file; it is not exported.
-const WORKER_SOURCE = 'new URL("./plugin-worker.ts", import.meta.url)';
-const WORKER_BUILT = 'new URL("./plugin-worker.js", import.meta.url)';
-
 export default defineConfig({
-  entry: { ...sourceEntries, "plugin-worker": "guests/plugin/plugin-worker.ts" },
-  plugins: [
-    {
-      name: "boundary-plugin-worker-url",
-      renderChunk(code) {
-        return code.includes(WORKER_SOURCE) ? code.replaceAll(WORKER_SOURCE, WORKER_BUILT) : null;
-      },
-    },
-  ],
+  entry: sourceEntries,
   outDir: "dist",
   format: "esm",
   platform: "neutral",
@@ -71,7 +57,6 @@ export default defineConfig({
   })),
   exports: {
     devExports: true,
-    exclude: ["plugin-worker"],
     customExports(exports, { chunks, isPublish }) {
       for (const [key, source] of Object.entries(staticExports)) {
         exports[key] = isPublish ? `./dist/${key.slice(2)}` : `./${source}`;

@@ -4,10 +4,8 @@ export {
   JsonError,
   canonicalJson,
   cloneJson,
-  hashJson,
   isSha256Digest,
   normalizeJson,
-  sha256,
   type DomainHasher,
   type JsonArray,
   type JsonDiagnosticCode,
@@ -17,6 +15,7 @@ export {
   type JsonValue,
   type Sha256Digest,
 } from "./json";
+export { hashJson, sha256 } from "./json-hash";
 
 export {
   jsonEquals,
@@ -43,7 +42,14 @@ export {
   type SchemaValueIssue,
 } from "./validation";
 
-export { validateSchemaValue } from "./schema-value";
+export {
+  projectSanitizedSchemaIssue,
+  projectSanitizedSchemaPath,
+  validateSchemaValue,
+  type SanitizedSchemaIssue,
+  type SchemaValidationIssue,
+  type SchemaValidationRule,
+} from "./schema-value";
 export {
   b,
   type ArraySchemaOptions,
@@ -64,6 +70,20 @@ export {
   type ContractChange,
   type ContractDelta,
 } from "./delta";
+
+export {
+  classifyContractDiff,
+  classifyModesDiff,
+  classifyProjectionDiff,
+  type AuthorityDimension,
+  type AuthorityDimensions,
+  type AuthorityVerdict,
+  type ContractAuthorityDiff,
+  type IndeterminateReason,
+  type ModeAuthorityDiff,
+  type ProjectionAuthorityDiff,
+  type ProjectionInteractionAuthorityDiff,
+} from "./authority-diff";
 
 export {
   INTERACTION_CONTRACT_DOMAIN,
@@ -130,7 +150,13 @@ export type {
 } from "./artifacts";
 
 export { validateInvocationObservation, type InvocationObservation } from "./observation";
-export { footprintSubsumes, resolveFootprints, scopedObservationFootprints, validateFootprint } from "./footprint";
+export {
+  footprintSubsumes,
+  resolveFootprints,
+  scopedObservationFootprints,
+  validateFootprint,
+  validateFootprintPlaceholders,
+} from "./footprint";
 
 export {
   ExecutionEvidenceError,

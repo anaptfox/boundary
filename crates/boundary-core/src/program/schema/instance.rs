@@ -42,7 +42,7 @@ fn enum_matches(schema: &SchemaAst, value: &Value) -> bool {
 /// `1e0`, and `-0` agree with `0`; every other JSON category compares
 /// structurally. TypeScript's `jsonEquals` compares canonical JSON and must
 /// agree on every input.
-fn portable_equal(left: &Value, right: &Value) -> bool {
+pub(in crate::program) fn portable_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
         (Value::Array(left), Value::Array(right)) => {

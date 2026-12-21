@@ -1,13 +1,15 @@
 import {
   cloneJson,
   isSha256Digest,
+  normalizeJson,
   validatePortableSchema,
   type JsonSchema,
   type JsonValue,
   type Sha256Digest,
 } from "@foxworth/boundary/program";
+import { exactObject, stampDiagnosticProvenance } from "#program/internal";
 import { metadataForCompiled, metadataForHandle } from "./compile";
-import { failHost } from "./errors";
+import { HostError, InteractionFault, rejectWithForeignInstanceCheck } from "./errors";
 import type {
   AnyInteractionDefinition,
   CompiledInteractions,
@@ -15,8 +17,63 @@ import type {
   MaybePromise,
   InteractionDefinitions,
   InteractionHandle,
+  InteractionMode,
   RequestInvocationPolicy,
 } from "./types";
+
+export type RequestInvocationMeta = Readonly<{
+  readonly idempotencyKey?: string;
+  readonly preconditions?: JsonValue;
+}>;
+
+export type RequestCallOptions = Readonly<{
+  readonly requestMeta?: RequestInvocationMeta;
+}>;
+
+const REQUEST_IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7E]{1,256}$/;
+
+/** @internal Validate and snapshot optional Host requestMeta before admission/dispatch. */
+export function normalizeRequestInvocationMeta(
+  value: unknown,
+  mode: InteractionMode,
+): RequestInvocationMeta | undefined {
+  if (value === undefined) return undefined;
+  if (mode !== "request") {
+    throw new InteractionFault("invalid-invocation", "not-started", "requestMeta is valid only for request mode");
+  }
+  const meta = exactObject(value, {
+    path: "invocation.requestMeta",
+    keys: [],
+    optionalKeys: ["idempotencyKey", "preconditions"],
+    error: (failure) => new InteractionFault("invalid-invocation", "not-started", failure.message),
+  });
+  const idempotencyKey = meta.idempotencyKey;
+  if (
+    idempotencyKey !== undefined &&
+    (typeof idempotencyKey !== "string" || !REQUEST_IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey))
+  ) {
+    throw new InteractionFault(
+      "invalid-invocation",
+      "not-started",
+      "idempotencyKey must be 1 to 256 printable non-whitespace ASCII characters",
+    );
+  }
+  let preconditions: JsonValue | undefined;
+  if (Object.hasOwn(meta, "preconditions") && meta.preconditions !== undefined) {
+    if (meta.preconditions === null) {
+      throw new InteractionFault("invalid-invocation", "not-started", "preconditions must not be null");
+    }
+    try {
+      preconditions = normalizeJson(meta.preconditions, "invocation.requestMeta.preconditions");
+    } catch {
+      throw new InteractionFault("invalid-invocation", "not-started", "preconditions must be portable JSON");
+    }
+  }
+  return Object.freeze({
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    ...(preconditions === undefined ? {} : { preconditions }),
+  });
+}
 
 declare const controlRequestContributionTypes: unique symbol;
 
@@ -46,6 +103,7 @@ export interface ControlRequestContributionSource<
     input: DefinitionInput<Definition>,
     context: Context,
     policy: RequestInvocationPolicy,
+    requestMeta?: RequestInvocationMeta,
   ): MaybePromise<Proposal>;
 }
 
@@ -74,6 +132,7 @@ export type ControlRequestEntry<Context> = Readonly<{
     input: JsonValue,
     context: Context,
     policy: RequestInvocationPolicy,
+    requestMeta?: RequestInvocationMeta,
   ): MaybePromise<JsonValue>;
 }>;
 
@@ -99,7 +158,7 @@ export function createControlRequestContributions<
 ): ControlRequestContributions<Definitions, Context> {
   metadataForCompiled(compiled);
   if (sources === null || typeof sources !== "object" || Array.isArray(sources)) {
-    return failHost(
+    throw new HostError(
       "INVALID_REQUEST_BINDING",
       "control.requests",
       "control request contributions must be a record",
@@ -108,7 +167,7 @@ export function createControlRequestContributions<
   const entries = new Map<string, ControlRequestEntry<Context>>();
   for (const alias of Reflect.ownKeys(sources)) {
     if (typeof alias !== "string") {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${String(alias)}`,
         "control request contribution aliases must be strings",
@@ -116,7 +175,7 @@ export function createControlRequestContributions<
     }
     const property = Object.getOwnPropertyDescriptor(sources, alias);
     if (!property || !("value" in property) || !property.enumerable) {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${alias}`,
         "control request contributions must be enumerable data properties",
@@ -124,7 +183,7 @@ export function createControlRequestContributions<
     }
     const source = property.value as ControlRequestContributionSource;
     if (source === null || typeof source !== "object") {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${alias}`,
         "control request contribution must be an object",
@@ -132,8 +191,17 @@ export function createControlRequestContributions<
     }
     const interaction = source.interaction;
     const handle = metadataForHandle(interaction);
-    if (!handle || handle.compiled !== compiled || handle.alias !== alias) {
-      failHost(
+    if (!handle) {
+      rejectWithForeignInstanceCheck(
+        "FOREIGN_HANDLE",
+        `control.requests.${alias}.interaction`,
+        "control request contribution requires this compilation's handle under the same alias",
+        interaction,
+        "InteractionHandle",
+      );
+    }
+    if (handle.compiled !== compiled || handle.alias !== alias) {
+      throw new HostError(
         "FOREIGN_HANDLE",
         `control.requests.${alias}.interaction`,
         "control request contribution requires this compilation's handle under the same alias",
@@ -141,7 +209,7 @@ export function createControlRequestContributions<
     }
     const controlDigest = source.controlDigest;
     if (!isSha256Digest(controlDigest)) {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${alias}.controlDigest`,
         "control request contribution requires an exact control digest",
@@ -157,7 +225,7 @@ export function createControlRequestContributions<
     );
     const request = source.request;
     if (typeof request !== "function") {
-      failHost(
+      throw new HostError(
         "INVALID_REQUEST_BINDING",
         `control.requests.${alias}.request`,
         "control request contribution must expose proposal creation",
@@ -167,15 +235,23 @@ export function createControlRequestContributions<
       interaction,
       controlDigest,
       previewSchema,
-      request(input: JsonValue, context: Context, policy: RequestInvocationPolicy) {
-        return request.call(undefined, input as never, context, policy);
+      request(
+        input: JsonValue,
+        context: Context,
+        policy: RequestInvocationPolicy,
+        requestMeta?: RequestInvocationMeta,
+      ) {
+        return requestMeta === undefined
+          ? request.call(undefined, input as never, context, policy)
+          : request.call(undefined, input as never, context, policy, requestMeta);
       },
     }));
   }
-  const artifact = Object.freeze({}) as ControlRequestContributions<
-    Definitions,
-    Context
-  >;
+  const artifact = stampDiagnosticProvenance(
+    {},
+    "ControlRequestContributions",
+  ) as ControlRequestContributions<Definitions, Context>;
+  Object.freeze(artifact);
   contributionMetadata.set(artifact, Object.freeze({ entries }));
   return artifact;
 }
@@ -184,19 +260,16 @@ export function createControlRequestContributions<
 export function metadataForControlRequestContributions<Context>(
   value: unknown,
 ): ControlRequestContributionMetadata<Context> {
-  if (value === null || typeof value !== "object") {
-    return failHost(
-      "INVALID_REQUEST_BINDING",
-      "requests",
-      "an authentic Host request contribution artifact is required",
-    );
-  }
-  const metadata = contributionMetadata.get(value);
+  const metadata = value !== null && typeof value === "object"
+    ? contributionMetadata.get(value)
+    : undefined;
   if (!metadata) {
-    return failHost(
+    rejectWithForeignInstanceCheck(
       "INVALID_REQUEST_BINDING",
       "requests",
       "an authentic Host request contribution artifact is required",
+      value,
+      "ControlRequestContributions",
     );
   }
   return metadata as ControlRequestContributionMetadata<Context>;

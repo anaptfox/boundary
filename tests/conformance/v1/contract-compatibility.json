@@ -211,14 +211,37 @@
       }
     },
     {
-      "name": "offered-output-extra-property-ignored",
-      "compatible": true,
+      "name": "closed-output-extra-property-rejected",
+      "compatible": false,
       "expected": {
         "outputSchema": {
           "type": "object",
           "properties": { "id": { "type": "string" } },
           "required": ["id"],
           "additionalProperties": false
+        }
+      },
+      "offered": {
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string" },
+            "note": { "type": "string" }
+          },
+          "required": ["id"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "name": "open-output-extra-property-accepted",
+      "compatible": true,
+      "expected": {
+        "outputSchema": {
+          "type": "object",
+          "properties": { "id": { "type": "string" } },
+          "required": ["id"],
+          "additionalProperties": true
         }
       },
       "offered": {

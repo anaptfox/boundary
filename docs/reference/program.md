@@ -73,9 +73,12 @@ portable schema profile. Shared cases are
 - expected declared-error schema accepting every actual declared error; and
 - actual `reads` and `changes` footprints within the expected ones.
 
-An additive optional output field can therefore be compatible, and so can an
-implementation that reads or changes less than the caller expects. A renamed
-field, type change, wider footprint, or interaction-ID change is incompatible.
+An additive optional output field can therefore be compatible on an open output
+object, and so can an implementation that reads or changes less than the caller
+expects. For a closed output object (`additionalProperties: false`), an offered
+schema must not add extra required or optional properties that the expected
+schema forbids. A renamed field, type change, wider footprint, or
+interaction-ID change is incompatible.
 
 The matcher is conservative. For a nonidentical `oneOf`, exactly one branch
 must cover the offered schema, and declared types must rule out overlap with
@@ -120,6 +123,75 @@ aids for upgrade reports, review screens, or agent explanations. They have no
 wire schema, identity, or shared portable output guarantee, and say nothing about
 realization behavior. The host still owns acceptance and execution; Binding
 performs its compatibility check.
+
+### Authority evolution diffs (`classifyContractDiff` and `classifyProjectionDiff`)
+
+`classifyContractDiff(before, after)` and `classifyProjectionDiff(before, after)`
+(alongside `classifyModesDiff`) evaluate static contract and projection changes
+exhaustively across all seven dimensions (`modes`, `input`, `output`, `error`,
+`reads`, `changes`, and `traits`) without short-circuiting mixed edits:
+
+```ts
+import {
+  classifyContractDiff,
+  classifyProjectionDiff,
+} from "@foxworth/boundary/program";
+
+const contractDiff = classifyContractDiff(beforeContract, afterContract);
+// contractDiff.verdict: "unchanged" | "narrowed" | "breaking" | "indeterminate"
+//   | "widened" | "footprint-expanded" | "mode-escalated"
+// contractDiff.callerBreaking: boolean (orthogonal to verdict)
+// contractDiff.dimensions: Record<AuthorityDimension, AuthorityVerdict>
+// contractDiff.indeterminateReasons: readonly IndeterminateReason[]
+
+const projectionDiff = classifyProjectionDiff(beforeProjection.manifest, afterProjection.manifest);
+```
+
+- `verdict` is ordered by severity and kept strictly orthogonal to
+  `callerBreaking: boolean` (a change can be both widening and breaking, or
+  breaking while narrowing).
+- Whenever static monotonicity cannot be proved, `indeterminateReasons` emits
+  closed `IndeterminateReason` tokens: `"pattern-changed"`,
+  `"not-schema-changed"`, `"combinator-changed"`, `"range-shifted"`, and
+  `"template-swapped"`.
+- Neither function emits host approval policy flags (such as
+  `requiresHumanReview`): the host owns all approval and rollout decisions.
+
+### Fail-closed scoped footprints
+
+Footprints may contain `{input.path}` placeholders (for example
+`todos:{input.listId}`):
+
+- **Compile-time validation (`validateFootprintPlaceholders`)**: every
+  `{input.path}` placeholder in `reads` or `changes` must reference a required
+  non-null scalar (`string`, `integer`, `number`, or `boolean`) property in the
+  interaction's `inputSchema`. Compilation rejects missing, optional, nullable,
+  or non-scalar targets with `INVALID_FOOTPRINT_PLACEHOLDER_SCHEMA`.
+- **Runtime resolution (`resolveFootprints`)**: resolving templates against a
+  concrete invocation input fails closed with `UNRESOLVED_FOOTPRINT_PLACEHOLDER`
+  whenever any placeholder cannot resolve to a non-empty scalar value. It never
+  falls back to a coarser global prefix; a host that intends wide scope must
+  declare that prefix explicitly alongside any scoped template.
+
+`validateFootprint` checks template syntax and `footprintSubsumes` checks
+whether an expected footprint covers an offered one.
+
+### Sanitized zero-payload schema paths (`projectSanitizedSchemaPath`)
+
+`validateSchemaValue` returns host-facing `SchemaValidationIssue` entries with
+precise, unredacted paths and closed `SchemaValidationRule` tokens. Before
+emitting a validation failure to zero-payload telemetry (`SeamFact`), redact the
+path with `projectSanitizedSchemaPath(schema, value, issue)` or
+`projectSanitizedSchemaIssue(schema, value, issue)`:
+
+- only schema-declared property names survive;
+- unknown, additional, or dynamic record keys (`additionalProperties`,
+  `propertyNames`, `b.record`) are replaced with `.<additional>`;
+- array indices collapse to `[*]`; and
+- validation rules remain closed `SchemaValidationRule` enum tokens.
+
+Precise unredacted paths remain available to the host outside zero-payload
+telemetry. See [normative seam facts and bounds](../spec/08-seam-facts-and-bounds.md).
 
 ## Catalog
 
@@ -188,8 +260,9 @@ from a live Installation, never from build configuration alone.
 - the JSON primitives below;
 - `b.*` zero-dependency portable schema builder (`b.object` for closed objects,
   `b.openObject` for forward-compatible open objects, primitives, unions, records),
-  `portableSchema<Value>()`, and bounded JSON Schema value validation
-  (`validateSchemaValue`);
+  `portableSchema<Value>()`, bounded JSON Schema value validation
+  (`validateSchemaValue`), and zero-payload redaction
+  (`projectSanitizedSchemaPath`, `projectSanitizedSchemaIssue`);
 - the `SchemaAdapter` interface and its compilation result types;
 - interaction descriptor and contract/Program digest functions;
 - `INTERACTION_ID_PATTERN` and `isInteractionId`;
@@ -197,6 +270,12 @@ from a live Installation, never from build configuration alone.
 - `contractCompatibility` for explicit expected and offered contracts;
 - `contractChanges`, `ContractChange`, `ContractDelta`, and `ChangeKind` for
   declaration review;
+- `classifyContractDiff`, `classifyProjectionDiff`, `classifyModesDiff`,
+  `AuthorityVerdict`, `AuthorityDimension`, `AuthorityDimensions`,
+  `IndeterminateReason`, `ContractAuthorityDiff`, and `ProjectionAuthorityDiff`
+  for static authority-evolution analysis;
+- `validateFootprint`, `validateFootprintPlaceholders`, `resolveFootprints`,
+  and `footprintSubsumes` for fail-closed scoped footprints;
 - `createCatalog` and `validateCatalog`.
 
 ### JSON primitives

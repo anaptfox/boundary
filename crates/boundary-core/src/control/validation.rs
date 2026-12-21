@@ -1,19 +1,22 @@
 use std::fmt::Display;
 
-use super::handler::Authorized;
+use super::idempotency::{normalized_inputs_match, preconditions_match};
+use super::revocation::ControlRevocation;
 use super::{
-    ApprovalDecision, ApprovalId, ApprovalRecord, AttemptRecord, AuthorityStore, Clock,
+    Actor, ApprovalDecision, ApprovalId, ApprovalRecord, AttemptRecord, AuthorityStore, Clock,
     ControlError, ControlInteractionRef, ControlPolicy, ControlledHandler, ExecutionJournal,
-    GrantId, GrantRecord, IdSource, LeaseRecord, LeaseRequest, ProposalId, ProposalRecord,
-    ReceiptRecord, Timestamp,
+    GrantId, GrantRecord, IdSource, InteractionIdempotencyKey, LeaseRecord, LeaseRequest,
+    NormalizedInput, ProposalId, ProposalRecord, ReceiptRecord, Timestamp,
 };
+use serde_json::Value;
 
-impl<S, C, I, P> ControlledHandler<S, C, I, P>
+impl<S, C, I, P, R> ControlledHandler<S, C, I, P, R>
 where
     S: AuthorityStore + ExecutionJournal,
     C: Clock,
     I: IdSource,
     P: ControlPolicy,
+    R: ControlRevocation,
 {
     pub(super) fn validate_proposal(
         &self,
@@ -51,18 +54,6 @@ where
             .grant(id)
             .map_err(store_error)?
             .ok_or(ControlError::NotFound("grant"))
-    }
-
-    pub(super) fn load_authorized(
-        &self,
-        grant_id: &GrantId,
-        now: Timestamp,
-    ) -> Result<Authorized, ControlError> {
-        let grant = self.load_grant(grant_id)?;
-        let approval = self.load_approval(grant.approval_id())?;
-        let proposal = self.load_proposal(grant.proposal_id())?;
-        validate_grant_chain(self.interaction(), &proposal, &approval, &grant, now)?;
-        Ok(Authorized { proposal, grant })
     }
 }
 
@@ -120,14 +111,21 @@ pub(super) fn validate_approval_chain(
     validate_live(now, approval.decided_at(), approval.expires_at())
 }
 
-pub(super) fn validate_grant_chain(
+pub(super) fn validate_grant_chain_structural(
     expected: &ControlInteractionRef,
     proposal: &ProposalRecord,
     approval: &ApprovalRecord,
     grant: &GrantRecord,
-    now: Timestamp,
 ) -> Result<(), ControlError> {
-    validate_approval_chain(expected, proposal, approval, now)?;
+    proposal.validate()?;
+    validate_interaction_ref(expected, proposal.interaction())?;
+    approval.validate()?;
+    if approval.proposal_id() != proposal.id()
+        || approval.interaction() != proposal.interaction()
+        || approval.input_fingerprint() != proposal.input().fingerprint()
+    {
+        return Err(ControlError::AuthorityMismatch("approval chain"));
+    }
     if approval.decision() != ApprovalDecision::Approved {
         return Err(ControlError::Denied);
     }
@@ -139,8 +137,61 @@ pub(super) fn validate_grant_chain(
         return Err(ControlError::AuthorityMismatch("grant chain"));
     }
     grant.validate()?;
-    validate_interaction_ref(expected, grant.interaction())?;
+    validate_interaction_ref(expected, grant.interaction())
+}
+
+pub(super) fn validate_grant_chain_live(
+    proposal: &ProposalRecord,
+    approval: &ApprovalRecord,
+    grant: &GrantRecord,
+    now: Timestamp,
+) -> Result<(), ControlError> {
+    validate_live(now, proposal.requested_at(), proposal.expires_at())?;
+    validate_live(now, approval.decided_at(), approval.expires_at())?;
     validate_live(now, grant.valid_from(), grant.expires_at())
+}
+
+pub(super) fn validate_attempt_against_grant(
+    actual: &AttemptRecord,
+    grant: &GrantRecord,
+    idempotency_key: &InteractionIdempotencyKey,
+) -> Result<(), ControlError> {
+    actual.validate()?;
+    if actual.idempotency_key() != idempotency_key
+        || actual.grant_id() != grant.id()
+        || actual.proposal_id() != grant.proposal_id()
+        || actual.interaction() != grant.interaction()
+        || actual.input_fingerprint() != grant.input_fingerprint()
+    {
+        return Err(ControlError::Conflict(
+            "idempotency key reused with different authority",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_idempotent_proposal_match(
+    existing: &ProposalRecord,
+    expected_interaction: &ControlInteractionRef,
+    expected_input: &NormalizedInput,
+    expected_requested_by: &Actor,
+    expected_idempotency_key: Option<&str>,
+    expected_preconditions: Option<&Value>,
+    expected_revocation_key: Option<&str>,
+) -> Result<(), ControlError> {
+    existing.validate()?;
+    if existing.interaction() != expected_interaction
+        || existing.requested_by() != expected_requested_by
+        || existing.request_idempotency_key() != expected_idempotency_key
+        || !normalized_inputs_match(existing.input(), expected_input)
+        || !preconditions_match(existing.preconditions(), expected_preconditions)
+        || existing.revocation_key() != expected_revocation_key
+    {
+        return Err(ControlError::IdempotencyConflict(
+            "request idempotency key reused with mismatched input, actor, target, preconditions, or revocationKey",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_reconcile_attempt(

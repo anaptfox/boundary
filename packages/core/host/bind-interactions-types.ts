@@ -13,10 +13,12 @@ import type {
   SchemaAdapter,
 } from "./types";
 import type { DirectOutcome } from "./caller-outcomes";
+import type { AuditSink, SeamTap, TapTiming } from "./seam-tap";
 
 export type CreateHostCallerConfig<Context, Alias extends string> = Readonly<{
   direct: readonly Alias[];
   admit: (actor: Context) => boolean | PromiseLike<boolean>;
+  trustTier?: string;
 }>;
 
 export type CreateHostCallers<
@@ -113,6 +115,10 @@ export interface CreateHostOptions<
   readonly handlers: ImplementationMap<Definitions, Context>;
   readonly callers: Callers;
   readonly schemas?: readonly SchemaAdapter<any>[];
+  readonly tap?: SeamTap;
+  readonly tapTiming?: TapTiming;
+  readonly audit?: AuditSink<Context>;
+  readonly trustTier?: string;
 }
 
 export type ExactCallerAliases<

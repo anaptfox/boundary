@@ -132,14 +132,12 @@ try {
   );
 
   const peerRoots = {
-    "@bytecodealliance/jco": path.join(workspaceRoot, "packages/node_modules/@bytecodealliance/jco"),
     electron: path.join(workspaceRoot, "packages/node_modules/electron"),
   };
   for (const peer of [
     "@types/node",
     "@types/react",
     "electron",
-    "@bytecodealliance/jco",
     "hono",
     "next",
     "react",
@@ -155,9 +153,6 @@ try {
     symlinkSync(target, destination, "dir");
   }
 
-  cpSync(path.join(workspaceRoot, "tests/fixtures/wasm-imports/compliant.component.wasm"), path.join(temporaryRoot, "plugin.component.wasm"));
-  cpSync(path.join(workspaceRoot, "tests/fixtures/wasm-imports/aliased-imports.component.wasm"), path.join(temporaryRoot, "aliased-plugin.component.wasm"));
-  cpSync(path.join(workspaceRoot, "tests/fixtures/wasm-imports/instantiated-alias-imports.component.wasm"), path.join(temporaryRoot, "instantiated-plugin.component.wasm"));
   proveArtifactConsumer(temporaryRoot, `${tarballs.boundary}.receipt.json`);
   proveBoundaryIntegration(temporaryRoot);
   proveCausalEvidenceConsumer(temporaryRoot);
@@ -178,51 +173,6 @@ try {
     throw new Error(`packed checked review did not recover exactly one write: ${JSON.stringify(review)}`);
   }
   console.log("Packed checked review recovered the original receipt after one write and a lost reply.");
-  writeFileSync(path.join(temporaryRoot, "plugin-proof.mjs"), `
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { createPluginExecutor, HostImports, inspectPlugin, loadPlugin } from "@foxworth/boundary/plugin";
-const aliased = await inspectPlugin(
-  new Uint8Array(readFileSync(new URL("./aliased-plugin.component.wasm", import.meta.url))),
-  new HostImports("boundary:guest/footprints@1.0.0").provide("images"),
-  "reviewed-alias-fixture",
-);
-assert.deepEqual(aliased.required, [
-  { instance: "derived", name: "run" },
-  { instance: "provider", name: "shape" },
-]);
-assert.deepEqual(aliased.check, {
-  status: "refused", unmapped: ["derived#run", "provider#shape"], provided: ["images"],
-});
-const instantiated = await inspectPlugin(
-  new Uint8Array(readFileSync(new URL("./instantiated-plugin.component.wasm", import.meta.url))),
-  new HostImports("boundary:guest/footprints@1.0.0").provide("images"),
-  "reviewed-instantiated-alias-fixture",
-);
-assert.deepEqual(instantiated.required, [
-  { instance: "derived", name: "allowed" },
-  { instance: "derived", name: "extra" },
-]);
-assert.deepEqual(instantiated.check, {
-  status: "refused", unmapped: ["derived#allowed", "derived#extra"], provided: ["images"],
-});
-const executor = createPluginExecutor();
-try {
-  const loaded = await loadPlugin({ executor,
-    bytes: new Uint8Array(readFileSync(new URL("./plugin.component.wasm", import.meta.url))),
-    imports: new HostImports("boundary:guest/footprints@1.0.0").provide("images"),
-    witDigest: "reviewed-compliant-fixture", host: { images: () => "{}" },
-  });
-  assert.equal(loaded.status, "ready", JSON.stringify(loaded));
-  const outcome = await loaded.instance.call("images-make-thumbnail", "{}");
-  assert.equal(outcome.status, "fault");
-  assert.equal(outcome.certainty, "unknown");
-  await loaded.instance.close();
-} finally { await executor.close(); }
-console.log("Packed plugin worker preserves unknown certainty.");
-`);
-  run(process.execPath, [path.join(temporaryRoot, "plugin-proof.mjs")], { cwd: temporaryRoot });
-
   const duplicateHostRoot = path.join(temporaryRoot, "duplicate-host-package");
   cpSync(
     path.join(temporaryRoot, "node_modules/@foxworth/boundary"),
@@ -557,7 +507,6 @@ console.log("Packed observed reads validate point evidence, refresh authorizatio
     "@foxworth/boundary/electron",
     "@foxworth/boundary/reach",
     "@foxworth/boundary/bus",
-    "@foxworth/boundary/plugin",
   ];
   writeFileSync(
     path.join(temporaryRoot, "runtime.mjs"),

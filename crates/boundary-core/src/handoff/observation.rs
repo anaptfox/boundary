@@ -4,9 +4,9 @@ use super::{
 };
 use crate::{
     canonical_json,
-    lifecycle::{Admission, InvocationObservation, insert_scoped_footprints},
+    lifecycle::{Admission, InvocationObservation, InvocationResultKind, build_observation},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::future::Future;
 
 impl<Context, A> CheckedHandoff<'_, Context, A>
@@ -32,6 +32,7 @@ where
         Published: Future<Output = Result<(), DeliveryError>>,
     {
         let interaction_id = invocation.interaction_id().clone();
+        let mode = invocation.mode();
         let input = invocation.input().clone();
         let correlation = correlation.filter(|value| canonical_json(value).is_ok());
         let outcome = self.invoke(invocation, context).await?;
@@ -42,34 +43,28 @@ where
                 ..
             }
         );
-        if let Some(descriptor) = self
+        let result_kind = match outcome.result() {
+            HandoffResult::Returned { .. } => InvocationResultKind::Returned,
+            HandoffResult::DeclaredError { .. } => InvocationResultKind::DeclaredError,
+            HandoffResult::Proposed { .. } => InvocationResultKind::Proposed,
+            HandoffResult::Denied { .. } => InvocationResultKind::Denied,
+            HandoffResult::Fault { .. } => InvocationResultKind::Fault,
+        };
+        if let Some(bound) = self
             .manifest()
-            .actual_program()
-            .interaction(&interaction_id)
-            && let Ok(Value::Object(mut event)) = serde_json::to_value(&outcome)
+            .interactions()
+            .iter()
+            .find(|entry| entry.interaction_id() == &interaction_id && entry.mode() == mode)
+            && let Ok(observation) = build_observation(
+                self.manifest(),
+                bound,
+                outcome.certainty(),
+                result_kind,
+                valid_input.then_some(&input),
+                correlation,
+            )
         {
-            if let Some(result) = event.remove("result") {
-                event.insert("resultKind".to_owned(), result["kind"].clone());
-            }
-            event.insert(
-                "projectionDigest".to_owned(),
-                json!(self.manifest().projection_digest()),
-            );
-            event.insert(
-                "installationDigest".to_owned(),
-                json!(self.manifest().installation_digest()),
-            );
-            let reads = descriptor.contract().reads();
-            let changes = descriptor.contract().changes();
-            event.insert("reads".to_owned(), json!(reads));
-            event.insert("changes".to_owned(), json!(changes));
-            insert_scoped_footprints(&mut event, reads, changes, valid_input.then_some(&input));
-            if let Some(correlation) = correlation {
-                event.insert("correlation".to_owned(), correlation);
-            }
-            if let Ok(observation) = InvocationObservation::from_value(Value::Object(event)) {
-                let _ = publish(observation).await;
-            }
+            let _ = publish(observation).await;
         }
         Ok(outcome)
     }

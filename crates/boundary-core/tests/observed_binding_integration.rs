@@ -16,8 +16,8 @@ use boundary_core::{
     Compatibility, Interaction, JsonCodec, NoError, ReadFootprint, ReadOnly,
     contract_compatibility,
     handoff::{
-        HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffTransport, RemoteCallError,
-        RemoteCaller, TransportFault, checked_handoff,
+        HandoffFaultCause, HandoffInvocation, HandoffOutcome, HandoffTransport,
+        HandoffTransportError, RemoteCallError, RemoteCaller, checked_handoff,
     },
     interaction_id,
     lifecycle::{
@@ -224,11 +224,11 @@ impl<A: Admission<Context>> HandoffTransport for Loopback<'_, A> {
     async fn invoke(
         &self,
         invocation: HandoffInvocation,
-    ) -> Result<HandoffOutcome, TransportFault> {
+    ) -> Result<HandoffOutcome, HandoffTransportError> {
         checked_handoff(self.binding)
             .invoke(invocation, self.context)
             .await
-            .map_err(|_| TransportFault)
+            .map_err(HandoffTransportError::from)
     }
 }
 

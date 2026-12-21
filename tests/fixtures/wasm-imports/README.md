@@ -109,7 +109,7 @@ silently omit a host requirement.
 Reproduce from `instantiated-alias-imports.wat` with the same WAT parse and
 validation recipe. `just fixtures-verify` compares its checked-in bytes, and
 TypeScript and the native validator oracle consume the exact required set and
-refusal report. The Wasmtime load refusal is checked separately, as above.
+refusal report. Wasmtime 52 separately rejects the shape import during validation.
 
 ### `outer-alias-imports.component.wasm`
 
@@ -134,9 +134,11 @@ is used by a root instance import. Only `derived#allowed` is required;
 the original type's `extra` member is no longer in the exported shape.
 
 Both fixtures are reproduced from their matching WAT files. TypeScript and
-the native validator check their exact import sets. Wasmtime's production
-reader also checks the ascription case; the component-argument case separately
-asserts the runtime's type-export load refusal.
+the native validator check their exact import sets. The independent
+wasmparser 0.263 oracle preserves the declared import checks for both fixtures.
+Wasmtime 52 uses wasmparser 0.264 and refuses both before execution. The
+runtime tests check the factory type mismatch and incompatible export
+ascription separately from the import sets.
 
 ## 2026-09-21 toolchain review
 

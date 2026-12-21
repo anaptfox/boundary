@@ -4,6 +4,35 @@ export {
 } from "./errors";
 
 export {
+  validateIdempotencyKey,
+  type ControlIdempotencyScope,
+} from "./idempotency";
+
+export {
+  validatePreconditions,
+  type PreconditionCheckArgs,
+  type PreconditionCheckOutcome,
+  type PreconditionPhase,
+} from "./preconditions";
+
+export {
+  createRevocationFence,
+  validateRevocationKey,
+  type RevocationFence,
+  type RevocationFenceJournal,
+  type RevocationFenceOptions,
+  type RevokeResult,
+} from "./revocation";
+
+export {
+  CONTROL_RECEIPT_DOMAIN,
+  computeReceiptDigest,
+  verifyReceiptChain,
+  type ReceiptChainAnchor,
+  type ReceiptChainVerification,
+} from "./receipt-chain";
+
+export {
   control,
   controlPartOptions,
   createControlAdmin,
@@ -50,6 +79,13 @@ export {
 export { listControl, pageControl, statusControl } from "./kernel-status";
 
 export {
+  getUncertainDiagnostic,
+  inspectAttemptLease,
+  type AttemptLeaseInspection,
+  type UncertainDiagnostic,
+} from "./lease-diagnostics";
+
+export {
   CONTROL_REALIZATION_DOMAIN,
   controlled,
   digestControlRealization,
@@ -91,6 +127,8 @@ export type {
   ControlStatusChain,
   ControlLease,
   ControlOptions,
+  ControlRequestOptions,
+  ProposalReference,
   ControlPart,
   ControlPartActor,
   ControlPlan,

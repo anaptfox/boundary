@@ -23,6 +23,7 @@ const fixture = (generation) => `
 import { readFile, writeFile } from "node:fs/promises";
 import { appendFile } from "node:fs/promises";
 import { z } from ${JSON.stringify(join(repoRoot, "node_modules/zod/index.js"))};
+import { zodSchemaAdapter } from ${JSON.stringify(join(repoRoot, "dist/boundary/dist/program/zod.js"))};
 import { admitAll, bindProjection, compileInteractions, defineInteraction, directRealizationIds, implementInteractions, installInteractions, projectInteractions } from ${JSON.stringify(join(repoRoot, "dist/boundary/dist/index.js"))};
 import { createHttpHandler, route } from ${JSON.stringify(join(repoRoot, "dist/boundary/dist/http.js"))};
 const todo = z.strictObject({ id: z.number().int(), title: z.string(), completed: z.boolean() });
@@ -31,7 +32,7 @@ async function createHost(path) {
   let todos = [];
   try { todos = JSON.parse(await readFile(path, "utf8")); } catch (error) { if (error.code !== "ENOENT") throw error; }
   let nextId = Math.max(0, ...todos.map((item) => item.id)) + 1;
-  const compiled = compileInteractions(interactions);
+  const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
   const projection = projectInteractions(compiled, { list: { interaction: compiled.handles.list, modes: ["direct"] }, create: { interaction: compiled.handles.create, modes: ["direct"] } });
   const implementations = implementInteractions(interactions, { list: () => [...todos], async create(input) { const created = { id: nextId++, title: input.title, completed: false }; todos.push(created); await writeFile(path, JSON.stringify(todos), "utf8"); return created; } });
   const { installation } = installInteractions(compiled, { installationId: "vite-native:todos:v1", implementations, realizationIds: directRealizationIds(compiled, "vite-native") });
@@ -65,6 +66,10 @@ export function createCandidate({ cleanupPath }) {
 `;
 
 async function writeFixture(value) {
+  // Vite throttles changes to the same path for 50 ms. A fast HTTP
+  // observation can finish inside that window. Give each generation its
+  // own polling interval before writing the next candidate.
+  if (server) await new Promise((resolve) => setTimeout(resolve, 100));
   await writeFile(entryPath, value, "utf8");
   await writeFrontendEdit();
 }
@@ -121,7 +126,8 @@ export default defineConfig({
   })],
   resolve: { alias: ${JSON.stringify(publishedAliases(repoRoot).map(({ find, replacement }) => ({ find: find.source.slice(1, -1).replaceAll("\\", ""), replacement })))} },
   ssr: { noExternal: true },
-  server: { host: "127.0.0.1", port: 0, strictPort: false },
+  // Avoid delayed native events from writing this config before the watcher starts.
+  server: { host: "127.0.0.1", port: 0, strictPort: false, watch: { usePolling: true, interval: 50 } },
 });
 `,
     "utf8",

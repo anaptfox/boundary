@@ -15,6 +15,8 @@ export {
 export { implementInteractions } from "./implement";
 export { bindNativeInteractions, type NativeDispatchers } from "./native-bindings";
 export { createHost, CreateHostError } from "./bind-interactions";
+export { defineModule, createModuleHost } from "./modules";
+export type { BoundaryModule, ModuleHostContributeRequestsContext, ModuleInstallation, ModuleSelection } from "./modules";
 export { bindAuthorizedProjection, type AuthorizedAdmission, type AuthorizedAdmissionDecision } from "./authorized";
 export { unwrapOutcome, type DeclaredErrorOutcome, type DirectOutcome, type RequestOutcome } from "./caller-outcomes";
 export type {
@@ -33,9 +35,11 @@ export { installInteractions } from "./install";
 export { pickProjection, projectAllDirect, projectInteractions } from "./projection";
 export { omitProjection, unionProjections, intersectProjections } from "./projection-algebra";
 export type { FluentProjection, ProjectionAlgebraMethods } from "./projection-algebra";
-export { realizeDirect, realizeRequest } from "./realizations";
+export { realizeDirect, realizeRequest, realizeRequests } from "./realizations";
 export type { DirectRealization, RequestRealization, RealizationEntry, RealizationMap, CoLocatedInstallOptions } from "./realizations";
-export type { ControlRequestContributions } from "./request-contributions";
+export { getHostFaultDiagnostic } from "./fault-diagnostics";
+export type { HostFaultDiagnostic, HostFaultEvent, HostFaultListener } from "./fault-diagnostics";
+export type { ControlRequestContributions, RequestCallOptions, RequestInvocationMeta } from "./request-contributions";
 export { rebindProjection, createBindingSlot } from "./rebind";
 export type { RebindProjectionResult, BindingSlot, SlotRebindResult } from "./rebind";
 export { direct, directRealizationIds } from "./direct";
@@ -95,6 +99,7 @@ export type {
   RawInvocationResult,
   RealizationId,
   RealizationIds,
+  RequestInvocationArguments,
   RequestInvocationPolicy,
   RequestInteractionCaller,
   SchemaAdapter,
@@ -126,6 +131,31 @@ export type {
   InvocationObservationDetail,
   InvocationObserver,
 } from "./observation";
+
+export {
+  computeDeclaredEffectClass,
+  dispatchAuditSink,
+  emitSeamTap,
+  handoffBoundsRule,
+  isConsequentialSeamFact,
+  projectSanitizedSchemaFailure,
+  snapshotAuditSink,
+  toInvocationObservation,
+  tryToInvocationObservation,
+  type AuditFilter,
+  type AuditSink,
+  type DeclaredEffectClass,
+  type InvokedSeamFact,
+  type SanitizedSchemaIssue,
+  type SchemaValidationRule,
+  type SeamFact,
+  type SeamIdentityHeader,
+  type SeamMissFact,
+  type SeamMissReason,
+  type SeamOutcome,
+  type SeamTap,
+  type TapTiming,
+} from "./seam-tap";
 
 export {
   publishExecutionEvidence,

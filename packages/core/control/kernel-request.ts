@@ -2,10 +2,23 @@ import { cloneJson, jsonEquals, type JsonValue } from "@foxworth/boundary/progra
 import { compareUtf8 } from "#program/internal";
 import { controlError } from "./errors";
 import {
+  idempotencyReplayMatches,
+  isProposalIdempotencyFenced,
+  lookupProposalByIdempotencyKey,
+  validateIdempotencyKey,
+} from "./idempotency";
+import {
+  assertBaselinePrecondition,
+  evaluateHookPrecondition,
+  validatePreconditions,
+} from "./preconditions";
+import { assertNotRevoked, validateRevocationKey } from "./revocation";
+import {
   approvalMatchesProposal,
   grantMatchesProposal,
   proposalDigest,
   publicProposal,
+  requireValidProposal,
   snapshot,
   snapshotApprovalRecords,
 } from "./records";
@@ -23,11 +36,13 @@ import {
   snapshotCreateResult,
   targetOf,
   type ControlRuntime,
+  type RequestRuntime,
 } from "./kernel-shared";
 import { CONTROL_RECORD_VERSION } from "./types";
 import type {
   Approval,
   ControlDecision,
+  ControlPlan,
   ControlRequest,
   Grant,
   Proposal,
@@ -35,10 +50,22 @@ import type {
 } from "./types";
 
 export async function requestControl<Actor, Context>(
-  runtime: ControlRuntime<Actor, Context>,
+  runtime: RequestRuntime<Actor, Context>,
   request: ControlRequest<Actor, Context>,
 ): Promise<Proposal> {
   const target = requireTarget(request.target, "control.request.target");
+  const idempotencyKey = validateIdempotencyKey(
+    request.idempotencyKey,
+    "control.request.idempotencyKey",
+  );
+  const revocationKey = validateRevocationKey(
+    request.revocationKey,
+    "control.request.revocationKey",
+  );
+  const preconditions = validatePreconditions(
+    request.preconditions,
+    `${target.interactionId}.preconditions`,
+  );
   const control = await resolveCurrentBinding(
     runtime.host,
     target,
@@ -55,7 +82,70 @@ export async function requestControl<Actor, Context>(
       error,
     );
   }
-  let rawPlan: unknown;
+  const normalizedInput = cloneJson(
+    input as JsonValue,
+    `${target.interactionId}.input`,
+  );
+  const requestedBy = actorId(runtime, request.actor);
+  const idempotencyScope =
+    idempotencyKey === undefined
+      ? undefined
+      : Object.freeze({
+          requestedBy,
+          interactionId: target.interactionId,
+          idempotencyKey,
+        });
+
+  if (idempotencyScope !== undefined) {
+    if (await isProposalIdempotencyFenced(runtime.journal, idempotencyScope)) {
+      throw controlError(
+        "CONTROL_IDEMPOTENCY_FENCED",
+        "control.request.idempotencyKey",
+        "idempotencyKey was permanently fenced after not-applied settlement",
+      );
+    }
+    const existingRaw = await lookupProposalByIdempotencyKey(
+      runtime.journal,
+      idempotencyScope,
+    );
+    if (existingRaw !== undefined) {
+      const existing = requireValidProposal(existingRaw);
+      if (
+        !idempotencyReplayMatches(existing, {
+          requestedBy,
+          target,
+          input: normalizedInput,
+          preconditions,
+          revocationKey,
+        })
+      ) {
+        throw controlError(
+          "CONTROL_IDEMPOTENCY_CONFLICT",
+          "control.request.idempotencyKey",
+          "idempotencyKey reused with conflicting request parameters",
+        );
+      }
+      assertNotRevoked(runtime.isRevoked, existing.revocationKey, "control.request");
+      await evaluateRequestPolicy(runtime, request.actor, existing);
+      return publicProposal(existing);
+    }
+  }
+
+  assertNotRevoked(runtime.isRevoked, revocationKey, "control.request");
+  if (preconditions !== undefined && control.hook.checkPrecondition !== undefined) {
+    await evaluateHookPrecondition(
+      control.hook,
+      {
+        phase: "plan",
+        actor: request.actor,
+        input,
+        preconditions,
+        context: request.context,
+      },
+      `${target.interactionId}.preconditions`,
+    );
+  }
+  let rawPlan: ControlPlan;
   try {
     rawPlan = await control.hook.plan({
       input,
@@ -70,9 +160,16 @@ export async function requestControl<Actor, Context>(
     );
   }
   const plan = normalizeControlPlan(
-    rawPlan as never,
+    rawPlan,
     `${target.interactionId}.control.plan`,
   );
+  if (preconditions !== undefined && control.hook.checkPrecondition === undefined) {
+    assertBaselinePrecondition(
+      plan.baseline,
+      preconditions,
+      `${target.interactionId}.preconditions`,
+    );
+  }
   let parsedState: unknown;
   let parsedPreview: unknown;
   try {
@@ -92,11 +189,8 @@ export async function requestControl<Actor, Context>(
     version: CONTROL_RECORD_VERSION,
     id,
     ...target,
-    requestedBy: actorId(runtime, request.actor),
-    input: cloneJson(
-      input as JsonValue,
-      `${target.interactionId}.input`,
-    ),
+    requestedBy,
+    input: normalizedInput,
     subject: plan.subject,
     baseline: plan.baseline,
     baselineSummary: plan.baselineSummary,
@@ -110,34 +204,46 @@ export async function requestControl<Actor, Context>(
       `${target.interactionId}.control.preview`,
     ),
     createdAt,
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    ...(preconditions === undefined ? {} : { preconditions }),
+    ...(revocationKey === undefined ? {} : { revocationKey }),
   });
   const proposal: ProposalRecord = Object.freeze({
     ...withoutDigest,
     proposalDigest: proposalDigest(withoutDigest),
   });
 
-  let decision: ControlDecision;
-  try {
-    decision = await runtime.policy.request({
-      actor: request.actor,
-      proposal,
-    });
-  } catch (error) {
-    throw controlError(
-      "CONTROL_POLICY_DENIED",
-      "control.request",
-      messageOf(error, "request policy failed"),
-      error,
-    );
-  }
-  requireDecision(decision, "control.request");
+  assertNotRevoked(runtime.isRevoked, revocationKey, "control.request");
+  await evaluateRequestPolicy(runtime, request.actor, proposal);
   await resolveCurrentBinding(runtime.host, target, "control.request");
+  assertNotRevoked(runtime.isRevoked, revocationKey, "control.request");
 
   try {
     const created = snapshotCreateResult(
       await runtime.journal.createProposal(proposal),
       `proposal.${id}.create`,
     );
+    if (created.kind === "existing" && idempotencyScope !== undefined) {
+      const existing = requireValidProposal(created.record);
+      if (
+        !idempotencyReplayMatches(existing, {
+          requestedBy,
+          target,
+          input: normalizedInput,
+          preconditions,
+          revocationKey,
+        })
+      ) {
+        throw controlError(
+          "CONTROL_IDEMPOTENCY_CONFLICT",
+          "control.request.idempotencyKey",
+          "idempotencyKey reused with conflicting request parameters",
+        );
+      }
+      assertNotRevoked(runtime.isRevoked, existing.revocationKey, "control.request");
+      await evaluateRequestPolicy(runtime, request.actor, existing);
+      return publicProposal(existing);
+    }
     if (
       !jsonEquals(
         created.record as unknown as JsonValue,
@@ -159,12 +265,32 @@ export async function requestControl<Actor, Context>(
   }
 }
 
+async function evaluateRequestPolicy<Actor, Context>(
+  runtime: RequestRuntime<Actor, Context>,
+  actor: Actor,
+  proposal: ProposalRecord,
+): Promise<void> {
+  let decision: ControlDecision;
+  try {
+    decision = await runtime.policy.request({ actor, proposal });
+  } catch (error) {
+    throw controlError(
+      "CONTROL_POLICY_DENIED",
+      "control.request",
+      messageOf(error, "request policy failed"),
+      error,
+    );
+  }
+  requireDecision(decision, "control.request");
+}
+
 export async function approveControl<Actor, Context>(
   runtime: ControlRuntime<Actor, Context>,
   actor: Actor,
   handle: Proposal | string,
 ): Promise<Approval> {
   const proposal = await loadProposal(runtime, handle);
+  assertNotRevoked(runtime.isRevoked, proposal.revocationKey, "control.approve");
   const approvedBy = actorId(runtime, actor);
   let decision: ControlDecision;
   try {
@@ -179,6 +305,7 @@ export async function approveControl<Actor, Context>(
   }
   requireDecision(decision, "control.approve");
   await resolveCurrentBinding(runtime.host, targetOf(proposal), "control.approve");
+  assertNotRevoked(runtime.isRevoked, proposal.revocationKey, "control.approve");
   const approval: Approval = Object.freeze({
     version: CONTROL_RECORD_VERSION,
     id: await nextId(runtime, "approval"),
@@ -224,6 +351,7 @@ export async function grantControl<Actor, Context>(
   handle: Proposal | string,
 ): Promise<Grant> {
   const proposal = await loadProposal(runtime, handle);
+  assertNotRevoked(runtime.isRevoked, proposal.revocationKey, "control.grant");
   let listedApprovals: unknown;
   try {
     listedApprovals = await runtime.journal.listApprovals(
@@ -274,6 +402,7 @@ export async function grantControl<Actor, Context>(
   }
   requireDecision(decision, "control.grant");
   await resolveCurrentBinding(runtime.host, targetOf(proposal), "control.grant");
+  assertNotRevoked(runtime.isRevoked, proposal.revocationKey, "control.grant");
   const issuedAt = clockNow(runtime, "grant.issuedAt");
   if (decision.expiresAt !== undefined && decision.expiresAt <= issuedAt) {
     throw controlError(

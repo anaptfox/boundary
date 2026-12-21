@@ -6,7 +6,7 @@ use super::{
     BindingDigest, BindingManifest, BoundInteraction, InstallationDigest, InstallationId,
     InvocationCertainty, InvocationResultKind, ProjectionDigest, RealizationId,
 };
-use crate::{ContractDigest, InteractionId, canonical_json, resolve_footprints};
+use crate::{ContractDigest, InteractionId, canonical_json, program::try_resolve_footprints};
 
 /// Validated invocation evidence; neither authority nor a retry instruction.
 /// Hosts choose a delivery channel and explicitly redact correlation data.
@@ -18,6 +18,12 @@ pub struct InvocationObservation(Value);
 #[derive(Debug, Error)]
 #[error("invalid invocation observation: {0}")]
 pub struct ObservationError(String);
+
+impl ObservationError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
 
 impl InvocationObservation {
     /// Validates a portable observation without authenticating its publisher.
@@ -118,17 +124,15 @@ pub(crate) fn insert_scoped_footprints(
     let Some(input) = input else {
         return;
     };
-    if reads.iter().any(|value| value.contains('{')) {
-        event.insert(
-            "scopedReads".to_owned(),
-            json!(resolve_footprints(reads, input)),
-        );
+    if reads.iter().any(|value| value.contains('{'))
+        && let Ok(resolved) = try_resolve_footprints(reads, input)
+    {
+        event.insert("scopedReads".to_owned(), json!(resolved));
     }
-    if changes.iter().any(|value| value.contains('{')) {
-        event.insert(
-            "scopedChanges".to_owned(),
-            json!(resolve_footprints(changes, input)),
-        );
+    if changes.iter().any(|value| value.contains('{'))
+        && let Ok(resolved) = try_resolve_footprints(changes, input)
+    {
+        event.insert("scopedChanges".to_owned(), json!(resolved));
     }
 }
 
@@ -139,10 +143,13 @@ pub(crate) fn build_observation(
     result_kind: InvocationResultKind,
     input: Option<&Value>,
     correlation: Option<Value>,
-) -> Option<InvocationObservation> {
+) -> Result<InvocationObservation, ObservationError> {
     let descriptor = manifest
         .actual_program()
-        .interaction(bound.interaction_id())?;
+        .interaction(bound.interaction_id())
+        .ok_or_else(|| {
+            ObservationError::new("bound interaction is absent from the actual program")
+        })?;
     let reads = descriptor.contract().reads();
     let changes = descriptor.contract().changes();
     let mut event = Map::new();
@@ -176,8 +183,8 @@ pub(crate) fn build_observation(
     event.insert("reads".to_owned(), json!(reads));
     event.insert("changes".to_owned(), json!(changes));
     insert_scoped_footprints(&mut event, reads, changes, input);
-    if let Some(correlation) = correlation.filter(|value| canonical_json(value).is_ok()) {
+    if let Some(correlation) = correlation {
         event.insert("correlation".to_owned(), correlation);
     }
-    InvocationObservation::from_value(Value::Object(event)).ok()
+    InvocationObservation::from_value(Value::Object(event))
 }

@@ -2,7 +2,7 @@ import { canonicalJson, normalizeJson, type JsonValue } from "@foxworth/boundary
 import { compareUtf8 } from "#program/internal";
 import { assertProjectionBinding } from "../binding";
 import { metadataForCompiled } from "../compile";
-import { failHost } from "../errors";
+import { HostError } from "../errors";
 import { metadataForInstallation } from "../install";
 import { metadataForProjection } from "../projection";
 import type {
@@ -21,7 +21,7 @@ const encoder = new TextEncoder();
 
 function artifactPath(name: unknown, suffix: string, path: string): string {
   if (typeof name !== "string" || name.length === 0) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT_PATH",
       path,
       "artifact names must be non-empty relative POSIX paths",
@@ -34,7 +34,7 @@ function artifactPath(name: unknown, suffix: string, path: string): string {
     name.includes("\0") ||
     name.split("/").some((part) => part === "" || part === "." || part === "..")
   ) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT_PATH",
       path,
       "artifact names must be normalized relative POSIX paths without dot segments",
@@ -48,11 +48,11 @@ function artifact(path: string, value: unknown): HostArtifactFile {
   try {
     portable = normalizeJson(value, path);
   } catch (cause) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       path,
       "host artifacts must contain only portable JSON",
-      cause,
+      { cause },
     );
   }
   const bytes = Object.freeze([...encoder.encode(`${canonicalJson(portable)}\n`)]);
@@ -72,7 +72,7 @@ function recordEntries<Value>(
 ): readonly (readonly [string, NamedHostArtifact<Value>])[] {
   if (value === undefined) return Object.freeze([]);
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       path,
       "artifact collections must be closed records",
@@ -88,7 +88,7 @@ function namedValue<Value>(
   path: string,
 ): NamedHostArtifact<Value> {
   if (entry === null || typeof entry !== "object") {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       path,
       "artifact entries require an explicit name and value",
@@ -101,7 +101,7 @@ const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
 
 function requireIdentifier(value: unknown, path: string): string {
   if (typeof value !== "string" || !identifier.test(value)) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       path,
       "generated TypeScript names must be JavaScript identifiers",
@@ -124,14 +124,14 @@ const reservedBindingNames = new Set([
 function requireBindingName(value: unknown, path: string): string {
   const name = requireIdentifier(value, path);
   if (reservedBindingNames.has(name)) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       path,
       "generated export names must be valid strict-module binding identifiers",
     );
   }
   if (name === "Object") {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       path,
       "generated export names must not shadow the Object.freeze intrinsic",
@@ -147,7 +147,7 @@ function requireModule(value: unknown, path: string): string {
     value.trim() !== value ||
     /[\0\r\n\u2028\u2029]/u.test(value)
   ) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       path,
       "generated type modules must be explicit non-empty module specifiers",
@@ -158,7 +158,7 @@ function requireModule(value: unknown, path: string): string {
 
 function requireRecord(value: unknown, path: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return failHost("INVALID_ARTIFACT", path, "generated reference metadata must be a record");
+    throw new HostError("INVALID_ARTIFACT", path, "generated reference metadata must be a record");
   }
   return value as Record<string, unknown>;
 }
@@ -172,7 +172,7 @@ function exactKeys(
     (key) => typeof key !== "string" || !allowed.includes(key),
   );
   if (extra !== undefined) {
-    failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       `${path}.${String(extra)}`,
       "generated reference metadata contains an unknown field",
@@ -204,7 +204,7 @@ function renderReferenceModule(value: HostArtifactReferenceModule): string {
   const record = requireRecord(value, "references.value");
   exactKeys(record, ["binding", "projection", "source", "exportName", "members"], "references.value");
   if ((value.binding === undefined) === (value.projection === undefined)) {
-    return failHost("INVALID_ARTIFACT", "references.value", "references require exactly one Projection or Binding");
+    throw new HostError("INVALID_ARTIFACT", "references.value", "references require exactly one Projection or Binding");
   }
   if (value.binding !== undefined) assertProjectionBinding(value.binding);
   else metadataForProjection(value.projection!);
@@ -236,7 +236,7 @@ function renderReferenceModule(value: HostArtifactReferenceModule): string {
         existing.contractDigest !== interaction.expectedContractDigest ||
         existing.inputArity !== interaction.inputArity
       ) {
-        failHost(
+        throw new HostError(
           "INVALID_ARTIFACT",
           `references.value.binding.${interaction.alias}`,
           "one Binding alias must retain one expected interaction identity",
@@ -259,7 +259,7 @@ function renderReferenceModule(value: HostArtifactReferenceModule): string {
     memberKeys.length !== aliases.length ||
     aliases.some((alias) => !Object.hasOwn(members, alias))
   ) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       "references.value.members",
       "reference members must cover every Binding alias exactly",
@@ -286,7 +286,7 @@ function renderReferenceModule(value: HostArtifactReferenceModule): string {
       || sourceHandle.contractDigest !== interaction.contractDigest
       || sourceHandle.inputArity !== interaction.inputArity
     ) {
-      return failHost(
+      throw new HostError(
         "INVALID_ARTIFACT",
         `${memberPath}.definition`,
         "reference definition must name the exact compiled interaction bound to this alias",
@@ -296,12 +296,12 @@ function renderReferenceModule(value: HostArtifactReferenceModule): string {
     let requestType = "";
     if (hasRequest && value.projection !== undefined) {
       if (member.requestOutput !== undefined) {
-        return failHost("INVALID_ARTIFACT", `${memberPath}.requestOutput`, "a typed public request result requires a Binding; a Projection declares request mode only");
+        throw new HostError("INVALID_ARTIFACT", `${memberPath}.requestOutput`, "a typed public request result requires a Binding; a Projection declares request mode only");
       }
       requestType = ', import("@foxworth/boundary/program").JsonValue';
     } else if (hasRequest) {
       if (member.requestOutput === undefined) {
-        return failHost(
+        throw new HostError(
           "INVALID_ARTIFACT",
           `${memberPath}.requestOutput`,
           "request references require an explicit public request output type",
@@ -317,7 +317,7 @@ function renderReferenceModule(value: HostArtifactReferenceModule): string {
       );
       requestType = `, ${name}`;
     } else if (member.requestOutput !== undefined) {
-      return failHost(
+      throw new HostError(
         "INVALID_ARTIFACT",
         `${memberPath}.requestOutput`,
         "direct-only references must not declare a request output type",
@@ -358,7 +358,7 @@ export function renderHostArtifacts(
   options: RenderHostArtifactsOptions,
 ): HostArtifactSet {
   if (options === null || typeof options !== "object") {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       "options",
       "renderHostArtifacts options are required",
@@ -433,7 +433,7 @@ export function renderHostArtifacts(
     (file, index) => index > 0 && files[index - 1]!.path === file.path,
   );
   if (duplicate) {
-    return failHost(
+    throw new HostError(
       "INVALID_ARTIFACT_PATH",
       duplicate.path,
       "two host artifacts resolve to the same path",
@@ -455,7 +455,7 @@ export function renderHostArtifacts(
 
 export function assertHostArtifactSet(value: unknown): asserts value is HostArtifactSet {
   if (value === null || typeof value !== "object" || !artifactSets.has(value)) {
-    failHost(
+    throw new HostError(
       "INVALID_ARTIFACT",
       "artifacts",
       "an authentic renderHostArtifacts result is required",

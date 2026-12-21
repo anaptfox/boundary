@@ -2,8 +2,8 @@
 
 WASM guest realizations: a component implements a Program's interactions in any guest language, and the host admits it under an explicit import map.
 
-- **Tier:** composition · **Minimum Rust:** 1.97 · **Publishing:** not published (`publish = false`)
-- **TypeScript counterpart:** `@foxworth/boundary/plugin`, which runs guests through jco workers without Rust's runtime limits
+- **Tier:** composition · **Minimum Rust:** 1.98 · **Publishing:** not published (`publish = false`)
+- **TypeScript counterpart:** `@foxworth/sigil-component`, which runs guests through jco workers without Rust's runtime limits
 
 Two rules:
 

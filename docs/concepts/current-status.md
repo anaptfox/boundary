@@ -51,7 +51,7 @@ general network provider or browser integration.
 Program, Handoff, and Control are also available as core subpaths.
 Adapters cover HTTP, MCP, WebMCP, React, tRPC, Vite, Next, Hono, Cloudflare, and
 Electron. `@foxworth/boundary/drafts` is a Host subpath in that same family.
-`@foxworth/boundary/plugin`, `@foxworth/boundary/reach`, and `@foxworth/boundary/bus` are
+`@foxworth/boundary/reach` and `@foxworth/boundary/bus` are
 first-class subpaths in the same npm candidate. See the
 [package map](../README.md#package-reference) and
 [adapter reference](../reference/adapters.md).

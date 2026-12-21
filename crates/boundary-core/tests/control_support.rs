@@ -180,6 +180,19 @@ impl ExecutionJournal for TestStore {
             None => Ok(CommitReceipt::LeaseLost),
         }
     }
+
+    fn attempt_by_key(
+        &self,
+        interaction: &ControlInteractionRef,
+        idempotency_key: &InteractionIdempotencyKey,
+    ) -> Result<Option<AttemptRecord>, ControlError> {
+        let key = (interaction.clone(), idempotency_key.clone());
+        Ok(self
+            .keys
+            .get(&key)
+            .and_then(|id| self.attempts.get(id))
+            .cloned())
+    }
 }
 
 #[derive(Clone)]

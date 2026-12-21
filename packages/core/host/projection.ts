@@ -1,11 +1,12 @@
 import { createProgram, hashJson, type JsonObject } from "@foxworth/boundary/program";
+import { stampDiagnosticProvenance } from "#program/internal";
 import { compareUtf8 } from "#program/internal";
 import {
   metadataForCompiled,
   metadataForHandle,
 } from "./compiled-state";
 import { direct } from "./direct";
-import { failHost } from "./errors";
+import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import {
   PROJECTION_DOMAIN,
   projectedHandleMetadata,
@@ -40,7 +41,7 @@ function normalizeModes(
   path: string,
 ): readonly InteractionMode[] {
   if (!Array.isArray(value) || value.length === 0) {
-    return failHost(
+    throw new HostError(
       "INVALID_PROJECTION",
       path,
       "projection modes must be a non-empty array",
@@ -50,7 +51,7 @@ function normalizeModes(
   if (
     modes.some((mode) => mode !== "direct" && mode !== "request")
   ) {
-    return failHost(
+    throw new HostError(
       "INVALID_PROJECTION",
       path,
       'projection modes may contain only "direct" and "request"',
@@ -91,19 +92,19 @@ export function projectInteractions(
 ): FluentProjection<any> {
   metadataForCompiled(compiled);
   if (selections === null || typeof selections !== "object" || Array.isArray(selections)) {
-    return failHost("INVALID_PROJECTION", "selections", "projection selections must be a closed record");
+    throw new HostError("INVALID_PROJECTION", "selections", "projection selections must be a closed record");
   }
   const lowered: Record<string, ProjectionSelection> = Object.create(null);
   for (const alias of Reflect.ownKeys(selections)) {
-    const property = Object.getOwnPropertyDescriptor(selections, alias)!;
+    const property = Reflect.getOwnPropertyDescriptor(selections, alias)!;
     if (typeof alias !== "string" || !property.enumerable || !("value" in property)) {
-      return failHost("INVALID_PROJECTION", "selections", "selection aliases must be enumerable data properties");
+      throw new HostError("INVALID_PROJECTION", "selections", "selection aliases must be enumerable data properties");
     }
     const value: unknown = property.value;
     if (typeof value === "string") {
-      const handle = Object.getOwnPropertyDescriptor(compiled.handles, alias)?.value;
+      const handle = Reflect.getOwnPropertyDescriptor(compiled.handles, alias)?.value;
       if (handle === undefined || (value !== "direct" && value !== "request")) {
-        return failHost("INVALID_PROJECTION", `selections.${alias}`, "shorthand requires a compiled alias and an explicit mode");
+        throw new HostError("INVALID_PROJECTION", `selections.${alias}`, "shorthand requires a compiled alias and an explicit mode");
       }
       lowered[alias] = Object.freeze({ interaction: handle, modes: Object.freeze([value] as const) });
     } else {
@@ -126,7 +127,7 @@ function projectExplicit<
     typeof selections !== "object" ||
     Array.isArray(selections)
   ) {
-    return failHost(
+    throw new HostError(
       "INVALID_PROJECTION",
       "selections",
       "projection selections must be a closed record",
@@ -146,27 +147,27 @@ function projectExplicit<
   const selectedIds = new Set<string>();
   for (const alias of selectionKeys) {
     if (typeof alias !== "string" || !/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(alias)) {
-      failHost(
+      throw new HostError(
         "INVALID_PROJECTION",
         `selections.${String(alias)}`,
         "projection aliases must be JavaScript identifier-like strings",
       );
     }
-    const property = Object.getOwnPropertyDescriptor(selections, alias);
+    const property = Reflect.getOwnPropertyDescriptor(selections, alias);
     if (!property || !("value" in property) || !property.enumerable) {
-      failHost(
+      throw new HostError(
         "INVALID_PROJECTION",
         `selections.${alias}`,
         "projection selections must be enumerable data properties",
       );
     }
-    const selection = property.value as Record<string, unknown>;
+    const selection = property.value;
     if (
       selection === null ||
       typeof selection !== "object" ||
       Array.isArray(selection)
     ) {
-      failHost(
+      throw new HostError(
         "INVALID_PROJECTION",
         `selections.${alias}`,
         "each projection selection must be an object",
@@ -174,15 +175,24 @@ function projectExplicit<
     }
     const source = selection.interaction as ProjectedInteractionHandle;
     const sourceMeta = metadataForHandle(source);
-    if (!sourceMeta || sourceMeta.compiled !== compiled) {
-      failHost(
+    if (!sourceMeta) {
+      rejectWithForeignInstanceCheck(
+        "FOREIGN_HANDLE",
+        `selections.${alias}.interaction`,
+        "projection selections require handles from this compilation",
+        source,
+        "InteractionHandle",
+      );
+    }
+    if (sourceMeta.compiled !== compiled) {
+      throw new HostError(
         "FOREIGN_HANDLE",
         `selections.${alias}.interaction`,
         "projection selections require handles from this compilation",
       );
     }
     if (selectedIds.has(sourceMeta.definition.id)) {
-      failHost(
+      throw new HostError(
         "DUPLICATE_PROJECTION_INTERACTION",
         `selections.${alias}.interaction`,
         "one Projection may select an interaction only once",
@@ -251,7 +261,7 @@ function projectExplicit<
     projectionDigest,
   });
   Object.freeze(handles);
-  const projection = Object.freeze({
+  const projection = stampDiagnosticProvenance({
     program,
     interactions,
     projectionDigest,
@@ -261,7 +271,8 @@ function projectExplicit<
     omit: (...keys: readonly string[]) => omitProjection(projection as Projection<any>, ...keys),
     union: (other: Projection<any>) => unionProjections(projection as Projection<any>, other),
     intersect: (other: Projection<any>) => intersectProjections(projection as Projection<any>, other),
-  }) as Projection<Selections> & ProjectionAlgebraMethods;
+  }, "Projection") as Projection<Selections> & ProjectionAlgebraMethods;
+  Object.freeze(projection);
   projectionMetadata.set(projection, {
     compiled,
     aliases: byAlias,

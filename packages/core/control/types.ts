@@ -1,3 +1,8 @@
+import type { ControlRequester, ProposalReference } from "./request-types";
+export type { ControlRequest, ControlRequester, ControlRequestOptions, ProposalReference } from "./request-types";
+import type { ControlIdempotencyScope } from "./idempotency";
+import type { PreconditionCheckArgs, PreconditionCheckOutcome } from "./preconditions";
+
 import type {
   JsonObject,
   JsonValue,
@@ -148,6 +153,9 @@ export interface ControlHook<
     readonly input: Input;
     readonly context: Context;
   }): MaybePromise<ControlPlan<State, Preview>>;
+  checkPrecondition?(
+    args: PreconditionCheckArgs<Input, State, Context>,
+  ): MaybePromise<PreconditionCheckOutcome>;
   apply(
     args: ControlExecutionContext<Input, State, Preview, Context>,
   ): MaybePromise<Output>;
@@ -224,6 +232,9 @@ export type ProposalRecord<Preview extends JsonValue = JsonValue> =
     readonly input: JsonValue;
     readonly baseline: JsonValue;
     readonly state: JsonValue;
+    readonly idempotencyKey?: string;
+    readonly preconditions?: JsonValue;
+    readonly revocationKey?: string;
   };
 
 export type Approval<Preview extends JsonValue = JsonValue> = {
@@ -377,6 +388,9 @@ export type ReceiptRecord = {
   readonly output: JsonValue;
   readonly evidence?: JsonValue;
   readonly completedAt: number;
+  readonly sequence?: number;
+  readonly prevReceiptDigest?: Sha256Digest;
+  readonly receiptDigest?: Sha256Digest;
 };
 
 /** Public proof of a completed, verified effect. */
@@ -422,46 +436,31 @@ export interface ControlJournal {
   /** One entry per requested digest, in the same order; no public redaction here. */
   readStatusChains?(digests: readonly Sha256Digest[]): Promise<readonly ControlStatusChain[]>;
 
-  createProposal(
-    proposal: ProposalRecord,
-  ): Promise<CreateRecordResult<ProposalRecord>>;
+  createProposal(proposal: ProposalRecord): Promise<CreateRecordResult<ProposalRecord>>;
   getProposal(id: string): Promise<ProposalRecord | undefined>;
-  findProposalByDigest(
-    digest: Sha256Digest,
-  ): Promise<ProposalRecord | undefined>;
+  findProposalByDigest(digest: Sha256Digest): Promise<ProposalRecord | undefined>;
+  findProposalByIdempotencyKey?(scope: ControlIdempotencyScope): Promise<ProposalRecord | undefined>;
+  recordNotAppliedFence?(scope: ControlIdempotencyScope): Promise<void>;
+  isNotAppliedFenced?(scope: ControlIdempotencyScope): Promise<boolean>;
+  findInFlightAttemptsByRevocationKey?(revocationKey: string): Promise<readonly AttemptRecord[]>;
   listProposals(): Promise<readonly ProposalRecord[]>;
 
-  createApproval(
-    approval: Approval,
-  ): Promise<CreateRecordResult<Approval>>;
+  createApproval(approval: Approval): Promise<CreateRecordResult<Approval>>;
   getApproval(id: string): Promise<Approval | undefined>;
   listApprovals(proposalDigest: Sha256Digest): Promise<readonly Approval[]>;
 
   createGrant(grant: Grant): Promise<CreateRecordResult<Grant>>;
   getGrant(id: string): Promise<Grant | undefined>;
-  findGrantByProposalDigest(
-    digest: Sha256Digest,
-  ): Promise<Grant | undefined>;
+  findGrantByProposalDigest(digest: Sha256Digest): Promise<Grant | undefined>;
 
-  createAttempt(
-    attempt: AttemptRecord,
-  ): Promise<CreateRecordResult<AttemptRecord>>;
-  compareAndSwapAttempt(
-    attempt: AttemptRecord,
-    expectedRecordRevision: number,
-  ): Promise<boolean>;
+  createAttempt(attempt: AttemptRecord): Promise<CreateRecordResult<AttemptRecord>>;
+  compareAndSwapAttempt(attempt: AttemptRecord, expectedRecordRevision: number): Promise<boolean>;
   getAttempt(id: string): Promise<AttemptRecord | undefined>;
-  findAttemptByProposalDigest(
-    digest: Sha256Digest,
-  ): Promise<AttemptRecord | undefined>;
+  findAttemptByProposalDigest(digest: Sha256Digest): Promise<AttemptRecord | undefined>;
 
-  createReceipt(
-    receipt: ReceiptRecord,
-  ): Promise<CreateRecordResult<ReceiptRecord>>;
+  createReceipt(receipt: ReceiptRecord): Promise<CreateRecordResult<ReceiptRecord>>;
   getReceipt(id: string): Promise<ReceiptRecord | undefined>;
-  findReceiptByProposalDigest(
-    digest: Sha256Digest,
-  ): Promise<ReceiptRecord | undefined>;
+  findReceiptByProposalDigest(digest: Sha256Digest): Promise<ReceiptRecord | undefined>;
 }
 
 export interface ControlClock {
@@ -480,7 +479,7 @@ export type ControlDecision =
   | { readonly allow: true; readonly expiresAt?: number }
   | { readonly allow: false; readonly reason: string };
 
-export interface ControlPolicy<Actor = string> {
+export interface ControlPolicy<Actor = string, Context = unknown> {
   identify(actor: Actor): string;
   request(args: {
     readonly actor: Actor;
@@ -509,6 +508,7 @@ export interface ControlPolicy<Actor = string> {
   preflight(args: {
     readonly proposal: ProposalRecord;
     readonly grant: Grant;
+    readonly context?: Context;
   }): MaybePromise<void>;
 }
 
@@ -533,22 +533,8 @@ export type ControlOptions<Actor> = {
   readonly clock: ControlClock;
   readonly executor: ControlExecutor;
   readonly lease?: LeaseOptions;
+  readonly isRevoked?: (revocationKey: string) => boolean;
 };
-
-export type ControlRequest<Actor, Context> = {
-  readonly actor: Actor;
-  readonly context: Context;
-  readonly target: ControlTarget;
-  readonly input: unknown;
-};
-
-/** Atomic control phases over one host-neutral interaction binding. */
-/** Proposal-creation authority used by request-mode Host contributions. */
-export interface ControlRequester<Actor, Context = unknown> {
-  request<Preview extends JsonValue = JsonValue, Output = unknown>(
-    request: ControlRequest<Actor, Context>,
-  ): Promise<Proposal<Preview, Output>>;
-}
 
 export type ControlRecord =
   | Proposal
@@ -564,7 +550,8 @@ export type ControlRecordRef = Readonly<{
 
 export interface ControlReader<Status = unknown, Query = unknown> {
   get(reference: ControlRecordRef): Promise<ControlRecord | undefined>;
-  status(reference: Proposal | string): Promise<Status>;
+  /** Pass a reference to require the original proposal, or a string for an ID-only lookup. */
+  status(reference: ProposalReference | string): Promise<Status>;
   list(query?: Query): Promise<readonly Status[]>;
   page(query: ControlPageQuery): Promise<ControlPage<Status>>;
 }

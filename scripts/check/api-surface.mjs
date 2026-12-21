@@ -85,6 +85,19 @@ export function createSurfaceReader(readFile = (file) => readFileSync(file, "utf
     if (!specifier.startsWith(".")) return undefined;
     return path.resolve(path.dirname(from), specifier.replace(/\.js$/u, ".d.ts"));
   }
+  // Bundled chunks can export a different declaration under a private local's name.
+  function exportedDeclaration(file, name, seen) {
+    const entry = moduleInfo(file).exports.find(e => e.exported === name);
+    if (entry && !entry.from) return declarationOf(file, entry.local, seen);
+    if (entry?.from) {
+      const key = `${file}#export:${name}`;
+      if (seen.has(key)) return `<cycle ${name}>`;
+      seen.add(key);
+      const target = resolveSpecifier(file, entry.from);
+      return target ? exportedDeclaration(target, entry.local, seen) : `<re-export ${entry.local} from ${entry.from}>`;
+    }
+    return declarationOf(file, name, seen);
+  }
   function declarationOf(file, name, seen = new Set()) {
     const key = `${file}#${name}`;
     if (seen.has(key)) return `<cycle ${name}>`;
@@ -94,7 +107,7 @@ export function createSurfaceReader(readFile = (file) => readFileSync(file, "utf
     const imported = info.imports.get(name);
     if (imported) {
       const target = resolveSpecifier(file, imported.from);
-      return target ? declarationOf(target, imported.name, seen) : `<re-export ${imported.name} from ${imported.from}>`;
+      return target ? exportedDeclaration(target, imported.name, seen) : `<re-export ${imported.name} from ${imported.from}>`;
     }
     const surface = exportsOf(file, seen);
     if (name in surface) return surface[name];
@@ -117,7 +130,7 @@ export function createSurfaceReader(readFile = (file) => readFileSync(file, "utf
       } else if (entry.from !== undefined) {
         const target = resolveSpecifier(file, entry.from);
         out[entry.exported] = target
-          ? declarationOf(target, entry.local, new Set(seen))
+          ? exportedDeclaration(target, entry.local, new Set(seen))
           : `<re-export ${entry.local} from ${entry.from}>`;
       } else {
         out[entry.exported] = declarationOf(file, entry.local, new Set(seen));

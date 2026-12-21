@@ -50,24 +50,24 @@ const kinds: readonly EvidenceReferenceKind[] = ["evidence", "invocation", "subj
 const states: readonly EvidenceSubjectState[] = ["pending", "completed", "not-started", "not-completed", "uncertain"];
 const identifier = /^[A-Za-z0-9][A-Za-z0-9._~:/-]{0,255}$/u;
 
-function fail(path: string, message: string): never {
-  throw new ExecutionEvidenceError("INVALID_EXECUTION_EVIDENCE", path, message);
+function invalidEvidence(path: string, message: string): ExecutionEvidenceError {
+  return new ExecutionEvidenceError("INVALID_EXECUTION_EVIDENCE", path, message);
 }
 
 function object(value: JsonValue | undefined, required: readonly string[], optional: readonly string[], path: string): JsonObject {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail(path, "expected an evidence object");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidEvidence(path, "expected an evidence object");
   const record = value as JsonObject;
-  if (required.some(key => !Object.hasOwn(record, key))) fail(path, "required evidence fields are missing");
+  if (required.some(key => !Object.hasOwn(record, key))) throw invalidEvidence(path, "required evidence fields are missing");
   const extra = Object.keys(record).find(key => !required.includes(key) && !optional.includes(key));
-  if (extra !== undefined) fail(`${path}.${extra}`, "unknown evidence field");
+  if (extra !== undefined) throw invalidEvidence(`${path}.${extra}`, "unknown evidence field");
   return record;
 }
 
 function reference<Kind extends EvidenceReferenceKind>(value: JsonValue | undefined, allowed: readonly Kind[], path: string): EvidenceReference<Kind> {
   const record = object(value, ["kind", "namespace", "id"], [], path);
-  if (typeof record.kind !== "string" || !allowed.includes(record.kind as Kind)) fail(`${path}.kind`, "reference has the wrong entity kind");
+  if (typeof record.kind !== "string" || !allowed.includes(record.kind as Kind)) throw invalidEvidence(`${path}.kind`, "reference has the wrong entity kind");
   for (const key of ["namespace", "id"]) {
-    if (typeof record[key] !== "string" || !identifier.test(record[key])) fail(`${path}.${key}`, "reference identity must be 1-256 bounded ASCII identifier characters");
+    if (typeof record[key] !== "string" || !identifier.test(record[key])) throw invalidEvidence(`${path}.${key}`, "reference identity must be 1-256 bounded ASCII identifier characters");
   }
   return record as unknown as EvidenceReference<Kind>;
 }
@@ -79,7 +79,7 @@ function key(value: EvidenceReference): string {
 /** Strictly validate, clone and deeply freeze an execution evidence envelope. */
 export function validateExecutionEvidence(value: unknown): ExecutionEvidence {
   const envelope = object(normalizeJson(value, "evidence"), ["version", "reference", "invocation"], ["subject", "parents", "children", "attempt", "receipt"], "evidence");
-  if (envelope.version !== 1) fail("evidence.version", "unsupported execution evidence version");
+  if (envelope.version !== 1) throw invalidEvidence("evidence.version", "unsupported execution evidence version");
   const own = reference(envelope.reference, ["evidence"], "evidence.reference");
   const invocation = object(envelope.invocation, ["reference", "observation"], [], "evidence.invocation");
   const invoked = reference(invocation.reference, ["invocation"], "evidence.invocation.reference");
@@ -97,7 +97,7 @@ export function validateExecutionEvidence(value: unknown): ExecutionEvidence {
   if (envelope.subject !== undefined) {
     const subject = object(envelope.subject, ["reference", "state"], [], "evidence.subject");
     remember(reference(subject.reference, ["subject"], "evidence.subject.reference"), "evidence.subject.reference");
-    if (typeof subject.state !== "string" || !states.includes(subject.state as EvidenceSubjectState)) fail("evidence.subject.state", "unsupported subject state");
+    if (typeof subject.state !== "string" || !states.includes(subject.state as EvidenceSubjectState)) throw invalidEvidence("evidence.subject.state", "unsupported subject state");
   }
   for (const field of ["attempt", "receipt"] as const) {
     if (envelope[field] !== undefined) remember(reference(envelope[field], [field], `evidence.${field}`), `evidence.${field}`);
@@ -106,7 +106,7 @@ export function validateExecutionEvidence(value: unknown): ExecutionEvidence {
   for (const field of ["parents", "children"] as const) {
     const links = envelope[field];
     if (links === undefined) continue;
-    if (!Array.isArray(links) || links.length > 128) fail(`evidence.${field}`, "causal links must be an array with at most 128 references");
+    if (!Array.isArray(links) || links.length > 128) throw invalidEvidence(`evidence.${field}`, "causal links must be an array with at most 128 references");
     for (const [index, raw] of links.entries()) {
       const path = `evidence.${field}[${index}]`;
       const ref = reference(raw, kinds, path);

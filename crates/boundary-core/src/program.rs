@@ -1,5 +1,6 @@
 //! Handler-free interaction contracts and deterministic program identity.
 
+mod authority_diff;
 mod canonical;
 mod compatibility;
 mod contract;
@@ -11,11 +12,19 @@ mod footprint;
 mod id;
 mod schema;
 mod schema_compatibility;
+mod schema_path;
 #[cfg(feature = "schemars")]
 mod schema_schemars;
 mod timestamp;
 
+pub use authority_diff::{
+    AuthorityDimensions, AuthorityVerdict, ContractAuthorityDiff, IndeterminateReason,
+    ProjectionAuthorityDiff, ProjectionDiffEntry, ProjectionInteractionDiff, ProjectionMode,
+    ProjectionModeSet, classify_contract_diff, classify_projection_diff,
+    classify_projection_modes_diff,
+};
 pub use canonical::canonical_json;
+pub(crate) use canonical::hash_json_digest;
 
 /// Parses portable JSON while rejecting duplicate keys and invalid values.
 ///
@@ -35,9 +44,14 @@ pub use descriptor::{
 };
 pub use draft::Draft;
 pub use error::{ProgramError, ProgramErrorCode};
-pub use footprint::{footprint_subsumes, resolve_footprints};
+pub use footprint::{
+    footprint_subsumes, resolve_footprints, try_resolve_footprints, validate_footprint_placeholders,
+};
 pub use id::{ContractDigest, DraftDigest, InteractionId, ProgramDigest, StaticInteractionId};
 pub use schema::{PortableSchema, SchemaType};
+pub use schema_path::{
+    SanitizedSchemaViolation, SchemaValidationRule, project_schema_validation_failure,
+};
 
 /// Returns whether `value` is a valid v1 interaction identifier.
 ///

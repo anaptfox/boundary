@@ -1,0 +1,5 @@
+error: BOUNDARY_INTERACTION_DUPLICATE: `id` may only be specified once
+ --> tests/ui/duplicate_id.rs:4:27
+  |
+4 | #[interaction(id = "one", id = "two", output = ())]
+  |                           ^^

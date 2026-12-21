@@ -85,17 +85,17 @@ export type PackageArtifactComparison = Readonly<{
   }>;
 }>;
 
-function fail(message: string): never {
-  throw new Error(`Invalid Boundary artifact comparison: ${message}`);
+function comparisonError(message: string): Error {
+  return new Error(`Invalid Boundary artifact comparison: ${message}`);
 }
 
 async function verifySource(source: PackageArtifactSource): Promise<VerifiedPackageArtifact> {
   if (!source || typeof source !== "object" || typeof source.root !== "string"
     || source.root.trim().length === 0) {
-    fail("each source requires an explicit package root");
+    throw comparisonError("each source requires an explicit package root");
   }
   if (source.expected?.tarballDigest !== undefined && source.receiptPath === undefined) {
-    fail("an expected tarball digest requires an explicit receiptPath");
+    throw comparisonError("an expected tarball digest requires an explicit receiptPath");
   }
   const packed = source.receiptPath === undefined ? undefined : await verifyPackReceipt(
     source.receiptPath,
@@ -103,13 +103,13 @@ async function verifySource(source: PackageArtifactSource): Promise<VerifiedPack
   );
   if (packed && source.expected?.tarballDigest !== undefined
     && packed.receipt.tarball.sha256 !== source.expected.tarballDigest) {
-    fail("tarball digest does not match the reviewed expected pin");
+    throw comparisonError("tarball digest does not match the reviewed expected pin");
   }
   const content = await verifyContentManifest(source.root, source.expected);
   if (packed && (packed.receipt.package.name !== content.package.name
     || packed.receipt.package.version !== content.package.version
     || packed.receipt.contentDigest !== content.aggregateDigest)) {
-    fail("the verified receipt does not identify the verified package content");
+    throw comparisonError("the verified receipt does not identify the verified package content");
   }
   const metadata = await readArtifactMetadata(source.root, content);
   return freezeArtifact({
@@ -146,10 +146,10 @@ function metadataEntries(values: Readonly<Record<string, JsonValue>>): ReadonlyM
 export async function comparePackageArtifacts(
   options: PackageArtifactComparisonOptions,
 ): Promise<PackageArtifactComparison> {
-  if (!options || typeof options !== "object") fail("options are required");
+  if (!options || typeof options !== "object") throw comparisonError("options are required");
   const required = requiredExportNames(options.requiredExports ?? []);
   if (options.contracts !== undefined && !Array.isArray(options.contracts)) {
-    fail("contracts must be an explicit list of before/after declarations");
+    throw comparisonError("contracts must be an explicit list of before/after declarations");
   }
   const before = await verifySource(options.before);
   const after = await verifySource(options.after);

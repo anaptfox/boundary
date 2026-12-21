@@ -80,6 +80,10 @@ request mode. One invocation is sent over the inspected transport, with no retry
 
 ## HTTP and HTTPS
 
+The Rust HTTP transport reports `NotStarted` when a recognized protocol
+refusal proves dispatch never began, including admission failures on 401,
+403 and 429. A status alone cannot establish that an effect is safe to retry.
+
 Version 1 Handoff HTTP framing is specified in
 [section 6](../spec/06-http-framing.md). `boundary call` speaks `http://` and
 `https://`. HTTPS is TLS in `boundary-reach`; it is never a silent downgrade

@@ -16,6 +16,10 @@ pub enum ProgramErrorCode {
     UnsupportedSchema,
     /// A contract footprint is invalid.
     InvalidFootprint,
+    /// A footprint placeholder targets a missing, optional, nullable, or non-scalar input property.
+    InvalidFootprintPlaceholderSchema,
+    /// A footprint placeholder could not be resolved to a non-empty scalar value at runtime.
+    UnresolvedFootprintPlaceholder,
     /// An algebraic interaction trait is invalid.
     InvalidTrait,
     /// A documentation or annotation value is invalid.

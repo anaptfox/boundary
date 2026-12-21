@@ -1,7 +1,9 @@
 import type { InteractionMode, ProjectionBindingManifest, ProjectionBindingInteraction } from "@foxworth/boundary/program";
 import { contractCompatibility, hashJson, jsonEquals, validateCatalog, validatePortableSchema, validateProgram, type JsonObject, type InteractionDescriptor } from "@foxworth/boundary/program";
 import { compareUtf8 } from "#program/internal";
-import { ALIAS, BINDING_DOMAIN, PROJECTION_DOMAIN, descriptorById, exact, interactionKey, malformed, requireDigest, requireInteractionId, requireMode, requireOpaqueId, requireVersion, snapshot, validatedManifests } from "./checks";
+import { guardUntrustedPayload, validateHandoffLimits, type HandoffLimits } from "./bounds";
+import { manifestError } from "./errors";
+import { ALIAS, BINDING_DOMAIN, PROJECTION_DOMAIN, descriptorById, exact, interactionKey, requireDigest, requireInteractionId, requireMode, requireOpaqueId, requireVersion, snapshot, validatedManifests } from "./checks";
 
 function validateBindingInteraction(
   value: unknown,
@@ -25,33 +27,33 @@ function validateBindingInteraction(
     ["request"],
   );
   if (typeof raw.alias !== "string" || !ALIAS.test(raw.alias)) {
-    malformed(`${path}.alias`, "alias must be a JavaScript identifier-like string");
+    throw manifestError(`${path}.alias`, "alias must be a JavaScript identifier-like string");
   }
   requireInteractionId(raw.interactionId, `${path}.interactionId`, "manifest");
   requireDigest(raw.expectedContractDigest, `${path}.expectedContractDigest`, "manifest");
   requireDigest(raw.actualContractDigest, `${path}.actualContractDigest`, "manifest");
   if (raw.inputArity !== 0 && raw.inputArity !== 1) {
-    malformed(`${path}.inputArity`, "inputArity must be 0 or 1");
+    throw manifestError(`${path}.inputArity`, "inputArity must be 0 or 1");
   }
   requireMode(raw.mode, `${path}.mode`, "manifest");
   requireOpaqueId(raw.realizationId, `${path}.realizationId`, "manifest");
   const expectedDescriptor = expected.get(raw.interactionId);
   const actualDescriptor = actual.get(raw.interactionId);
   if (!expectedDescriptor || !actualDescriptor) {
-    malformed(`${path}.interactionId`, "interaction must occur in both pinned Programs");
+    throw manifestError(`${path}.interactionId`, "interaction must occur in both pinned Programs");
   }
   if (expectedDescriptor.contractDigest !== raw.expectedContractDigest) {
-    malformed(`${path}.expectedContractDigest`, "expected contract digest is not pinned by expectedProgram");
+    throw manifestError(`${path}.expectedContractDigest`, "expected contract digest is not pinned by expectedProgram");
   }
   if (actualDescriptor.contractDigest !== raw.actualContractDigest) {
-    malformed(`${path}.actualContractDigest`, "actual contract digest is not pinned by actualProgram");
+    throw manifestError(`${path}.actualContractDigest`, "actual contract digest is not pinned by actualProgram");
   }
   const compatibility = contractCompatibility(
     expectedDescriptor.contract,
     actualDescriptor.contract,
   );
   if (!compatibility.compatible) {
-    malformed(
+    throw manifestError(
       `${path}.${compatibility.path}`,
       `expected and actual contracts are incompatible: ${compatibility.reason}`,
     );
@@ -70,14 +72,14 @@ function validateBindingInteraction(
         `${path}.request.previewSchema`,
       );
     } catch (error) {
-      malformed(`${path}.request.previewSchema`, "previewSchema is not portable", error);
+      throw manifestError(`${path}.request.previewSchema`, "previewSchema is not portable", error);
     }
     request = Object.freeze({
       controlDigest: requestObject.controlDigest,
       previewSchema: requestObject.previewSchema as JsonObject,
     });
   } else if (raw.request !== undefined) {
-    malformed(`${path}.request`, "request metadata is forbidden for direct mode");
+    throw manifestError(`${path}.request`, "request metadata is forbidden for direct mode");
   }
   return Object.freeze({
     alias: raw.alias,
@@ -94,11 +96,19 @@ function validateBindingInteraction(
 /** Snapshot and fully validate an untrusted v1 Binding handshake. */
 export function validateProjectionBindingManifest(
   value: unknown,
+  limits?: Partial<HandoffLimits>,
 ): ProjectionBindingManifest {
+  const resolvedLimits = limits === undefined ? undefined : validateHandoffLimits(limits);
   if (value !== null && typeof value === "object" && validatedManifests.has(value)) {
+    if (resolvedLimits !== undefined) {
+      guardUntrustedPayload(value, resolvedLimits, {
+        path: "manifest",
+        invalidCode: "INVALID_MANIFEST",
+      });
+    }
     return value as ProjectionBindingManifest;
   }
-  const owned = snapshot(value, "manifest", "manifest");
+  const owned = snapshot(value, "manifest", "manifest", resolvedLimits);
   requireVersion(
     owned !== null && typeof owned === "object" && !Array.isArray(owned)
       ? (owned as JsonObject).version
@@ -126,7 +136,7 @@ export function validateProjectionBindingManifest(
   requireDigest(raw.expectedProgramDigest, "manifest.expectedProgramDigest", "manifest");
   requireDigest(raw.actualProgramDigest, "manifest.actualProgramDigest", "manifest");
   if (!Array.isArray(raw.interactions)) {
-    malformed("manifest.interactions", "Binding interactions must be an array");
+    throw manifestError("manifest.interactions", "Binding interactions must be an array");
   }
   let expectedProgram;
   let actualProgram;
@@ -134,19 +144,19 @@ export function validateProjectionBindingManifest(
     expectedProgram = validateProgram(raw.expectedProgram as never);
     actualProgram = validateProgram(raw.actualProgram as never);
   } catch (error) {
-    malformed("manifest", "pinned Programs are invalid", error);
+    throw manifestError("manifest", "pinned Programs are invalid", error);
   }
   if (expectedProgram.programDigest !== raw.expectedProgramDigest) {
-    malformed("manifest.expectedProgramDigest", "expected Program digest does not match expectedProgram");
+    throw manifestError("manifest.expectedProgramDigest", "expected Program digest does not match expectedProgram");
   }
   if (actualProgram.programDigest !== raw.actualProgramDigest) {
-    malformed("manifest.actualProgramDigest", "actual Program digest does not match actualProgram");
+    throw manifestError("manifest.actualProgramDigest", "actual Program digest does not match actualProgram");
   }
   let actualCatalog;
   try {
     actualCatalog = validateCatalog(actualProgram, raw.actualCatalog as never);
   } catch (error) {
-    malformed("manifest.actualCatalog", "actual Catalog is invalid", error);
+    throw manifestError("manifest.actualCatalog", "actual Catalog is invalid", error);
   }
   const expected = descriptorById(expectedProgram.interactions);
   const actual = descriptorById(actualProgram.interactions);
@@ -166,7 +176,7 @@ export function validateProjectionBindingManifest(
     const interaction = interactions[index]!;
     const key = interactionKey(interaction);
     if (keys.has(key)) {
-      malformed(`manifest.interactions[${index}]`, "duplicate interaction and mode entry");
+      throw manifestError(`manifest.interactions[${index}]`, "duplicate interaction and mode entry");
     }
     keys.add(key);
     const alias = aliases.get(interaction.alias);
@@ -175,7 +185,7 @@ export function validateProjectionBindingManifest(
       (alias.interactionId !== interaction.interactionId ||
         alias.inputArity !== interaction.inputArity)
     ) {
-      malformed(`manifest.interactions[${index}].alias`, "one alias must identify one interaction and arity");
+      throw manifestError(`manifest.interactions[${index}].alias`, "one alias must identify one interaction and arity");
     }
     aliases.set(interaction.alias, {
       interactionId: interaction.interactionId,
@@ -190,7 +200,7 @@ export function validateProjectionBindingManifest(
     modesById.set(interaction.interactionId, idModes);
     const availability = catalogById.get(interaction.interactionId);
     if (!availability) {
-      malformed(
+      throw manifestError(
         `manifest.interactions[${index}].interactionId`,
         "Catalog does not contain the pinned interaction",
       );
@@ -199,7 +209,7 @@ export function validateProjectionBindingManifest(
       interaction.mode === "direct" &&
       availability.direct?.realizationId !== interaction.realizationId
     ) {
-      malformed(
+      throw manifestError(
         `manifest.interactions[${index}].realizationId`,
         "Catalog does not pin the same direct realization",
       );
@@ -213,7 +223,7 @@ export function validateProjectionBindingManifest(
           interaction.request!.previewSchema,
         ))
     ) {
-      malformed(
+      throw manifestError(
         `manifest.interactions[${index}].request`,
         "Catalog does not pin the same request realization and control identity",
       );
@@ -225,7 +235,7 @@ export function validateProjectionBindingManifest(
         (previous.alias === interaction.alias &&
           compareUtf8(previous.mode, interaction.mode) >= 0)
       ) {
-        malformed(`manifest.interactions[${index}]`, "interaction modes are not in canonical alias/mode order");
+        throw manifestError(`manifest.interactions[${index}]`, "interaction modes are not in canonical alias/mode order");
       }
     }
   }
@@ -233,7 +243,7 @@ export function validateProjectionBindingManifest(
     expected.size !== aliases.size ||
     actual.size !== new Set(interactions.map((interaction) => interaction.interactionId)).size
   ) {
-    malformed("manifest.interactions", "Binding interactions must exhaust both pinned selected Programs");
+    throw manifestError("manifest.interactions", "Binding interactions must exhaust both pinned selected Programs");
   }
   const advertisedModeCount = actualCatalog.interactions.reduce(
     (count, entry) =>
@@ -242,7 +252,7 @@ export function validateProjectionBindingManifest(
     0,
   );
   if (advertisedModeCount !== interactions.length) {
-    malformed(
+    throw manifestError(
       "manifest.actualCatalog.interactions",
       "Catalog modes must exactly match the pinned Binding interaction modes",
     );
@@ -282,7 +292,7 @@ export function validateProjectionBindingManifest(
     }) as unknown as JsonObject,
   );
   if (projectionDigest !== raw.projectionDigest) {
-    malformed("manifest.projectionDigest", "projection digest does not match the selected expected surface");
+    throw manifestError("manifest.projectionDigest", "projection digest does not match the selected expected surface");
   }
   const identity = Object.freeze({
     version: 1 as const,
@@ -301,7 +311,7 @@ export function validateProjectionBindingManifest(
     identity as unknown as JsonObject,
   );
   if (bindingDigest !== raw.bindingDigest) {
-    malformed("manifest.bindingDigest", "binding digest does not match the pinned Binding identity");
+    throw manifestError("manifest.bindingDigest", "binding digest does not match the pinned Binding identity");
   }
   const manifest = Object.freeze({ ...identity, bindingDigest });
   validatedManifests.set(manifest, Object.freeze({

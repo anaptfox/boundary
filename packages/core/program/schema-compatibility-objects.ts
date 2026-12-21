@@ -21,10 +21,10 @@ function requiredNames(schema: JsonSchema): readonly string[] {
 }
 
 function propertyMap(schema: JsonSchema): Readonly<Record<string, JsonSchema>> {
-  if (!isObject(schema.properties as never)) return {};
+  if (!isObject(schema.properties)) return {};
   const properties: Record<string, JsonSchema> = {};
-  for (const [name, property] of Object.entries(schema.properties as object)) {
-    if (isObject(property as never)) properties[name] = property as JsonSchema;
+  for (const [name, property] of Object.entries(schema.properties)) {
+    if (isObject(property)) properties[name] = property;
   }
   return properties;
 }
@@ -36,15 +36,15 @@ function widerTypeIsObject(schema: JsonSchema): boolean {
 /** Whether `narrower` admits `name` as an additional (unnamed) property. */
 function admitsAdditionalName(narrower: JsonSchema, name: string, path: string): boolean {
   if (narrower.additionalProperties === false) return false;
-  return !isObject(narrower.propertyNames as never) ||
-    acceptsValue(narrower.propertyNames as JsonSchema, name, path);
+  return !isObject(narrower.propertyNames) ||
+    acceptsValue(narrower.propertyNames, name, path);
 }
 
 /** The value schema of narrower's additional properties; absent or true is open. */
 function additionalValues(schema: JsonSchema): JsonSchema | false {
   if (schema.additionalProperties === false) return false;
-  return isObject(schema.additionalProperties as never)
-    ? schema.additionalProperties as JsonSchema
+  return isObject(schema.additionalProperties)
+    ? schema.additionalProperties
     : {};
 }
 
@@ -56,10 +56,10 @@ function acceptsPropertyNames(
   extras: ExtraProperties,
   acceptsEvery: AcceptsEvery,
 ): ContractCompatibility {
-  if (!isObject(wider.propertyNames as never)) return { compatible: true };
-  const widerNames = wider.propertyNames as JsonSchema;
-  const narrowerNames = isObject(narrower.propertyNames as never)
-    ? narrower.propertyNames as JsonSchema
+  if (!isObject(wider.propertyNames)) return { compatible: true };
+  const widerNames = wider.propertyNames;
+  const narrowerNames = isObject(narrower.propertyNames)
+    ? narrower.propertyNames
     : undefined;
   for (const name of Object.keys(propertyMap(narrower))) {
     if (narrowerNames && !acceptsValue(narrowerNames, name, path)) continue;
@@ -92,8 +92,8 @@ function acceptsAdditionalDomain(
   if (additional === false) {
     return incompatible("open additional properties are not accepted", `${path}.additionalProperties`);
   }
-  if (!isObject(additional as never)) return { compatible: true };
-  return acceptsEvery(additional as JsonSchema, offered, `${path}.additionalProperties`, extras);
+  if (!isObject(additional)) return { compatible: true };
+  return acceptsEvery(additional, offered, `${path}.additionalProperties`, extras);
 }
 
 export function acceptsObject(
@@ -148,9 +148,14 @@ export function acceptsObject(
     }
     const names = acceptsPropertyNames(wider, narrower, path, extras, acceptsEvery);
     if (!names.compatible) return names;
-    // Ignoring extras is sound only when the wider side does not read them:
-    // a record (`additionalProperties` schema) reads every unnamed entry.
-    if (extras === "ignore" && !isObject(wider.additionalProperties as never)) {
+    // Ignoring extras is sound only when the wider side neither forbids nor
+    // constrains them: `additionalProperties: false` closes the object and a
+    // record (`additionalProperties` schema) constrains every unnamed entry.
+    if (
+      extras === "ignore" &&
+      wider.additionalProperties !== false &&
+      !isObject(wider.additionalProperties)
+    ) {
       return { compatible: true };
     }
     for (const name of Object.keys(narrowerProperties)) {
@@ -159,9 +164,9 @@ export function acceptsObject(
       if (additional === false) {
         return incompatible("additional property is not accepted", propertyPath(path, name));
       }
-      if (isObject(additional as never)) {
+      if (isObject(additional)) {
         const nested = acceptsEvery(
-          additional as JsonSchema,
+          additional,
           narrowerProperties[name]!,
           propertyPath(path, name),
           extras,

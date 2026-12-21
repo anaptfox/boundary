@@ -1,5 +1,6 @@
+import { stampDiagnosticProvenance } from "#program/internal";
 import { snapshotDefinitions } from "./definition-snapshot";
-import { failHost } from "./errors";
+import { HostError, rejectWithForeignInstanceCheck } from "./errors";
 import type {
   AnyInteractionDefinition,
   ImplementationMap,
@@ -36,7 +37,7 @@ export function implementInteractions<
     typeof implementations !== "object" ||
     Array.isArray(implementations)
   ) {
-    return failHost(
+    throw new HostError(
       "INVALID_IMPLEMENTATION",
       "implementations",
       "implementations must be a plain closed record",
@@ -46,7 +47,7 @@ export function implementInteractions<
   const definitionKeys = Object.keys(snapshot);
   const invalidKey = implementationKeys.find((key) => typeof key !== "string");
   if (invalidKey !== undefined) {
-    failHost(
+    throw new HostError(
       "INVALID_IMPLEMENTATION",
       "implementations",
       "implementation keys must be strings",
@@ -56,7 +57,7 @@ export function implementInteractions<
   const missing = definitionKeys.filter((key) => !actualKeys.includes(key));
   const extra = actualKeys.filter((key) => !definitionKeys.includes(key));
   if (missing.length > 0 || extra.length > 0) {
-    failHost(
+    throw new HostError(
       "IMPLEMENTATION_COVERAGE_MISMATCH",
       "implementations",
       `implementation coverage mismatch (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"})`,
@@ -66,14 +67,14 @@ export function implementInteractions<
   for (const key of definitionKeys) {
     const descriptor = Object.getOwnPropertyDescriptor(implementations, key);
     if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
-      failHost(
+      throw new HostError(
         "INVALID_IMPLEMENTATION",
         `implementations.${key}`,
         "implementations must be enumerable data properties",
       );
     }
     if (typeof descriptor.value !== "function") {
-      failHost(
+      throw new HostError(
         "INVALID_IMPLEMENTATION",
         `implementations.${key}`,
         "each interaction implementation must be a function",
@@ -81,10 +82,11 @@ export function implementInteractions<
     }
     functions.set(key, descriptor.value as (...args: any[]) => unknown);
   }
-  const value = Object.freeze({}) as InteractionImplementations<
-    Definitions,
-    Context
-  >;
+  const value = stampDiagnosticProvenance(
+    {},
+    "InteractionImplementations",
+  ) as InteractionImplementations<Definitions, Context>;
+  Object.freeze(value);
   implementationMetadata.set(value, {
     definitions: snapshot,
     functions,
@@ -95,19 +97,16 @@ export function implementInteractions<
 export function metadataForImplementations(
   value: unknown,
 ): ImplementationMetadata {
-  if (value === null || typeof value !== "object") {
-    return failHost(
-      "FOREIGN_IMPLEMENTATIONS",
-      "implementations",
-      "an authentic InteractionImplementations value is required",
-    );
-  }
-  const metadata = implementationMetadata.get(value);
+  const metadata = value !== null && typeof value === "object"
+    ? implementationMetadata.get(value)
+    : undefined;
   if (!metadata) {
-    return failHost(
+    rejectWithForeignInstanceCheck(
       "FOREIGN_IMPLEMENTATIONS",
       "implementations",
       "an authentic InteractionImplementations value is required",
+      value,
+      "InteractionImplementations",
     );
   }
   return metadata;

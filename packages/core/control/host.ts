@@ -14,11 +14,24 @@ import {
 } from "#host/control";
 
 export type { HostControlRequestContributions };
-import { cloneJson, isInteractionId, isSha256Digest, validatePortableSchema, type JsonObject, type JsonSchema } from "@foxworth/boundary/program";
+import {
+  cloneJson,
+  isInteractionId,
+  isSha256Digest,
+  jsonEquals,
+  normalizeJson,
+  validatePortableSchema,
+  type JsonObject,
+  type JsonSchema,
+  type JsonValue,
+} from "@foxworth/boundary/program";
 import { exactObject } from "#program/internal";
 import { controlError } from "./errors";
 import { requestForControlRequester } from "./controller";
+import { resolveRequestIdempotencyKey } from "./idempotency";
+import { validatePreconditions } from "./preconditions";
 import { PUBLIC_PROPOSAL_SCHEMA } from "./proposal-records";
+import { validateRevocationKey } from "./revocation";
 import {
   requireResolvedControl,
   targetForControl,
@@ -29,6 +42,11 @@ import type {
   MaybePromise,
 } from "./types";
 
+export type RequestInvocationMeta = Readonly<{
+  readonly idempotencyKey?: string;
+  readonly preconditions?: JsonValue;
+}>;
+
 export type ControlRequestContribution<
   Definition extends AnyInteractionDefinition = AnyInteractionDefinition,
   Actor = unknown,
@@ -38,6 +56,15 @@ export type ControlRequestContribution<
   control: ResolvedControl<Context>;
   executionRealizationId: RealizationId;
   actor(context: Context): MaybePromise<Actor>;
+  revocationKey?(context: Context): MaybePromise<string | undefined>;
+  idempotencyKey?(
+    context: Context,
+    input: DefinitionInput<Definition>,
+  ): MaybePromise<string | undefined>;
+  preconditions?(
+    context: Context,
+    input: DefinitionInput<Definition>,
+  ): MaybePromise<JsonValue | undefined>;
 }>;
 
 export type ControlRequestContributions<
@@ -93,7 +120,7 @@ function snapshotRequestPolicy(
 ): RequestInvocationPolicy {
   let candidate;
   try {
-    candidate = cloneJson(value as never, path);
+    candidate = normalizeJson(value, path);
   } catch (error) {
     throw controlError(
       "CONTROL_INVALID_REALIZATION",
@@ -118,13 +145,7 @@ function snapshotRequestPolicy(
       "actualContractDigest",
       "realizationId",
     ],
-    fail: (failure) => {
-      throw controlError(
-        "CONTROL_INVALID_REALIZATION",
-        failure.path,
-        failure.message,
-      );
-    },
+    error: (failure) => controlError("CONTROL_INVALID_REALIZATION", failure.path, failure.message),
   });
   if (policy.mode !== "request") {
     throw controlError(
@@ -171,6 +192,28 @@ function snapshotRequestPolicy(
     }
   }
   return Object.freeze(policy) as unknown as RequestInvocationPolicy;
+}
+
+function snapshotRequestMeta(
+  value: unknown,
+  path: string,
+): RequestInvocationMeta | undefined {
+  if (value === undefined) return undefined;
+  const object = exactObject(value, {
+    path,
+    keys: [],
+    optionalKeys: ["idempotencyKey", "preconditions"],
+    error: (failure) =>
+      controlError("CONTROL_INVALID_RECORD", failure.path, failure.message),
+  });
+  return Object.freeze({
+    ...(object["idempotencyKey"] === undefined
+      ? {}
+      : { idempotencyKey: object["idempotencyKey"] as string }),
+    ...(object["preconditions"] === undefined
+      ? {}
+      : { preconditions: object["preconditions"] as JsonValue }),
+  });
 }
 
 function publicProposalSchema(previewSchema: JsonObject): JsonSchema {
@@ -222,8 +265,20 @@ export function contributeControlRequests<
     const control = contribution.control;
     const executionRealizationId = contribution.executionRealizationId;
     const actorForContext = contribution.actor;
+    const hostRevocationKey = contribution.revocationKey;
+    const hostIdempotencyKey = contribution.idempotencyKey;
+    const hostPreconditions = contribution.preconditions;
     if (typeof actorForContext !== "function") {
       throw new TypeError(`${path}.actor must be a function`);
+    }
+    if (hostRevocationKey !== undefined && typeof hostRevocationKey !== "function") {
+      throw new TypeError(`${path}.revocationKey must be a function`);
+    }
+    if (hostIdempotencyKey !== undefined && typeof hostIdempotencyKey !== "function") {
+      throw new TypeError(`${path}.idempotencyKey must be a function`);
+    }
+    if (hostPreconditions !== undefined && typeof hostPreconditions !== "function") {
+      throw new TypeError(`${path}.preconditions must be a function`);
     }
     if (compiled.handles[alias] !== interaction) {
       throw controlError(
@@ -238,6 +293,10 @@ export function contributeControlRequests<
       executionRealizationId,
       path,
     );
+    const descriptor = compiled.program.interactions.find(
+      (entry) => entry.contract.id === interaction.interactionId,
+    );
+    const contractIdempotencyKeyPath = descriptor?.contract.idempotencyKey;
     const previewSchema = publicProposalSchema(resolved.previewSchema);
     const binding = Object.freeze({
       interaction,
@@ -247,6 +306,7 @@ export function contributeControlRequests<
         input: DefinitionInput<Definitions[keyof Definitions]>,
         context: Context,
         policyValue: RequestInvocationPolicy,
+        requestMeta?: RequestInvocationMeta,
       ) {
         const policy = snapshotRequestPolicy(policyValue, `${path}.policy`);
         if (
@@ -260,6 +320,48 @@ export function contributeControlRequests<
             "Host request policy does not match the compiled control contribution",
           );
         }
+        const meta = snapshotRequestMeta(requestMeta, `${path}.requestMeta`);
+        const hostKey =
+          hostIdempotencyKey === undefined
+            ? undefined
+            : await hostIdempotencyKey(context, input);
+        const idempotencyKey = resolveRequestIdempotencyKey({
+          explicitKey: meta?.idempotencyKey,
+          contractPath: contractIdempotencyKeyPath,
+          hostKey,
+          input,
+          path: `${path}.idempotencyKey`,
+        });
+        const metaPreconditions = validatePreconditions(
+          meta?.preconditions,
+          `${path}.preconditions`,
+        );
+        const hostPre =
+          hostPreconditions === undefined
+            ? undefined
+            : validatePreconditions(
+                await hostPreconditions(context, input),
+                `${path}.preconditions`,
+              );
+        if (
+          metaPreconditions !== undefined &&
+          hostPre !== undefined &&
+          !jsonEquals(metaPreconditions, hostPre)
+        ) {
+          throw controlError(
+            "CONTROL_INVALID_PRECONDITION",
+            `${path}.preconditions`,
+            "preconditions sources disagree",
+          );
+        }
+        const preconditions = metaPreconditions ?? hostPre;
+        const revocationKey =
+          hostRevocationKey === undefined
+            ? undefined
+            : validateRevocationKey(
+                await hostRevocationKey(context),
+                `${path}.revocationKey`,
+              );
         const target = targetForControl(resolved, {
           bindingDigest: policy.bindingDigest,
           projectionDigest: policy.projectionDigest,
@@ -275,7 +377,15 @@ export function contributeControlRequests<
           executionRealizationId,
         });
         const actor = await actorForContext(context);
-        return requestProposal({ actor, context, target, input });
+        return requestProposal({
+          actor,
+          context,
+          target,
+          input,
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+          ...(preconditions === undefined ? {} : { preconditions }),
+          ...(revocationKey === undefined ? {} : { revocationKey }),
+        });
       },
     });
     Object.defineProperty(requests, alias, {

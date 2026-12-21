@@ -1,5 +1,5 @@
 import { metadataForCompiled } from "./compile";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import type { NativeDispatchOutcome } from "./native-outcome";
 import type {
   CompiledInteractions, InteractionDefinitions, MaybePromise,
@@ -28,14 +28,14 @@ export function bindNativeInteractions<
   const aliases = Object.keys(compiled.handles);
   function properties(record: unknown, path: string): void {
     if (record === null || typeof record !== "object" || Array.isArray(record)) {
-      failHost("INVALID_INSTALLATION", path, "native binding maps must be closed records");
+      throw new HostError("INVALID_INSTALLATION", path, "native binding maps must be closed records");
     }
     const keys = Reflect.ownKeys(record as object);
     if (keys.length !== aliases.length || keys.some(key => {
       const property = Object.getOwnPropertyDescriptor(record, key)!;
       return typeof key !== "string" || !aliases.includes(key) || !property.enumerable || !("value" in property);
     })) {
-      failHost("INVALID_INSTALLATION", path, "native binding maps must contain exactly the compiled aliases as data properties");
+      throw new HostError("INVALID_INSTALLATION", path, "native binding maps must contain exactly the compiled aliases as data properties");
     }
   }
   properties(targets, "targets");
@@ -43,7 +43,7 @@ export function bindNativeInteractions<
   function entry<Alias extends keyof Definitions>(alias: Alias) {
     const dispatch = dispatchers[alias];
     if (typeof dispatch !== "function") {
-      failHost("INVALID_INSTALLATION", `dispatchers.${String(alias)}`, "native dispatch must be a function");
+      throw new HostError("INVALID_INSTALLATION", `dispatchers.${String(alias)}`, "native dispatch must be a function");
     }
     return Object.freeze({ interaction: compiled.handles[alias], target: targets[alias], dispatch });
   }

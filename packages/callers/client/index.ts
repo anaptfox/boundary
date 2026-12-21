@@ -4,6 +4,7 @@ export {
   pinProjectionReferences,
   createInvocationState,
   createProposalInteraction,
+  type ClientRequestOptions,
   type HandlesFromBinding,
   type ProjectionClient,
   type AuthorizedStatusReader,
@@ -14,6 +15,18 @@ export {
   type ProposalInteraction,
   type ProposalStatusSnapshot,
 } from "./client";
+
+export {
+  createRemoteSession,
+  RemoteSessionError,
+  type RemoteSession,
+  type RemoteSessionFailureCode,
+  type RemoteSessionInvokeOptions,
+  type RemoteSessionOptions,
+  type RemoteSessionSelection,
+  type SessionFailure,
+  type WaitOptions,
+} from "./remote-session";
 
 export {
   createInteractionCacheScope,
@@ -38,7 +51,15 @@ export {
 
 export { subscribeToObservations, type ObservationSubscription, type ObservationClientOptions } from "./observations";
 
-export type { ClientInvokeFraming, ClientTransport } from "./transport";
+export {
+  normalizeInspectResult,
+  type ClientInspectEnvelope,
+  type ClientInspectOptions,
+  type ClientInspectResult,
+  type ClientInvokeFraming,
+  type ClientTransport,
+  type NormalizedInspectResult,
+} from "./transport";
 
 export {
   AdapterError,

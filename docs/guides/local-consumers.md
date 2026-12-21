@@ -47,7 +47,10 @@ the ranges in the generated package manifest:
 | `/frameworks/hono`, `/frameworks/trpc`, `/frameworks/vite` | `hono`, `@trpc/server`, `vite`, respectively |
 | `/electron`, `/electron/ipc` | `electron` |
 | `/yjs`, `/automerge` | `yjs`, `@automerge/automerge`, respectively |
-| `/plugin` | `@bytecodealliance/jco` |
+
+TypeScript component hosts now import from `@foxworth/sigil-component`.
+Install its matching Jco peer and preserve the worker assets in that package.
+Use one Boundary instance across the host and component adapter.
 
 Keep each vendored digest directory unchanged. Refresh by packing again,
 copying the new snapshot, and installing its new relative path. Different bytes
@@ -88,6 +91,67 @@ consumer's type checks, tests, build, and relevant runtime checks separately.
 Report artifact verification and those checks separately; a receipt proves
 integrity against supplied evidence, not publisher authenticity.
 
+## Packing `@foxworth/boundary-telemetry` alongside `@foxworth/boundary`
+
+`@foxworth/boundary-telemetry` (`telemetry/package.json`) is a separate pure
+sibling package with zero runtime dependencies and a one-way peer dependency on
+`@foxworth/boundary`. It builds and packs independently so hosts that want zero
+telemetry never install it.
+
+From this checkout, after `just pack` has built and packed `@foxworth/boundary`,
+build and pack `@foxworth/boundary-telemetry` into its own staging directory and
+record its tarball SHA-256 digest:
+
+```console
+pnpm --dir telemetry exec tsdown
+mkdir -p dist/boundary-telemetry
+pnpm --dir telemetry pack --pack-destination ../dist/boundary-telemetry
+shasum -a 256 dist/boundary-telemetry/foxworth-boundary-telemetry-<VERSION>.tgz
+```
+
+Vendor both snapshots into separate digest-addressed directories in the
+consuming project and install both local file specifiers together (keeping the
+matching `@foxworth/boundary` peer version):
+
+```console
+mkdir -p vendor/boundary-telemetry/<TELEMETRY_SHA256_HEX>
+cp /path/to/boundary/dist/boundary-telemetry/foxworth-boundary-telemetry-<VERSION>.tgz \
+  vendor/boundary-telemetry/<TELEMETRY_SHA256_HEX>/
+pnpm add \
+  "file:vendor/boundary/<SHA256_HEX>/foxworth-boundary-<VERSION>.tgz" \
+  "file:vendor/boundary-telemetry/<TELEMETRY_SHA256_HEX>/foxworth-boundary-telemetry-<VERSION>.tgz"
+```
+
+When reporting a local consumer update that includes telemetry, report each
+package's evidence separately:
+
+- installed vendor path, tarball SHA-256, and content digest for
+  `@foxworth/boundary` (verified via `verifyPackReceipt` and
+  `verifyContentManifest`);
+- installed vendor path and tarball SHA-256 (plus content digest when a receipt
+  is generated for its staged tree) for `@foxworth/boundary-telemetry`;
+- source commit SHA and dirty state of this Boundary checkout; and
+- the consumer's own typecheck, test, build, and runtime check results.
+
+`@foxworth/boundary-telemetry` externalizes `@foxworth/boundary` and all of its
+subpaths; keep both packages externalized in reusable libraries so module-instance
+authenticity checks stay intact.
+
+## Single-instance `peerDependencies` hygiene
+
+Sibling packages and reusable libraries MUST declare `@foxworth/boundary` in
+`peerDependencies` (not `dependencies`), keep a `devDependency` for their own
+tests if needed, and externalize `@foxworth/boundary` plus every subpath
+(`@foxworth/boundary/*`) from their built output.
+
+Boundary authenticates definitions, schemas, compiled Programs, Installations,
+realizations, and Bindings using module-private `WeakSet`, `WeakMap`, and
+private `Symbol` registries. Bundling a second copy, resolving two separate
+copies across `node_modules`, or mixing workspace source with a packed tarball
+breaks single-instance identity and triggers fail-closed
+`DUPLICATE_BOUNDARY_INSTANCE` rejections (distinguished diagnostically from
+`FORGED_DEFINITION`, without relaxing trust).
+
 ## Bundling and publishing
 
 Applications own one installed Boundary package and import its public subpaths.
@@ -99,8 +163,7 @@ valid implementations and Bindings. Keep those authenticity checks intact.
 
 Browser applications bundle the supported `/client` and `/react` entries and
 explicitly import `/react/styles.css` when needed. Node servers externalize
-Boundary and retain the installed package, including `/plugin` worker assets
-resolved relative to the package. The generated package ships JavaScript and
+Boundary and retain the installed package. The generated package ships JavaScript and
 declarations; consumers do not need a source alias or TypeScript transpilation
 rule solely for Boundary. A mutable `dist/boundary/` directory or global link
 is not the supported external local dependency.

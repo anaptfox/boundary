@@ -24,6 +24,18 @@ pub fn canonical_json(value: &Value) -> Result<String, ProgramError> {
     Ok(output)
 }
 
+pub(crate) fn hash_json_digest(domain: &str, value: &Value) -> Result<String, ProgramError> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = hash_json(domain, value)?;
+    let mut digest = String::with_capacity(71);
+    digest.push_str("sha256:");
+    for byte in bytes {
+        digest.push(char::from(HEX[usize::from(byte >> 4)]));
+        digest.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    Ok(digest)
+}
+
 pub(super) fn hash_json(domain: &str, value: &Value) -> Result<[u8; 32], ProgramError> {
     if domain.trim().is_empty() || domain.contains('\0') {
         return Err(ProgramError::new(

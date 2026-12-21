@@ -1,4 +1,12 @@
-import { BoundaryErrorBase, type InvocationCertainty, type JsonValue } from "@foxworth/boundary/program";
+import {
+  BoundaryErrorBase,
+  type InvocationCertainty,
+  type JsonValue,
+} from "@foxworth/boundary/program";
+import {
+  formatDuplicateBoundaryInstanceMessage,
+  readForeignProvenance,
+} from "#program/internal";
 
 export type HostDiagnosticCode =
   | "INVALID_DECLARATION"
@@ -24,7 +32,8 @@ export type HostDiagnosticCode =
   | "INVALID_ARTIFACT"
   | "INVALID_ARTIFACT_PATH"
   | "INVALID_ARTIFACT_DESTINATION"
-  | "INVALID_INTERACTION_MODULE";
+  | "INVALID_INTERACTION_MODULE"
+  | "DUPLICATE_BOUNDARY_INSTANCE";
 
 export class HostError extends BoundaryErrorBase {
   declare readonly code: HostDiagnosticCode;
@@ -40,6 +49,25 @@ export class HostError extends BoundaryErrorBase {
   }
 }
 
+export function rejectWithForeignInstanceCheck(
+  fallbackCode: HostDiagnosticCode,
+  path: string,
+  fallbackMessage: string,
+  value: unknown,
+  expectedKind: string,
+  options: Readonly<{ cause?: unknown }> = {},
+): never {
+  const foreign = readForeignProvenance(value);
+  if (foreign) {
+    throw new HostError(
+      "DUPLICATE_BOUNDARY_INSTANCE",
+      path,
+      formatDuplicateBoundaryInstanceMessage(expectedKind, foreign),
+    );
+  }
+  throw new HostError(fallbackCode, path, fallbackMessage, options);
+}
+
 /** A thrown fault's certainty: any {@link InvocationCertainty} but `completed`. */
 export type InteractionFaultCertainty = Exclude<InvocationCertainty, "completed">;
 
@@ -51,6 +79,9 @@ export type InteractionFaultCause =
   | "invalid-realization-outcome"
   | "realization-failed"
   | "request-failed"
+  | "idempotency-conflict"
+  | "idempotency-fenced"
+  | "precondition-failed"
   | "invalid-invocation";
 
 export class InteractionFault extends Error {
@@ -70,13 +101,4 @@ export class InteractionFault extends Error {
     this.certainty = certainty;
     this.details = details;
   }
-}
-
-export function failHost(
-  code: HostDiagnosticCode,
-  path: string,
-  message: string,
-  cause?: unknown,
-): never {
-  throw new HostError(code, path, message, cause === undefined ? {} : { cause });
 }

@@ -8,9 +8,13 @@ use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 
+use boundary_core::handoff::{
+    HandoffInvocation, HandoffTransport, HandoffTransportError, TransportFault,
+};
 use boundary_core::lifecycle::project;
 use boundary_core::lifecycle::{
-    BindResult, BindingManifest, InstallationContribution, InstallationId, admit_all, bind, install,
+    BindResult, BindingManifest, InstallationContribution, InstallationId, InvocationCertainty,
+    admit_all, bind, install,
 };
 use boundary_reach::{
     MANIFEST_CACHE_CONTROL, RESPONSE_CONTENT_TYPE, Transport, fetch_manifest, invoke, manifest_etag,
@@ -297,4 +301,136 @@ fn an_https_transport_attempts_tls_rather_than_downgrading_or_claiming_unsupport
         matches!(error, boundary_reach::ClientError::Io { .. }),
         "an unresolvable https origin is a connection failure, got {error:?}"
     );
+}
+
+fn invoke_transport_sync(
+    transport: &Transport,
+    invocation: HandoffInvocation,
+) -> Result<boundary_core::handoff::HandoffOutcome, HandoffTransportError> {
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    let mut fut = std::pin::pin!(HandoffTransport::invoke(transport, invocation));
+    match std::future::Future::poll(fut.as_mut(), &mut cx) {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => unreachable!("Transport::invoke must complete synchronously"),
+    }
+}
+
+#[test]
+fn http_transport_preserves_protocol_rejections_and_issues_and_maps_internal_500_to_unknown() {
+    let digest = format!("sha256:{}", "e".repeat(64));
+
+    // 1. HTTP 409 STALE_BINDING -> Rejected + NotStarted + is_conflict()
+    let conflict_body = serde_json::to_vec(&json!({
+        "error": {
+            "kind": "protocol",
+            "code": "STALE_BINDING",
+            "path": "invocation.bindingDigest",
+            "message": "The version 1 Handoff invocation was rejected."
+        }
+    }))
+    .expect("serialize rejection");
+    let (base, handle) = serve_once(move |_req| (409, Vec::new(), conflict_body));
+    let transport = Transport::Http {
+        url: format!("{base}/boundary/v1"),
+    };
+    let invocation: HandoffInvocation =
+        serde_json::from_value(invocation_json(&digest)).expect("build invocation");
+    let err = invoke_transport_sync(&transport, invocation.clone())
+        .expect_err("409 rejection must error");
+    assert_eq!(err.certainty(), InvocationCertainty::NotStarted);
+    let HandoffTransportError::Rejected(rej) = err else {
+        unreachable!("expected Rejected, got {err:?}");
+    };
+    assert_eq!(rej.code(), "STALE_BINDING");
+    assert_eq!(rej.path(), "invocation.bindingDigest");
+    assert!(rej.is_conflict());
+    assert_eq!(rej.issues(), []);
+    handle.join().expect("server thread completes");
+
+    // 2. HTTP 400 INVALID_INVOCATION with ordered issues -> Rejected + NotStarted + issues preserved
+    let issues_body = serde_json::to_vec(&json!({
+        "error": {
+            "kind": "protocol",
+            "code": "INVALID_INVOCATION",
+            "path": "invocation",
+            "issues": [
+                { "path": "invocation.requestMeta", "message": "requestMeta is not permitted on direct invocations" },
+                { "path": "invocation.bindingDigest", "message": "bindingDigest must be a valid sha256 digest" }
+            ],
+            "message": "The version 1 Handoff invocation was rejected."
+        }
+    }))
+    .expect("serialize issues rejection");
+    let (base, handle) = serve_once(move |_req| (400, Vec::new(), issues_body));
+    let transport = Transport::Http {
+        url: format!("{base}/boundary/v1"),
+    };
+    let err = invoke_transport_sync(&transport, invocation.clone())
+        .expect_err("400 rejection must error");
+    assert_eq!(err.certainty(), InvocationCertainty::NotStarted);
+    let HandoffTransportError::Rejected(rej) = err else {
+        unreachable!("expected Rejected, got {err:?}");
+    };
+    assert_eq!(rej.code(), "INVALID_INVOCATION");
+    assert!(!rej.is_conflict());
+    assert_eq!(rej.issues().len(), 2);
+    assert_eq!(rej.issues()[0].path(), "invocation.requestMeta");
+    assert_eq!(rej.issues()[1].path(), "invocation.bindingDigest");
+    handle.join().expect("server thread completes");
+
+    // 3. HTTP 500 internal rejection -> Transport(TransportFault) + Unknown
+    let internal_body = serde_json::to_vec(&json!({
+        "error": {
+            "kind": "internal",
+            "code": "REMOTE_EXECUTION_FAILED",
+            "message": "The interaction could not be completed."
+        }
+    }))
+    .expect("serialize internal rejection");
+    let (base, handle) = serve_once(move |_req| (500, Vec::new(), internal_body));
+    let transport = Transport::Http {
+        url: format!("{base}/boundary/v1"),
+    };
+    let err = invoke_transport_sync(&transport, invocation).expect_err("500 rejection must error");
+    assert_eq!(err, HandoffTransportError::Transport(TransportFault));
+    assert_eq!(err.certainty(), InvocationCertainty::Unknown);
+    handle.join().expect("server thread completes");
+}
+
+#[test]
+fn invocation_certainty_matches_shared_http_classification() {
+    let vector: Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/v1/http-framing.json"
+    ))
+    .expect("http-framing vector parses");
+    let cases = vector["rejections"]["clientClassification"]["cases"]
+        .as_array()
+        .expect("classification cases");
+    let digest = format!("sha256:{}", "d".repeat(64));
+    for case in cases {
+        let name = case["name"].as_str().expect("case name");
+        let status = u16::try_from(case["status"].as_u64().expect("status")).expect("u16 status");
+        let body = case["body"].as_str().expect("body").as_bytes().to_vec();
+        let (base, handle) = serve_once(move |_req| (status, Vec::new(), body));
+        let transport = Transport::Http {
+            url: format!("{base}/boundary/v1"),
+        };
+        let invocation =
+            serde_json::from_value(invocation_json(&digest)).expect("build invocation");
+        let err = invoke_transport_sync(&transport, invocation).expect_err("not an outcome");
+        handle.join().expect("server thread completes");
+        match case["expected"].as_str().expect("classification") {
+            "not-started" => {
+                assert_eq!(err.certainty(), InvocationCertainty::NotStarted, "{name}");
+                let HandoffTransportError::Rejected(rej) = err else {
+                    unreachable!("{name}: expected a protocol rejection");
+                };
+                assert_eq!(rej.code(), case["code"], "{name}");
+                assert_eq!(rej.path(), case["path"], "{name}");
+            }
+            "unknown" => assert_eq!(err.certainty(), InvocationCertainty::Unknown, "{name}"),
+            _ => unreachable!("invalid classification"),
+        }
+    }
 }

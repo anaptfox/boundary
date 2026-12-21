@@ -8,11 +8,16 @@ import type {
   ControlDecision,
   ControlHost,
   ControlOptions,
+  ControlRequestOptions,
   ControlTarget,
   CreateRecordResult,
   Proposal,
   ProposalRecord,
 } from "./types";
+
+export type RequestRuntime<Actor, Context> = ControlRequestOptions<Actor> & {
+  readonly host: ControlHost<Context>;
+};
 
 export type ControlRuntime<Actor, Context> = ControlOptions<Actor> & {
   readonly host: ControlHost<Context>;
@@ -54,7 +59,7 @@ export function beforeAttempt(
 }
 
 export function clockNow<Actor, Context>(
-  runtime: ControlRuntime<Actor, Context>,
+  runtime: RequestRuntime<Actor, Context>,
   path: string,
 ): number {
   let value: number;
@@ -79,7 +84,7 @@ export function clockNow<Actor, Context>(
 }
 
 export async function nextId<Actor, Context>(
-  runtime: ControlRuntime<Actor, Context>,
+  runtime: RequestRuntime<Actor, Context>,
   kind: Parameters<ControlRuntime<Actor, Context>["journal"]["nextId"]>[0],
 ): Promise<string> {
   let value: string;
@@ -103,11 +108,20 @@ export async function nextId<Actor, Context>(
   return value;
 }
 
+function describeInvalidActorIdentity(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  if (typeof value === "string") {
+    return value.length === 0 ? '""' : "blank string";
+  }
+  return typeof value;
+}
+
 export function actorId<Actor, Context>(
-  runtime: ControlRuntime<Actor, Context>,
+  runtime: RequestRuntime<Actor, Context>,
   actor: Actor,
 ): string {
-  let value: string;
+  let value: unknown;
   try {
     value = runtime.policy.identify(actor);
   } catch (error) {
@@ -118,11 +132,11 @@ export function actorId<Actor, Context>(
       error,
     );
   }
-  if (!value.trim()) {
+  if (typeof value !== "string" || !value.trim()) {
     throw controlError(
       "CONTROL_POLICY_DENIED",
       "control.actor",
-      "policy actor identity must be non-empty",
+      `policy.identify(actor) must return a non-empty string, received ${describeInvalidActorIdentity(value)}`,
     );
   }
   return value;

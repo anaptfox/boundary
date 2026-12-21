@@ -19,8 +19,8 @@ export function freezeArtifact<Value>(value: Value): Value {
   return value;
 }
 
-function fail(message: string): never {
-  throw new Error(`Invalid Boundary package metadata: ${message}`);
+function metadataError(message: string): Error {
+  return new Error(`Invalid Boundary package metadata: ${message}`);
 }
 
 function isObject(value: JsonValue | undefined): value is JsonObject {
@@ -29,7 +29,7 @@ function isObject(value: JsonValue | undefined): value is JsonObject {
 
 function object(value: JsonValue | undefined, label: string): JsonObject {
   if (!isObject(value)) {
-    fail(`${label} must be an object`);
+    throw metadataError(`${label} must be an object`);
   }
   return value;
 }
@@ -39,7 +39,7 @@ function exportTarget(value: JsonValue): void {
   if (typeof value === "string") {
     if (!value.startsWith("./") || value.includes("\\") || value.includes("\0")
       || value.slice(2).split("/").some((part) => part === "." || part === ".." || part === "")) {
-      fail("exports targets must be package-relative paths");
+      throw metadataError("exports targets must be package-relative paths");
     }
     return;
   }
@@ -60,7 +60,7 @@ function exportsOf(value: JsonValue | undefined): Readonly<Record<string, JsonVa
   const keys = Object.keys(fields);
   const subpaths = keys.filter((key) => key.startsWith("."));
   if (subpaths.length !== 0 && subpaths.length !== keys.length) {
-    fail("exports must not mix subpath and condition keys");
+    throw metadataError("exports must not mix subpath and condition keys");
   }
   if (keys.length !== 0 && subpaths.length === 0) {
     exportTarget(fields);
@@ -70,7 +70,7 @@ function exportsOf(value: JsonValue | undefined): Readonly<Record<string, JsonVa
   for (const key of keys.sort(compareUtf8)) {
     if (key !== "." && (!key.startsWith("./") || key.includes("\\")
       || key.slice(2).split("/").some((part) => part === "." || part === ".." || part === ""))) {
-      fail(`invalid export subpath: ${key}`);
+      throw metadataError(`invalid export subpath: ${key}`);
     }
     exportTarget(fields[key]!);
     Object.defineProperty(result, key, { value: fields[key], enumerable: true });
@@ -86,13 +86,13 @@ export function hasExportTarget(value: JsonValue | undefined): boolean {
 }
 
 export function requiredExportNames(values: readonly string[]): readonly string[] {
-  if (!Array.isArray(values)) fail("requiredExports must be an array");
+  if (!Array.isArray(values)) throw metadataError("requiredExports must be an array");
   const result = new Set<string>();
   for (const value of values) {
     if (typeof value !== "string" || (value !== "." && !value.startsWith("./"))
       || value.includes("*") || value.includes("\\") || value.includes("\0")
       || (value !== "." && value.slice(2).split("/").some((part) => !part || part === "." || part === ".."))) {
-      fail("requiredExports must contain explicit package export names such as . or ./program");
+      throw metadataError("requiredExports must contain explicit package export names such as . or ./program");
     }
     result.add(value);
   }
@@ -104,28 +104,28 @@ export async function readArtifactMetadata(
   content: ContentManifest,
 ): Promise<ArtifactPackageMetadata> {
   const entry = content.files.find((file) => file.path === "package.json");
-  if (!entry) fail("the verified content must include package.json");
+  if (!entry) throw metadataError("the verified content must include package.json");
   const bytes = await readFile(path.join(root, "package.json"));
   const hash = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
   if (bytes.byteLength !== entry.bytes || hash !== entry.sha256) {
-    fail("package.json changed after content verification");
+    throw metadataError("package.json changed after content verification");
   }
   let value: JsonValue;
   try {
     value = normalizeJson(JSON.parse(new TextDecoder().decode(bytes)));
   } catch {
-    fail("package.json must contain valid JSON");
+    throw metadataError("package.json must contain valid JSON");
   }
   const manifest = object(value, "package.json");
   if (manifest.name !== content.package.name || manifest.version !== content.package.version) {
-    fail("package.json identity does not match the verified content manifest");
+    throw metadataError("package.json identity does not match the verified content manifest");
   }
   const engines: Record<string, string> = {};
   for (const [runtime, requirement] of Object.entries(
     manifest.engines === undefined ? {} : object(manifest.engines, "engines"),
   ).sort(([left], [right]) => compareUtf8(left, right))) {
     if (typeof requirement !== "string" || requirement.trim().length === 0) {
-      fail(`engines.${runtime} must be a non-empty runtime requirement`);
+      throw metadataError(`engines.${runtime} must be a non-empty runtime requirement`);
     }
     Object.defineProperty(engines, runtime, { value: requirement, enumerable: true });
   }

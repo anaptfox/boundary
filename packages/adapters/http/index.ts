@@ -12,3 +12,4 @@ export * from "./compose";
 export * from "./observations";
 export * from "./openapi";
 export * from "./protocol";
+export * from "./remote-session";

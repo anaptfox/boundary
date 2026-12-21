@@ -67,7 +67,7 @@ Status is a function of the outcome result:
 | `denied` | 403 |
 | `declared-error` | 422 |
 | `fault` with cause `invalid-input` or `invalid-invocation` | 400 |
-| `fault` with cause `revoked` | 409 |
+| `fault` with cause `revoked`, `idempotency-conflict`, `idempotency-fenced`, or `precondition-failed` | 409 |
 | `fault` with any other cause | 500 |
 
 A declared error is `422` rather than `400`: it is a domain alternative the
@@ -106,8 +106,24 @@ Native exception text, stack traces, and host internals MUST NOT cross.
 | Empty or unparseable body | 400 | `protocol` | `INVALID_REQUEST` |
 | Unrecognized failure | 500 | `internal` | `REMOTE_EXECUTION_FAILED` |
 
-A recognized rejection MUST use `409` when its code begins with `STALE_` or is
-`INTERACTION_NOT_EXPOSED` or `MODE_NOT_EXPOSED`, and `400` otherwise.
+A recognized pre-dispatch protocol rejection MUST use `409` when its code
+indicates pin or surface staleness (`STALE_*`, `INTERACTION_NOT_EXPOSED`, or
+`MODE_NOT_EXPOSED`), `413` when `PAYLOAD_TOO_LARGE`, `404` when
+`ROUTE_NOT_FOUND`, and `400` otherwise. An HTTP admission layer MAY instead refuse
+before dispatch with `401`, `403`, or `429` and a protocol diagnostic.
+
+Clients MUST recognize a valid outcome first. In the absence of an outcome,
+only a protocol diagnostic with nonempty string code and path on `400`,
+`401`, `403`, `404`, `409`, `413`, or `429` proves dispatch did not start.
+Display text is optional for classification. Status alone, internal failures,
+and other statuses leave execution certainty unknown. This status mapping is
+strictly an HTTP framing projection of the transport-neutral protocol rejections
+specified in [section 4](./04-projections-handoffs-and-conformance.md#protocol-rejections);
+non-HTTP transports carry the structured rejection (`code`, `path`, optional
+`issues`) directly without HTTP status codes. Post-dispatch request-mode
+conflicts (`idempotency-conflict`, `idempotency-fenced`, `precondition-failed`)
+are carried as `fault` outcome envelopes (`certainty: "not-started"`, HTTP
+`409`) per the outcome table above, never as `500` or pre-dispatch rejections.
 
 ## What this framing does not establish
 

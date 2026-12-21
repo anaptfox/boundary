@@ -3,6 +3,7 @@
 mod artifact;
 mod authorized;
 mod binding;
+mod builder;
 mod compiled;
 mod drafts;
 mod identity;
@@ -15,15 +16,17 @@ pub use authorized::{
     AuthorizedBound, AuthorizedCaller, Authorizer, AuthorizerFn, authorize_fn, bind_authorized,
 };
 pub(crate) use binding::PortableInvocationOutcome;
+pub use builder::{HostBuildError, HostBuilder, Module, NativeHost, handle, selected_interactions};
 // Shared between sibling lifecycle modules; not public API.
 pub use binding::{
     Admission, AdmissionDecision, AdmissionRequest, AdmitAll, BindResult, Binding,
-    BindingController, BindingDescription, BindingDescriptionError, BindingManifest, Bound,
-    BoundInteraction, BoundRequest, Caller, CallerError, CoordinatedInvocation, CoordinationError,
-    CoordinationFuture, DescribedBindingInteraction, InvocationCertainty, InvocationContinuation,
-    InvocationCoordinator, InvocationResultKind, RequestError, RestrictedAdmission,
-    UnrealizedIssue, UnrealizedReason, UnrealizedReport, admit_all, bind, coordinate_binding,
-    describe_binding, restrict_binding,
+    BindingController, BindingDescription, BindingDescriptionError, BindingManifest,
+    BindingRevocation, Bound, BoundInteraction, BoundRequest, Caller, CallerError,
+    CoordinatedInvocation, CoordinationError, CoordinationFuture, DescribedBindingInteraction,
+    FallibleBindingRevocation, InvocationCertainty, InvocationContinuation, InvocationCoordinator,
+    InvocationResultKind, RequestError, RestrictedAdmission, UnrealizedIssue, UnrealizedReason,
+    UnrealizedReport, admit_all, audit_binding, bind, bind_with_revocation, coordinate_binding,
+    describe_binding, restrict_binding, restrict_binding_with_revocation, tap_binding,
 };
 use compiled::ErasedInteraction;
 pub use compiled::{CompiledInteraction, NativeInteraction, compile_interaction};
@@ -58,8 +61,15 @@ pub use rebind::{BindingSlot, RebindResult, RebindTransition, Rebound, rebind};
 
 mod observation;
 mod presentation;
+mod seam;
+pub(crate) use observation::build_observation;
 pub use observation::{InvocationObservation, ObservationError};
-pub(crate) use observation::{build_observation, insert_scoped_footprints};
 pub use presentation::{
     InteractionPresentationOverride, PresentationError, ProjectionPresentation, present_projection,
+};
+pub use seam::{
+    AuditError, AuditFuture, AuditSink, AuditWhen, DeclaredEffectClass, InvalidInputDiag,
+    InvalidInputRule, MonotonicClock, OwnedInvalidInputDiag, OwnedSeamFact, OwnedSeamOutcome,
+    SeamFact, SeamIdentityHeader, SeamMissReason, SeamOutcome, SeamTap, SystemMonotonicClock,
+    TrustTier,
 };

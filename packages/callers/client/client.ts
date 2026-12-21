@@ -1,3 +1,4 @@
+import { portableInput } from "./input";
 import type {
   AnyInteractionDefinition,
   DefinitionArity,
@@ -13,11 +14,14 @@ import {
   createHandoffInvocation,
   validateHandoffResponse,
   validateProjectionBindingManifest,
+  validateHandoffLimits,
+  type HandoffLimits,
   type HandoffInvocation,
   type HandoffOutcome,
+  type HandoffRequestMeta,
 } from "@foxworth/boundary/handoff";
-import { normalizeJson, type JsonValue } from "@foxworth/boundary/program";
-import type { ClientTransport } from "./transport";
+import type { JsonValue } from "@foxworth/boundary/program";
+import { normalizeInspectResult, type ClientTransport } from "./transport";
 import {
   AdapterError,
   RemoteDomainError,
@@ -47,8 +51,15 @@ type HandleRequestOutput<Handle extends AnyProjectedInteractionHandle> =
   Handle extends ProjectedInteractionHandle<any, any, infer RequestOutput>
     ? RequestOutput
     : JsonValue;
+export type ClientRequestOptions = Readonly<{
+  requestMeta?: HandoffRequestMeta;
+}>;
 type InvocationArguments<Handle extends AnyProjectedInteractionHandle> =
   HandleArity<Handle> extends 0 ? readonly [] : readonly [input: HandleInput<Handle>];
+type RequestInvocationArguments<Handle extends AnyProjectedInteractionHandle> =
+  HandleArity<Handle> extends 0
+    ? readonly [] | readonly [options: Readonly<{ requestMeta: HandoffRequestMeta }>]
+    : readonly [input: HandleInput<Handle>, options?: ClientRequestOptions];
 
 export type ProjectionClient = Readonly<{
   inspect(): Promise<ProjectionBindingManifest>;
@@ -58,10 +69,10 @@ export type ProjectionClient = Readonly<{
   ): Promise<HandleOutput<Handle>>;
   request<Handle extends AnyProjectedInteractionHandle>(
     handle: Handle & ("request" extends HandleModes<Handle> ? unknown : never),
-    ...args: InvocationArguments<Handle>
+    ...args: RequestInvocationArguments<Handle>
   ): Promise<HandleRequestOutput<Handle>>;
   callRaw(interactionId: string, input?: unknown): Promise<JsonValue>;
-  requestRaw(interactionId: string, input?: unknown): Promise<JsonValue>;
+  requestRaw(interactionId: string, input?: unknown, options?: ClientRequestOptions): Promise<JsonValue>;
 }>;
 
 function assertTransport(transport: ClientTransport): void {
@@ -75,49 +86,47 @@ function assertTransport(transport: ClientTransport): void {
   }
 }
 
-function portableInput(interactionId: string, inputArity: 0 | 1, args: readonly unknown[]): JsonValue {
-  if (args.length !== inputArity) {
-    throw new AdapterError(
-      "INVALID_DECLARATION",
-      `${interactionId}.arguments`,
-      inputArity === 0 ? "this interaction accepts no input" : "this interaction requires one input",
-    );
-  }
-  try {
-    return inputArity === 0 ? null : normalizeJson(args[0], `${interactionId}.input`);
-  } catch (cause) {
-    throw new AdapterError("SCHEMA_MISMATCH", `${interactionId}.input`, "input is not portable JSON", { cause });
-  }
+function isClientRequestOptions(value: unknown): value is ClientRequestOptions {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 1 && keys[0] === "requestMeta";
 }
 
-function throwFailure(
+function outcomeError(
   outcome: HandoffOutcome,
   expectedContractDigest: ProjectedInteractionHandle["contractDigest"],
-): never {
+): Error {
   const result = outcome.result;
   if (result.kind === "declared-error") {
-    throw new RemoteDomainError(outcome.interactionId, expectedContractDigest, Object.freeze({
+    return new RemoteDomainError(outcome.interactionId, expectedContractDigest, Object.freeze({
       code: result.code,
       details: result.details,
     }));
   }
   if (result.kind === "denied") {
-    throw new RemoteProtocolError(result.code, outcome.interactionId, "the interaction was denied", outcome.certainty);
+    return new RemoteProtocolError(result.code, outcome.interactionId, "the interaction was denied", outcome.certainty);
   }
   if (result.kind === "fault") {
-    throw new RemoteExecutionError(
+    return new RemoteExecutionError(
       outcome.interactionId,
       outcome.certainty,
       result.cause,
       result.issues,
     );
   }
-  throw new AdapterError("INVALID_RESPONSE", "response.result", "remote returned the wrong result kind");
+  return new AdapterError("INVALID_RESPONSE", "response.result", "remote returned the wrong result kind");
 }
 
 /** Build a client pinned to the first exact version 1 Binding handshake. */
-export function createProjectionClient(transport: ClientTransport): ProjectionClient {
+export function createProjectionClient(
+  transport: ClientTransport,
+  options: Readonly<{
+    /** Discovery only. Invocation and outcome validation retain their own bounds. */
+    manifestLimits?: Partial<HandoffLimits>;
+  }> = {},
+): ProjectionClient {
   assertTransport(transport);
+  const manifestLimits = options.manifestLimits === undefined ? undefined : validateHandoffLimits(options.manifestLimits);
   const handshake = Promise.resolve().then(async () => {
     let value: unknown;
     try {
@@ -127,7 +136,11 @@ export function createProjectionClient(transport: ClientTransport): ProjectionCl
       throw new AdapterError("TRANSPORT_FAILURE", "transport.inspect", "the Binding handshake failed", { cause: error });
     }
     try {
-      const manifest = validateProjectionBindingManifest(value);
+      const normalized = normalizeInspectResult(value);
+      if (normalized.notModified) {
+        throw new AdapterError("INVALID_RESPONSE", "transport.inspect", "unexpected not-modified response during handshake");
+      }
+      const manifest = validateProjectionBindingManifest(normalized.manifest, manifestLimits);
       const interactions = new Map(
         manifest.interactions.map((interaction) => [
           interactionKey(interaction.interactionId, interaction.mode),
@@ -148,6 +161,7 @@ export function createProjectionClient(transport: ClientTransport): ProjectionCl
     interactionId: string,
     input: JsonValue,
     handle?: AnyProjectedInteractionHandle,
+    requestMeta?: HandoffRequestMeta,
   ): Promise<JsonValue> {
     const { manifest, interactions } = await handshake;
     const interaction = interactions.get(interactionKey(interactionId, mode));
@@ -166,6 +180,8 @@ export function createProjectionClient(transport: ClientTransport): ProjectionCl
       interactionId,
       mode,
       input,
+      undefined,
+      requestMeta === undefined ? undefined : { requestMeta },
     );
     let raw: unknown;
     try {
@@ -190,7 +206,7 @@ export function createProjectionClient(transport: ClientTransport): ProjectionCl
     }
     if (outcome.result.kind === "returned") return outcome.result.value;
     if (outcome.result.kind === "proposed") return outcome.result.proposal;
-    return throwFailure(outcome, interaction.expectedContractDigest);
+    throw outcomeError(outcome, interaction.expectedContractDigest);
   }
 
   return Object.freeze({
@@ -205,29 +221,58 @@ export function createProjectionClient(transport: ClientTransport): ProjectionCl
     },
     async request<Handle extends AnyProjectedInteractionHandle>(
       handleValue: Handle & ("request" extends HandleModes<Handle> ? unknown : never),
-      ...args: InvocationArguments<Handle>
+      ...args: RequestInvocationArguments<Handle>
     ): Promise<HandleRequestOutput<Handle>> {
       const handle = snapshotProjectedHandle(handleValue, "client.request.handle");
-      const input = portableInput(handle.interactionId, handle.inputArity, args);
-      return invoke("request", handle.interactionId, input, handle) as Promise<
+      let input: JsonValue;
+      let requestMeta: HandoffRequestMeta | undefined;
+      if (handle.inputArity === 0) {
+        const maybeOptions = args[0];
+        if (args.length === 1 && (maybeOptions === undefined || isClientRequestOptions(maybeOptions))) {
+          input = portableInput(handle.interactionId, 0, []);
+          requestMeta = (maybeOptions as ClientRequestOptions | undefined)?.requestMeta;
+        } else {
+          input = portableInput(handle.interactionId, 0, args);
+        }
+      } else {
+        if (args.length === 2) {
+          const maybeOptions = args[1];
+          if (maybeOptions !== undefined && !isClientRequestOptions(maybeOptions)) {
+            throw new AdapterError("INVALID_DECLARATION", `${handle.interactionId}.options`, "request options may only contain requestMeta");
+          }
+          requestMeta = (maybeOptions as ClientRequestOptions | undefined)?.requestMeta;
+          input = portableInput(handle.interactionId, 1, [args[0]]);
+        } else {
+          input = portableInput(handle.interactionId, 1, args);
+        }
+      }
+      return invoke("request", handle.interactionId, input, handle, requestMeta) as Promise<
         HandleRequestOutput<Handle>
       >;
     },
     async callRaw(interactionId: string, input?: unknown): Promise<JsonValue> {
+      const captured = input === undefined ? undefined : portableInput(interactionId, 1, [input]);
       const { interactions } = await handshake;
       const interaction = interactions.get(interactionKey(interactionId, "direct"));
       if (!interaction) {
         throw new AdapterError("INTERACTION_NOT_EXPOSED", interactionId, `${interactionId} direct is absent from the pinned Binding`);
       }
-      return invoke("direct", interactionId, portableInput(interactionId, interaction.inputArity, interaction.inputArity === 0 ? [] : [input]));
+      return invoke("direct", interactionId, portableInput(interactionId, interaction.inputArity, interaction.inputArity === 0 ? [] : [captured]));
     },
-    async requestRaw(interactionId: string, input?: unknown): Promise<JsonValue> {
+    async requestRaw(interactionId: string, input?: unknown, options?: ClientRequestOptions): Promise<JsonValue> {
+      const captured = input === undefined ? undefined : portableInput(interactionId, 1, [input]);
       const { interactions } = await handshake;
       const interaction = interactions.get(interactionKey(interactionId, "request"));
       if (!interaction) {
         throw new AdapterError("INTERACTION_NOT_EXPOSED", interactionId, `${interactionId} request is absent from the pinned Binding`);
       }
-      return invoke("request", interactionId, portableInput(interactionId, interaction.inputArity, interaction.inputArity === 0 ? [] : [input]));
+      return invoke(
+        "request",
+        interactionId,
+        portableInput(interactionId, interaction.inputArity, interaction.inputArity === 0 ? [] : [captured]),
+        undefined,
+        options?.requestMeta,
+      );
     },
   });
 }

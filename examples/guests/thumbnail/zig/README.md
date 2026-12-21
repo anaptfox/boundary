@@ -3,7 +3,7 @@
 This plugin implements the host-declared `images.makeThumbnail` interaction as
 a zero-WASI Preview 2 component. The host supplies image dimensions; the plugin
 calculates thumbnail dimensions. Boundary loads the artifact through
-`@foxworth/boundary/plugin` or the native `boundary-plugin` crate.
+`@foxworth/sigil-component` or the native `boundary-plugin` crate.
 
 Start with the [plugin guide](../../../../docs/guides/plugins.md) for the host
 workflow. This reference explains the component's Zig implementation and ABI.

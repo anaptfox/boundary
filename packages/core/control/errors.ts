@@ -15,7 +15,15 @@ export type ControlDiagnosticCode =
   | "CONTROL_JOURNAL_CONFLICT"
   | "CONTROL_INVALID_CLOCK"
   | "CONTROL_INVALID_ID"
-  | "CONTROL_INVALID_LEASE";
+  | "CONTROL_INVALID_LEASE"
+  | "CONTROL_INVALID_IDEMPOTENCY_KEY"
+  | "CONTROL_IDEMPOTENCY_CONFLICT"
+  | "CONTROL_IDEMPOTENCY_FENCED"
+  | "CONTROL_INVALID_PRECONDITION"
+  | "CONTROL_PRECONDITION_FAILED"
+  | "CONTROL_INVALID_REVOCATION_KEY"
+  | "CONTROL_REVOKED"
+  | "DUPLICATE_BOUNDARY_INSTANCE";
 
 /** Stable pre-attempt failure. Once an attempt exists, failures are contained. */
 export class ControlError extends BoundaryErrorBase {

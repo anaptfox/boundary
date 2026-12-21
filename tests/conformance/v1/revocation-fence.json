@@ -1,0 +1,199 @@
+{
+  "version": 1,
+  "domain": "boundary.control-proposal/v1",
+  "$comment": "Reviewed cross-language conformance vectors for 3-tier revocation separation (W4: Binding vs authority-root revocationKey vs Installation), async admission/restriction TOCTOU, FenceBound residual inventory, and reconcile bypass.",
+  "digestVectors": {
+    "$comment": "All proposalDigest values are computed with hashJson(\"boundary.control-proposal/v1\", proposalWithoutDigest). Omitting revocationKey preserves the exact v1 golden proposalDigest.",
+    "baseProposalWithoutDigest": {
+      "version": 1,
+      "id": "proposal-7",
+      "bindingDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "projectionDigest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "installationId": "installation:todos:7",
+      "installationDigest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expectedProgramDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "actualProgramDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "programDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "controlDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "interactionId": "todos.publish",
+      "expectedContractDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+      "contractDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "requestRealizationId": "realization:todos.publish:request:7",
+      "executionRealizationId": "realization:todos.publish:execute:7",
+      "controlRealizationDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      "requestedBy": "author-1",
+      "input": { "list": "inbox", "limit": 2 },
+      "subject": { "kind": "todo-list", "id": "inbox" },
+      "baseline": { "revision": 7 },
+      "baselineSummary": "revision 7",
+      "effects": [
+        {
+          "kind": "network",
+          "action": "publish",
+          "resource": "todos/inbox",
+          "description": "Publish two todos",
+          "details": { "count": 2 }
+        }
+      ],
+      "state": { "todoIds": ["todo-1", "todo-2"] },
+      "preview": { "title": "Publish inbox", "count": 2 },
+      "createdAt": 1000
+    },
+    "publicProposalExcludedFields": [
+      "input",
+      "baseline",
+      "state",
+      "preconditions",
+      "idempotencyKey",
+      "revocationKey"
+    ],
+    "cases": [
+      {
+        "name": "absent-revocation-key-preserves-v1-digest",
+        "patch": {},
+        "proposalDigest": "sha256:afde4671c0499dcae6396fa2401e3dcc43864f86b888be6e461874d6db8852dd",
+        "matchesBaselineV1Digest": true
+      },
+      {
+        "name": "present-revocation-key-alters-proposal-digest",
+        "patch": {
+          "revocationKey": "root:agent-alpha"
+        },
+        "proposalDigest": "sha256:d52368e616cbb2555c4bd514c757895688c4b3ca3b4a68efe57f9c61f7c468b2",
+        "matchesBaselineV1Digest": false
+      }
+    ]
+  },
+  "revocationKeyValidation": {
+    "maxBytes": 256,
+    "charset": "printable-non-whitespace-ascii",
+    "codePointRange": ["0x21", "0x7E"],
+    "hostDerivedOnly": true,
+    "cases": [
+      { "name": "valid-root-key", "value": "root:agent-alpha", "valid": true },
+      { "name": "empty-string", "value": "", "valid": false, "code": "CONTROL_INVALID_REVOCATION_KEY", "certainty": "not-started" },
+      { "name": "embedded-whitespace", "value": "root alpha", "valid": false, "code": "CONTROL_INVALID_REVOCATION_KEY", "certainty": "not-started" },
+      { "name": "non-ascii", "value": "root-α", "valid": false, "code": "CONTROL_INVALID_REVOCATION_KEY", "certainty": "not-started" },
+      { "name": "oversized-257-bytes", "repeat": { "char": "r", "count": 257 }, "valid": false, "code": "CONTROL_INVALID_REVOCATION_KEY", "certainty": "not-started" }
+    ]
+  },
+  "threeTierSeparation": [
+    {
+      "name": "binding-revocation-disables-surface-and-children-but-preserves-control-records",
+      "tier": "binding",
+      "revokedTarget": "binding-1",
+      "siblingBinding": "binding-2",
+      "restrictedChild": "binding-1-child",
+      "persistedProposalFromBinding1": "proposal-from-b1",
+      "effects": {
+        "binding1Direct": { "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "binding1Request": { "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "restrictedChildDirect": { "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "siblingBindingDirect": { "allowed": true, "certainty": "completed", "dispatches": 1 },
+        "persistedProposalApprove": { "allowed": true },
+        "persistedProposalGrant": { "allowed": true },
+        "persistedProposalExecute": { "allowed": true, "status": "completed" },
+        "persistedAttemptReconcile": { "allowed": true }
+      }
+    },
+    {
+      "name": "authority-root-revocation-key-fences-root-and-descendants-and-allows-reconcile",
+      "tier": "authority-root",
+      "revokedKey": "root-A",
+      "siblingKeyOnSameBinding": "root-X",
+      "delegationChain": ["root-A", "hop-1-B", "hop-2-C"],
+      "descendantPinnedRevocationKey": "root-A",
+      "preFenceInFlightAttemptIds": ["attempt-in-flight-1", "attempt-in-flight-2"],
+      "effects": {
+        "bindingSeamRootDirect": { "seam": "binding.isRevoked", "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "bindingSeamDescendantHop2Direct": { "seam": "binding.isRevoked", "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "bindingSeamDescendantHop2Request": { "seam": "binding.isRevoked", "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "controlSeamApproveUnderRevokedKey": { "seam": "control.isRevoked", "allowed": false, "certainty": "not-started" },
+        "controlSeamGrantUnderRevokedKey": { "seam": "control.isRevoked", "allowed": false, "certainty": "not-started" },
+        "controlSeamPreAttemptExecuteUnderRevokedKey": { "seam": "control.isRevoked", "allowed": false, "certainty": "not-started", "attemptsCreated": 0, "applyCalls": 0 },
+        "siblingRootOnSameBinding": { "allowed": true, "certainty": "completed", "dispatches": 1 },
+        "fenceBound": {
+          "upperBoundAttemptIds": ["attempt-in-flight-1", "attempt-in-flight-2"],
+          "postFenceNewAdmissions": 0,
+          "residualCommitsSubsetOfUpperBoundIds": true
+        },
+        "existingAttemptReplayBypass": { "allowed": true, "bypassesIsRevoked": true },
+        "reconcileUncertainCompleted": { "allowed": true, "bypassesIsRevoked": true, "status": "completed", "applyCalls": 0 },
+        "reconcileUncertainNotApplied": { "allowed": true, "bypassesIsRevoked": true, "status": "not-applied", "applyCalls": 0 }
+      }
+    },
+    {
+      "name": "installation-revocation-tears-down-all-bindings-and-control-execution",
+      "tier": "installation",
+      "revokedInstallation": "installation:todos:7",
+      "effects": {
+        "allBindingsDirect": { "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "allBindingsRequest": { "allowed": false, "certainty": "not-started", "cause": "revoked", "dispatches": 0 },
+        "controlApprove": { "allowed": false, "certainty": "not-started" },
+        "controlGrant": { "allowed": false, "certainty": "not-started" },
+        "controlExecute": { "allowed": false, "certainty": "not-started", "attemptsCreated": 0, "applyCalls": 0 },
+        "controlReconcile": { "allowed": false }
+      }
+    }
+  ],
+  "asyncSuspensionToctouCases": [
+    {
+      "name": "revoke-revocation-key-during-awaited-parent-admit-fails-closed",
+      "surface": "root-binding",
+      "suspendedStage": "admit",
+      "revokedDuringSuspension": "revocationKey",
+      "certainty": "not-started",
+      "resultKind": "fault",
+      "cause": "revoked",
+      "dispatches": 0
+    },
+    {
+      "name": "revoke-revocation-key-during-awaited-restricted-child-admit-fails-closed",
+      "surface": "restricted-child-binding",
+      "suspendedStage": "child-admit",
+      "revokedDuringSuspension": "revocationKey",
+      "certainty": "not-started",
+      "resultKind": "fault",
+      "cause": "revoked",
+      "dispatches": 0
+    },
+    {
+      "name": "revoke-revocation-key-during-coordinator-proceed-microtask-fails-closed",
+      "surface": "coordinated-binding",
+      "suspendedStage": "proceed-microtask",
+      "revokedDuringSuspension": "revocationKey",
+      "certainty": "not-started",
+      "resultKind": "fault",
+      "cause": "revoked",
+      "dispatches": 0
+    },
+    {
+      "name": "revoke-revocation-key-during-execute-preflight-before-create-attempt-fails-closed",
+      "surface": "control-execute",
+      "suspendedStage": "preflight",
+      "revokedDuringSuspension": "revocationKey",
+      "certainty": "not-started",
+      "attemptsCreated": 0,
+      "applyCalls": 0
+    },
+    {
+      "name": "revoke-revocation-key-between-create-attempt-and-apply-settles-not-applied",
+      "surface": "control-execute",
+      "suspendedStage": "between-create-attempt-and-apply",
+      "revokedDuringSuspension": "revocationKey",
+      "recheckedBeforeApply": true,
+      "settledStatus": "not-applied",
+      "certainty": "not-started",
+      "applyCalls": 0
+    },
+    {
+      "name": "throwing-is-revoked-predicate-fails-closed-as-revoked",
+      "surface": "binding-and-control",
+      "suspendedStage": "is-revoked-check",
+      "predicateThrows": true,
+      "certainty": "not-started",
+      "dispatches": 0,
+      "applyCalls": 0
+    }
+  ]
+}

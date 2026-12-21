@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { createHost, defineInteraction, declaredInteractionError, bindProjection, compileInteractions, installInteractions, projectInteractions, admitAll, implementInteractions, type DirectOutcome, type ProjectionSelection, type RequestOutcome } from "@foxworth/boundary";
 import { portableSchema } from "@foxworth/boundary/program";
-import { unwrapOutcome } from "@foxworth/boundary";
+import { isDeclaredInteractionError, unwrapOutcome } from "@foxworth/boundary";
 import { createControlRequestContributions } from "../../packages/core/host/control";
 
 const Text = portableSchema<string>({ type: "string" });
@@ -24,7 +24,19 @@ describe("native caller outcomes", () => {
     await expect(caller.try.greet("deny")).resolves.toMatchObject({ kind: "denied", certainty: "not-started" });
     await expect(caller.try.fail("actor")).resolves.toMatchObject({ kind: "fault", cause: "realization-failed", certainty: "unknown" });
     expect(unwrapOutcome({ kind: "ok", value: "yes", certainty: "completed" })).toBe("yes");
-    expect(() => unwrapOutcome({ kind: "declared-error", code: "unavailable", details: "later", certainty: "completed" })).toThrow(expect.objectContaining({ name: "DeclaredInteractionError", code: "unavailable" }));
+    const result = await caller.try.greet("error");
+    if (result.kind !== "declared-error") throw new Error("missing declared error");
+    const handle = host.projections.local.handles.greet;
+    for (const invoke of [() => caller.direct.greet("error"), () => unwrapOutcome(result)]) {
+      const caught = await Promise.resolve().then(invoke).catch((error: unknown) => error);
+      expect(caught).toMatchObject({ interactionId: "outcomes.greet", code: "unavailable", details: "later" });
+      expect(isDeclaredInteractionError(caught, handle, "unavailable")).toBe(true);
+      const changed = compileInteractions({ greet: defineInteraction({
+        id: "outcomes.greet", output: Text, errors: { unavailable: Text }, changes: ["status"],
+      }) });
+      expect(isDeclaredInteractionError(caught, changed.handles.greet, "unavailable")).toBe(false);
+    }
+    expect(() => unwrapOutcome({ ...result })).toThrow(TypeError);
     for (const certainty of ["not-started", "not-completed", "unknown"] as const) {
       expect(() => unwrapOutcome({ kind: "fault", cause: "realization-failed", certainty, message: "failed" })).toThrow(expect.objectContaining({ certainty }));
     }
@@ -51,6 +63,8 @@ describe("native caller outcomes", () => {
     caller.request(projection.handles.ask);
     expectTypeOf<Promise<RequestOutcome<import("@foxworth/boundary/program").JsonValue>>>(caller.tryRequest.ask()).toEqualTypeOf<Promise<RequestOutcome<import("@foxworth/boundary/program").JsonValue>>>();
     await expect(caller.requests.ask()).resolves.toBe("proposal");
-    await expect(caller.tryRequest.ask()).resolves.toEqual({ kind: "ok", proposal: "proposal", certainty: "completed" });
+    const proposal = await caller.tryRequest.ask();
+    expect(proposal).toEqual({ kind: "proposed", proposal: "proposal", certainty: "not-started" });
+    expect(unwrapOutcome(proposal)).toBe("proposal");
   });
 });

@@ -56,6 +56,10 @@ The root exports the host lifecycle functions and their directly owned types:
 - `declaredInteractionError`
 - `isDeclaredInteractionError`
 - `CreateHostError`
+- `toInvocationObservation`
+- `computeDeclaredEffectClass`
+- `isConsequentialSeamFact`
+- `projectSanitizedSchemaFailure`
 
 Lifecycle transformations are free functions. Methods belong only to values
 that already own a live capability: `binding.connect`, `binding.invoke`,
@@ -230,10 +234,21 @@ The result includes `compiled`, `installation`, `installationController`,
 same native values returned by the lower-level lifecycle, suitable for
 inspection and lifecycle management. Revoke one caller through its matching
 `bindingControllers` entry, or revoke all callers through
-`installationController`. The helper covers direct mode only. Continue using
-`projectInteractions`, `bindProjection`, and the Control bridge when a host
-needs independently managed projections or request mode. Rust and the portable
-contract laws are unchanged.
+`installationController`. The helper covers direct mode only. For mixed direct and request
+methods, use [reusable modules](../guides/modules.md). Use `projectInteractions`,
+`bindProjection` and the Control bridge when a host needs independently managed
+projections.
+
+## `defineModule` and `createModuleHost`
+
+Use `defineModule(definitions)` in a library to select audiences without
+installing handlers. The application calls `module.install<Actor>(options)`
+for each module and supplies the resulting records to `createModuleHost`.
+The authenticated actor passed to `host.connect(caller, actor)` must satisfy
+the context requirements of every installed module. Admission still runs
+on each invocation. When exposing a module remotely, give the transport
+only the chosen `host.bindings[caller][moduleName]`. Keep the host and its
+controllers private.
 
 ## `installInteractions`
 
@@ -498,8 +513,83 @@ callable interactions. Every selected interaction still requires at least one mo
 An empty binding does not grant an observation subscription; the host separately
 chooses who can receive events.
 
-An optional observer on `bindProjection` publishes one validated observation
-for each resolved invocation outcome:
+An optional `tap` (`SeamTap`), `audit` (`AuditSink<Context>`), or deprecated
+`observation` (`InvocationObserver<Context>`) hook on `bindProjection` observes
+invocation outcomes at the binding seam. Prefer `tap` and `audit` over
+`observation` for new integrations.
+
+### Seam taps, sovereign audit sinks, and `SeamFact`
+
+Boundary splits high-frequency, zero-payload telemetry from context-bearing
+host auditing:
+
+```ts
+const bound = bindProjection(agentProjection, installation, {
+  admit,
+  trustTier: "authenticated",
+  callerName: "agent-gateway",
+  tapTiming: "total",
+  tap: (fact) => telemetryRing.push(fact),
+  audit: {
+    when: "all", // default; or "consequential" / (fact) => boolean
+    record: (fact, context) => auditLog.append(fact, context.actorId),
+    onError: (error, fact) => hostLogger.warn("audit failed", { error, fact }),
+  },
+});
+```
+
+- **`SeamTap`** (`(fact: SeamFact) => void`) is synchronous and zero-context. It
+  receives only a zero-payload `SeamFact` with a pre-frozen
+  `SeamIdentityHeader` built at bind time; it never receives raw inputs,
+  outputs, declared-error details, denial reasons, or live host `context`.
+  `tapTiming` defaults to `"total"` when a `tap` is attached (recording
+  `elapsedNs`) and may be set to `"off"` to skip clock reads. Thrown errors are
+  isolated and never alter invocation truth or stall dispatch. Pure synchronous
+  kernels may invoke `emitSeamTap(tap, fact)` and sync-fast-path
+  `dispatchAuditSink(audit, fact, context)` directly without allocating a
+  `Promise` when no async sink is attached.
+- **`AuditSink<Context>`** is host-owned and awaited, receiving both the
+  `SeamFact` and the exact live invocation `context`. Its `when` filter defaults
+  to `"all"` so successful declared reads are not silently omitted; hosts may
+  opt into `"consequential"` (`isConsequentialSeamFact(fact)`: any `"seam-miss"`,
+  or an `"invoked"` fact where `declaredEffectClass !== "read-only"` or
+  `outcome.kind !== "returned"`) or supply a custom predicate
+  `(fact: SeamFact) => boolean`. Audit failure never alters invocation certainty
+  or triggers retry; errors from `record` or `when` are delivered to
+  `onError(error, fact)`.
+- **`SeamFact`** is a discriminated union of:
+  - `InvokedSeamFact` (`kind: "invoked"`): carries `header`
+    (`SeamIdentityHeader` with pinned digests, footprints,
+    `declaredEffectClass`, and host-stamped `trustTier` / `callerName`),
+    `certainty`, discriminated `outcome` (`SeamOutcome`), and optional
+    `elapsedNs`, `wireInputBytes`, `wireOutputBytes`.
+  - `SeamMissFact` (`kind: "seam-miss"`): emitted when an invocation misses
+    the bound seam before dispatch with `reason`: `"unknown-interaction"`,
+    `"disallowed-mode"`, `"stale-binding"`, or `"revoked"`.
+- **`SeamOutcome`** discriminates `"returned"`, `"proposed"`,
+  `{ kind: "declared-error", code }`, `{ kind: "denied", code, stage }`, and
+  `{ kind: "fault", cause, invalidInput? }`. When `invalidInput` is present, its
+  `schemaPath` and `rule` are zero-payload redacted tokens (`SanitizedSchemaIssue`,
+  produced via `projectSanitizedSchemaFailure` / `projectSanitizedSchemaPath`).
+- **`trustTier` and `callerName`** are stamped by the host at bind time onto
+  the immutable `SeamIdentityHeader` and cannot be caller-supplied. `tap`,
+  `tapTiming`, `audit`, `trustTier`, and `callerName` are inherited through
+  `restrictBinding`.
+- **`toInvocationObservation(fact, correlation?)`** converts an `"invoked"`
+  `SeamFact` into a portable version 1 `InvocationObservation` by stripping
+  non-portable seam fields (`elapsedNs`, `wireInputBytes`, `wireOutputBytes`,
+  `trustTier`, `callerName`, `declaredEffectClass`, `denial.stage`, and
+  `invalidInput`). Passing a `"seam-miss"` fact throws `TypeError` explicitly
+  rather than silently dropping it.
+
+See the [normative seam facts specification](../spec/08-seam-facts-and-bounds.md#zero-payload-seam-facts-and-audit-separation)
+for exact wire and redaction laws.
+
+### Legacy `InvocationObserver` (`observation`)
+
+An optional `observation` callback on `bindProjection` (deprecated in favor of
+`tap` and `audit`) publishes one validated `InvocationObservation` for each
+resolved invocation outcome:
 
 ```ts
 const bound = bindProjection(agentProjection, installation, {
@@ -598,3 +688,20 @@ propose only, `authorProjection` selects accept and reject in request mode,
 and `runnerProjection` selects nothing. No preset grants every Draft
 capability; a host that wants that composes its own Projection from
 `compiled.handles`.
+
+
+## Upgrading callers to 0.3
+
+- `caller.tryRequest.save(input)` now returns `kind: "proposed"` with
+  `certainty: "not-started"` when the proposal is ready. Match that case
+  instead of `"ok"`. The certainty describes the target effect. Direct
+  successes still use `"ok"`.
+- Pass the original local result to `unwrapOutcome`. It restores declared
+  errors with their interaction ID and contract digest. A copied or serialized
+  declared error lacks that provenance and throws `TypeError` on unwrap.
+  For portable outcomes, narrow on the result kind and inspect the data.
+- Use [modules](../guides/modules.md) for named direct and request selections.
+  Existing `createHost` callers continue to work for direct-only applications.
+- Import HTTP helpers from `@foxworth/boundary/http` and protocol errors
+  from `@foxworth/boundary/handoff`. See [remote sessions](../guides/remote-session.md)
+  for conditional discovery and cancellation.

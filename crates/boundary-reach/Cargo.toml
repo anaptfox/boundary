@@ -2,7 +2,7 @@
 name = "boundary-reach"
 version.workspace = true
 edition.workspace = true
-rust-version = "1.97.0"
+rust-version = "1.98.0"
 license.workspace = true
 authors.workspace = true
 publish = false
@@ -19,15 +19,15 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 # Safe timed nonblocking Unix connect; qualified against the exact release.
-socket2 = { version = "=0.6.5", optional = true }
+socket2 = { version = "=0.6.7", optional = true }
 # Exact pin: the Unix connector uses ureq's explicitly unversioned transport seam.
 # Cookies and decompression are absent; Boundary owns the response byte limit.
-ureq = { version = "=3.5.2", optional = true, default-features = false, features = ["rustls"] }
+ureq = { version = "=3.6.0", optional = true, default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 rcgen = "0.14"
-rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "ring"] }
-socket2 = { version = "=0.6.5", features = ["all"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
+socket2 = { version = "=0.6.7", features = ["all"] }
 
 [[test]]
 name = "http_client_conformance"

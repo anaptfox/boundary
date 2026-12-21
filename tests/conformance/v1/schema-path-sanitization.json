@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "declared-nested-property-preserved",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "type": "object",
+            "properties": { "age": { "type": "integer", "minimum": 0 } },
+            "required": ["age"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["user"],
+        "additionalProperties": false
+      },
+      "input": { "user": { "age": -5 } },
+      "expected": { "schemaPath": "$.user.age", "rule": "minimum" }
+    },
+    {
+      "name": "additional-property-secret-key-redacted",
+      "schema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "input": { "id": "ok", "SECRET_API_KEY_999": "leaked" },
+      "expected": { "schemaPath": "$.<additional>", "rule": "additionalProperties" }
+    },
+    {
+      "name": "record-dynamic-key-redacted",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "metadata": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        },
+        "required": ["metadata"],
+        "additionalProperties": false
+      },
+      "input": { "metadata": { "SECRET_MAP_KEY_42": 123 } },
+      "expected": { "schemaPath": "$.metadata.<additional>", "rule": "type" }
+    },
+    {
+      "name": "array-index-collapsed-to-wildcard",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": { "qty": { "type": "integer", "minimum": 1 } },
+              "required": ["qty"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      },
+      "input": { "items": [{ "qty": 2 }, { "qty": 0 }] },
+      "expected": { "schemaPath": "$.items[*].qty", "rule": "minimum" }
+    },
+    {
+      "name": "missing-required-property-preserved-from-schema",
+      "schema": {
+        "type": "object",
+        "properties": { "title": { "type": "string" } },
+        "required": ["title"],
+        "additionalProperties": false
+      },
+      "input": {},
+      "expected": { "schemaPath": "$.title", "rule": "required" }
+    }
+  ]
+}

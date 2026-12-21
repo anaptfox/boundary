@@ -1,4 +1,4 @@
-import { type JsonSchema } from "./json";
+import type { JsonSchema, JsonValue } from "./json";
 import { validateSchemaValue } from "./schema-value";
 
 /** Leaf rules shared by the structural schema matcher's modules. */
@@ -24,9 +24,9 @@ export function schemaType(schema: JsonSchema): string | undefined {
   return typeof schema.type === "string" ? schema.type : undefined;
 }
 
-export function acceptsValue(schema: JsonSchema, value: unknown, path: string): boolean {
+export function acceptsValue(schema: JsonSchema, value: JsonValue, path: string): boolean {
   try {
-    return validateSchemaValue(schema, value as never, path).length === 0;
+    return validateSchemaValue(schema, value, path).length === 0;
   } catch {
     return false;
   }

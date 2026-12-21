@@ -7,26 +7,18 @@ export const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
 
 export const toolDeclarations = new WeakSet<object>();
 
-export function fail(
-  code: ConstructorParameters<typeof WebMcpError>[0],
-  path: string,
-  message: string,
-): never {
-  throw new WebMcpError(code, path, message);
-}
-
 function snapshotExposedTo(
   origins: readonly string[] | undefined,
   path: string,
 ): readonly string[] | undefined {
   if (origins === undefined) return undefined;
   if (!Array.isArray(origins)) {
-    fail("INVALID_TOOL", path, "exposedTo must be an array of origin strings");
+    throw new WebMcpError("INVALID_TOOL", path, "exposedTo must be an array of origin strings");
   }
   return Object.freeze(
     origins.map((origin, index) => {
       if (typeof origin !== "string" || !origin.trim()) {
-        fail(
+        throw new WebMcpError(
           "INVALID_TOOL",
           `${path}[${index}]`,
           "exposedTo entries must be non-empty origin strings",
@@ -58,7 +50,7 @@ export function webMcpTool<Handle extends AnyProjectedInteractionHandle>(
     ["description", options.description],
   ] as const) {
     if (value !== undefined && !value.trim()) {
-      fail("INVALID_TOOL", `webMcpTool.${key}`, `${key} must not be empty`);
+      throw new WebMcpError("INVALID_TOOL", `webMcpTool.${key}`, `${key} must not be empty`);
     }
   }
   for (const [key, value] of [
@@ -67,7 +59,7 @@ export function webMcpTool<Handle extends AnyProjectedInteractionHandle>(
     ["untrustedContentHint", options.untrustedContentHint],
   ] as const) {
     if (value !== undefined && typeof value !== "boolean") {
-      fail("INVALID_TOOL", `webMcpTool.${key}`, `${key} must be a boolean`);
+      throw new WebMcpError("INVALID_TOOL", `webMcpTool.${key}`, `${key} must be a boolean`);
     }
   }
   const exposedTo = snapshotExposedTo(options.exposedTo, "webMcpTool.exposedTo");

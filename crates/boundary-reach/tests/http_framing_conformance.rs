@@ -6,7 +6,10 @@
 //! drift by agreeing with itself.
 #![allow(clippy::expect_used)]
 
-use boundary_core::handoff::{HandoffFaultCause, HandoffResult};
+use boundary_core::handoff::{
+    HandoffFaultCause, HandoffResult, HandoffTransportError, TransportFault,
+};
+use boundary_core::lifecycle::InvocationCertainty;
 use boundary_reach::{
     MANIFEST_CACHE_CONTROL, REQUEST_CONTENT_TYPE, RESPONSE_CONTENT_TYPE, Rejection, RejectionKind,
     Route, is_fresh, manifest_etag, resolve, status_for_result,
@@ -72,6 +75,9 @@ fn cause_for(name: &str) -> HandoffFaultCause {
         "request-failed" => HandoffFaultCause::RequestFailed,
         "invalid-realization-outcome" => HandoffFaultCause::InvalidRealizationOutcome,
         "realization-failed" => HandoffFaultCause::RealizationFailed,
+        "idempotency-conflict" => HandoffFaultCause::IdempotencyConflict,
+        "idempotency-fenced" => HandoffFaultCause::IdempotencyFenced,
+        "precondition-failed" => HandoffFaultCause::PreconditionFailed,
         other => unreachable!("unknown reviewed fault cause {other:?}"),
     }
 }
@@ -197,6 +203,32 @@ fn the_vector_covers_every_fault_cause_the_protocol_defines() {
 }
 
 #[test]
+fn request_conflict_mappings_from_handoff_rejection_vector_return_409() {
+    let rejection_vector: Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/v1/handoff-rejection.json"
+    ))
+    .expect("handoff-rejection vector parses");
+    let mappings = rejection_vector["requestOutcomeConflictMappings"]
+        .as_array()
+        .expect("requestOutcomeConflictMappings");
+    assert_eq!(mappings.len(), 3);
+    for mapping in mappings {
+        let cause = cause_for(text(mapping, &["outcomeCause"]));
+        let expected = status(&mapping["httpStatus"]);
+        let result = HandoffResult::Fault {
+            cause,
+            issues: Vec::new(),
+        };
+        assert_eq!(
+            status_for_result(&result),
+            expected,
+            "mapping for {}",
+            text(mapping, &["controlErrorCode"])
+        );
+    }
+}
+
+#[test]
 fn every_reviewed_rejection_matches() {
     let vector = vector();
     for case in vector["rejections"]["cases"]
@@ -276,4 +308,50 @@ fn the_rejection_envelope_serializes_under_an_error_key() {
     let internal = serde_json::to_value(Rejection::internal()).expect("serializes");
     assert_eq!(internal["error"]["kind"], "internal");
     assert!(internal["error"].get("path").is_none());
+}
+
+#[test]
+fn rejection_converts_to_transport_neutral_error_preserving_issues_and_certainty() {
+    let rejection_vector: Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/v1/handoff-rejection.json"
+    ))
+    .expect("handoff-rejection vector parses");
+
+    for case in rejection_vector["issuesPreservationCases"]
+        .as_array()
+        .expect("issuesPreservationCases")
+    {
+        let name = text(case, &["name"]);
+        let rejection: Rejection =
+            serde_json::from_value(case["envelope"].clone()).expect("rejection deserializes");
+        let expected = &case["expected"];
+        let err = rejection.to_handoff_transport_error();
+        assert_eq!(err.certainty(), InvocationCertainty::NotStarted, "{name}");
+        let HandoffTransportError::Rejected(proto) = err else {
+            unreachable!("case {name}: expected Rejected, got {err:?}");
+        };
+        assert_eq!(proto.code(), text(expected, &["code"]), "{name}");
+        assert_eq!(proto.path(), text(expected, &["path"]), "{name}");
+        assert_eq!(
+            proto.is_conflict(),
+            expected["isConflict"].as_bool().expect("isConflict"),
+            "{name}"
+        );
+        if let Some(issues) = expected.get("issues").and_then(Value::as_array) {
+            assert_eq!(proto.issues().len(), issues.len(), "{name}");
+            for (actual, exp) in proto.issues().iter().zip(issues.iter()) {
+                assert_eq!(actual.path(), text(exp, &["path"]), "{name}");
+                assert_eq!(actual.message(), text(exp, &["message"]), "{name}");
+            }
+        } else {
+            assert!(proto.issues().is_empty(), "{name}");
+        }
+    }
+
+    let internal_err = Rejection::internal().to_handoff_transport_error();
+    assert_eq!(
+        internal_err,
+        HandoffTransportError::Transport(TransportFault)
+    );
+    assert_eq!(internal_err.certainty(), InvocationCertainty::Unknown);
 }

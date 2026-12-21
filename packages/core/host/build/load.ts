@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { snapshotDefinitions } from "../definition-snapshot";
-import { failHost } from "../errors";
+import { HostError } from "../errors";
 import type {
   LoadInteractionsEntryOptions,
   LoadedInteractions,
@@ -19,14 +19,14 @@ function entryUrl(entry: string | URL): URL {
       url = pathToFileURL(resolve(entry));
     }
   } else {
-    return failHost(
+    throw new HostError(
       "INVALID_INTERACTION_MODULE",
       "entry",
       "an explicit interaction module path or file URL is required",
     );
   }
   if (url.protocol !== "file:") {
-    return failHost(
+    throw new HostError(
       "INVALID_INTERACTION_MODULE",
       "entry",
       "interaction module entries must be local file URLs",
@@ -37,7 +37,7 @@ function entryUrl(entry: string | URL): URL {
 
 function exportedInteractions(module: unknown): unknown {
   if (module === null || typeof module !== "object") {
-    return failHost(
+    throw new HostError(
       "INVALID_INTERACTION_MODULE",
       "module",
       "interaction loader must return a module namespace object",
@@ -45,7 +45,7 @@ function exportedInteractions(module: unknown): unknown {
   }
   const property = Object.getOwnPropertyDescriptor(module, "interactions");
   if (!property || !("value" in property) || !property.enumerable) {
-    return failHost(
+    throw new HostError(
       "INVALID_INTERACTION_MODULE",
       "module.interactions",
       "interaction module must export one named interactions data property",
@@ -58,7 +58,7 @@ function exportedInteractions(module: unknown): unknown {
       typeof value === "object" &&
       typeof (value as { then?: unknown }).then === "function")
   ) {
-    return failHost(
+    throw new HostError(
       "INVALID_INTERACTION_MODULE",
       "module.interactions",
       "interactions must be a closed record, not a factory or Promise",
@@ -73,7 +73,7 @@ export async function loadInteractionsEntry<
   options: LoadInteractionsEntryOptions,
 ): Promise<LoadedInteractions<Definitions>> {
   if (options === null || typeof options !== "object") {
-    return failHost(
+    throw new HostError(
       "INVALID_INTERACTION_MODULE",
       "options",
       "loadInteractionsEntry options are required",
@@ -86,11 +86,11 @@ export async function loadInteractionsEntry<
       ? await options.loadModule(url)
       : await import(/* @vite-ignore */ url.href);
   } catch (cause) {
-    return failHost(
+    throw new HostError(
       "INVALID_INTERACTION_MODULE",
       "module",
       "interaction module evaluation failed",
-      cause,
+      { cause },
     );
   }
   const interactions = snapshotDefinitions(

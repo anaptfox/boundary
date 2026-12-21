@@ -1,21 +1,21 @@
 import { bindProjection } from "./binding";
-import { failHost } from "./errors";
+import { HostError } from "./errors";
 import type { Admission, BindingController, InteractionInstallation, Projection, ProjectionBinding, ProjectionBindingManifest, ProjectionSelections, UnrealizedReport } from "./types";
 import type { InvocationCoordinator } from "./coordination";
 import type { InvocationObserver } from "./observation";
 
-type BindOptions<Context> = Readonly<{ admit: Admission<Context>; observation?: InvocationObserver<Context>; coordinate?: InvocationCoordinator<Context> }>;
+type BindOptions<Context> = Readonly<{ admit: Admission<Context>; isRevoked?: (context: Context) => boolean; observation?: InvocationObserver<Context>; coordinate?: InvocationCoordinator<Context> }>;
 export type RebindProjectionResult<Handles extends Record<string, any>, Context> =
   | Readonly<{ status: "rebound"; binding: ProjectionBinding<Handles, Context>; controller: BindingController; previousBindingDigest: string; previousRevoked: boolean }>
   | Readonly<{ status: "unrealized"; report: UnrealizedReport; previousBindingDigest: string; previousPreserved: boolean }>;
 
 export function rebindProjection<Selections extends ProjectionSelections, Context>(options: Readonly<{
   projection: Projection<Selections>; previousBinding: ProjectionBinding<any, Context>; previousController: BindingController;
-  nextInstallation: InteractionInstallation<Context>; admit: Admission<Context>; observation?: InvocationObserver<Context>; coordinate?: InvocationCoordinator<Context>;
+  nextInstallation: InteractionInstallation<Context>; admit: Admission<Context>; isRevoked?: (context: Context) => boolean; observation?: InvocationObserver<Context>; coordinate?: InvocationCoordinator<Context>;
 }>): RebindProjectionResult<Projection<Selections>["handles"], Context> {
-  const { projection, previousBinding, previousController, nextInstallation, admit, observation, coordinate } = options;
+  const { projection, previousBinding, previousController, nextInstallation, admit, isRevoked, observation, coordinate } = options;
   const previousBindingDigest = previousBinding.manifest.bindingDigest;
-  const next = bindProjection(projection, nextInstallation, { admit, observation, coordinate });
+  const next = bindProjection(projection, nextInstallation, { admit, isRevoked, observation, coordinate });
   if (next.status === "unrealized") return Object.freeze({ status: "unrealized", report: next.report, previousBindingDigest, previousPreserved: !previousController.revoked });
   const previousRevoked = previousController.revoke();
   return Object.freeze({ status: "rebound", binding: next.binding, controller: next.controller, previousBindingDigest, previousRevoked });
@@ -41,7 +41,7 @@ export function createBindingSlot<Handles extends Record<string, any>, Context>(
   const slot: BindingSlot<Handles, Context> = {
     get current() { return activeBinding; }, get projection() { return activeProjection; }, get manifest() { return activeBinding.manifest; }, get revoked() { return activeController.revoked; },
     revoke() { return activeController.revoke(); },
-    subscribe(listener) { if (typeof listener !== "function") return failHost("INVALID_INSTALLATION", "BindingSlot.subscribe", "listener must be a function"); listeners.add(listener); return () => listeners.delete(listener); },
+    subscribe(listener) { if (typeof listener !== "function") throw new HostError("INVALID_INSTALLATION", "BindingSlot.subscribe", "listener must be a function"); listeners.add(listener); return () => listeners.delete(listener); },
     rebind(installation, options) { return slot.rebindProjection(activeProjection, installation, options); },
     rebindProjection(nextProjection, installation, options) {
       const previousBindingDigest = activeBinding.manifest.bindingDigest;

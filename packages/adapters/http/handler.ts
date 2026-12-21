@@ -3,15 +3,23 @@ import type {
   ProjectedInteractionHandle,
   ProjectionBinding,
 } from "@foxworth/boundary";
-import { createCheckedHandoff } from "@foxworth/boundary/handoff";
-import { AdapterError } from "@foxworth/boundary/handoff";
 import {
+  AdapterError,
+  DEFAULT_HANDOFF_LIMITS,
+  HandoffError,
   compileExposure,
-  invokePreparedInteraction,
-  prepareExposedInteraction,
+  createCheckedHandoff,
+  createHandoffInvocation,
   faultResult,
+  guardRawWireBytes,
+  guardUntrustedPayload,
+  invokePreparedInteraction,
   sanitizedInternalResult,
   statusForRemoteResult,
+  validateHandoffLimits,
+  type HandoffDiagnosticCode,
+  type HandoffInvocation,
+  type HandoffLimits,
   type InteractionHasInput,
   type InteractionInput,
   type RemoteCallResult,
@@ -87,8 +95,8 @@ function requestFailure(path: string, message: string): AdapterError {
   return error;
 }
 
-function fail(path: string, message: string): never {
-  throw new AdapterError("INVALID_DECLARATION", path, message);
+function declarationError(path: string, message: string): AdapterError {
+  return new AdapterError("INVALID_DECLARATION", path, message);
 }
 
 function pathPattern(path: string): {
@@ -96,20 +104,20 @@ function pathPattern(path: string): {
   readonly parameters: readonly string[];
 } {
   if (!path.startsWith("/") || path.includes("?") || path.includes("#")) {
-    fail("route.path", "route paths must be absolute pathnames without query or fragment");
+    throw declarationError("route.path", "route paths must be absolute pathnames without query or fragment");
   }
   const parameters: string[] = [];
   const pieces = path.split("/").filter(Boolean).map((segment) => {
     if (segment.startsWith("{") && segment.endsWith("}")) {
       const name = segment.slice(1, -1);
       if (!PATH_SEGMENT.test(name) || parameters.includes(name)) {
-        fail("route.path", `invalid or duplicate route parameter: ${name}`);
+        throw declarationError("route.path", `invalid or duplicate route parameter: ${name}`);
       }
       parameters.push(name);
       return "([^/]+)";
     }
     if (segment.includes("{") || segment.includes("}")) {
-      fail("route.path", "route parameters must occupy a complete path segment");
+      throw declarationError("route.path", "route parameters must occupy a complete path segment");
     }
     return segment.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   });
@@ -127,14 +135,14 @@ export function route<Handle extends AnyProjectedInteractionHandle>(
   const mode = modeForHandle(handle, options.mode, "route.mode");
   const method = options.method?.toUpperCase() as HttpMethod;
   if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) {
-    fail("route.method", `unsupported HTTP method: ${String(options.method)}`);
+    throw declarationError("route.method", `unsupported HTTP method: ${String(options.method)}`);
   }
   const parsedPath = pathPattern(options.path);
   if (handle.inputArity === 0 && parsedPath.parameters.length > 0) {
-    fail("route.path", `${handle.interactionId} takes no input and cannot bind path parameters`);
+    throw declarationError("route.path", `${handle.interactionId} takes no input and cannot bind path parameters`);
   }
   if (handle.inputArity === 0 && options.input !== undefined) {
-    fail("route.input", `${handle.interactionId} takes no input and cannot declare an input mapping`);
+    throw declarationError("route.input", `${handle.interactionId} takes no input and cannot declare an input mapping`);
   }
   if (
     options.successStatus !== undefined &&
@@ -144,10 +152,10 @@ export function route<Handle extends AnyProjectedInteractionHandle>(
       options.successStatus === 204 ||
       options.successStatus === 205)
   ) {
-    fail("route.successStatus", "successStatus must be a body-bearing 2xx integer");
+    throw declarationError("route.successStatus", "successStatus must be a body-bearing 2xx integer");
   }
   if (options.input !== undefined && typeof options.input !== "function") {
-    fail("route.input", "input must be a function");
+    throw declarationError("route.input", "input must be a function");
   }
   const headers = Object.freeze({ ...options.headers });
   const declaration = Object.freeze({
@@ -181,9 +189,45 @@ function queryObject(url: URL): Readonly<Record<string, string | readonly string
   return Object.freeze(values);
 }
 
-async function requestBody(request: Request): Promise<unknown> {
+const BOUNDS_ERROR_CODES = new Set<HandoffDiagnosticCode>([
+  "PAYLOAD_TOO_LARGE",
+  "PAYLOAD_TOO_DEEP",
+  "PAYLOAD_CONTAINER_TOO_WIDE",
+  "PAYLOAD_STRING_TOO_LONG",
+  "PAYLOAD_TOO_MANY_NODES",
+]);
+
+function declaredContentLength(request: Request): number | undefined {
+  const raw = request.headers.get("content-length");
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+function manifestSafeLimits(limits: HandoffLimits): HandoffLimits {
+  return Object.freeze({
+    maxPayloadBytes: Math.max(DEFAULT_HANDOFF_LIMITS.maxPayloadBytes, limits.maxPayloadBytes),
+    maxJsonDepth: Math.max(DEFAULT_HANDOFF_LIMITS.maxJsonDepth, limits.maxJsonDepth),
+    maxContainerEntries: Math.max(DEFAULT_HANDOFF_LIMITS.maxContainerEntries, limits.maxContainerEntries),
+    maxStringLength: Math.max(DEFAULT_HANDOFF_LIMITS.maxStringLength, limits.maxStringLength),
+    maxTotalNodes: Math.max(DEFAULT_HANDOFF_LIMITS.maxTotalNodes, limits.maxTotalNodes),
+  });
+}
+
+async function requestBody(request: Request, limits: HandoffLimits): Promise<unknown> {
+  const declared = declaredContentLength(request);
+  if (declared !== undefined && declared > limits.maxPayloadBytes) {
+    throw new HandoffError(
+      "PAYLOAD_TOO_LARGE",
+      "request.body",
+      `wire payload exceeds maxPayloadBytes (${limits.maxPayloadBytes})`,
+    );
+  }
   const text = await request.text();
   if (!text) return {};
+  guardRawWireBytes(text, limits, "request.body");
   try {
     return JSON.parse(text) as unknown;
   } catch {
@@ -253,7 +297,7 @@ function compileRoutes(routes: readonly HttpRoute[]): readonly RouteRuntime[] {
   const seen = new Set<string>();
   return Object.freeze(routes.map((declaration, index) => {
     const runtime = routeRuntimes.get(declaration);
-    if (!runtime) fail(`routes[${index}]`, "routes must be created by route()");
+    if (!runtime) throw declarationError(`routes[${index}]`, "routes must be created by route()");
     const key = `${runtime.method} ${runtime.path}`;
     if (seen.has(key)) {
       throw new AdapterError("DUPLICATE_DECLARATION", `routes[${index}]`, `duplicate route: ${key}`);
@@ -267,6 +311,7 @@ export type CreateHttpHandlerOptions<Context> = Readonly<{
   binding: ProjectionBinding<any, Context>;
   context(request: Request): Context | Promise<Context>;
   routes: readonly HttpRoute[];
+  limits?: Partial<HandoffLimits>;
 }>;
 
 /** Build a Fetch-native adapter over one exact live Binding. */
@@ -274,10 +319,12 @@ export function createHttpHandler<Context>(
   options: CreateHttpHandlerOptions<Context>,
 ): HttpHandler {
   if (!options || typeof options.context !== "function") {
-    fail("createHttpHandler.context", "context must resolve one invocation-scoped host value");
+    throw declarationError("createHttpHandler.context", "context must resolve one invocation-scoped host value");
   }
+  const limits = validateHandoffLimits(options.limits);
+  const handoffLimits = options.limits === undefined ? undefined : manifestSafeLimits(limits);
   const routes = compileRoutes(options.routes);
-  const exposure = createCheckedHandoff(options.binding).then((handoff) =>
+  const exposure = createCheckedHandoff(options.binding, handoffLimits).then((handoff) =>
     compileExposure(handoff, routes.map((entry) => ({
       handle: entry.handle,
       mode: entry.mode,
@@ -328,20 +375,36 @@ export function createHttpHandler<Context>(
       params: matched.params,
       query: queryObject(url),
       body() {
-        return (bodyPromise ??= requestBody(request));
+        return (bodyPromise ??= requestBody(request, limits));
       },
     });
-    let prepared: Awaited<ReturnType<typeof prepareExposedInteraction>>;
+    let invocation: HandoffInvocation;
     let context: Context;
     try {
+      const input = await routeInput(matched.route, inputContext);
+      guardUntrustedPayload(input, limits, "request.body");
       context = await options.context(request);
-      prepared = await prepareExposedInteraction({
-        exposure: compiled,
-        handle: matched.route.handle,
-        mode: matched.route.mode,
-        input: await routeInput(matched.route, inputContext),
-      });
+      invocation = await createHandoffInvocation(
+        compiled.manifest,
+        exposed.binding.interactionId,
+        exposed.binding.mode,
+        input as HandoffInvocation["input"],
+        handoffLimits,
+      );
     } catch (error) {
+      if (error instanceof HandoffError && BOUNDS_ERROR_CODES.has(error.code)) {
+        const status = error.code === "PAYLOAD_TOO_LARGE" ? 413 : 400;
+        return json({
+          error: {
+            kind: "protocol",
+            code: error.code,
+            path: error.path,
+            message: error.code === "PAYLOAD_TOO_LARGE"
+              ? "The request payload exceeds the configured Handoff byte limit."
+              : "The request payload exceeds the configured Handoff structural limits.",
+          },
+        }, status, matched.route.headers);
+      }
       const issue = error instanceof AdapterError
         ? requestFailures.get(error)
         : undefined;
@@ -352,9 +415,9 @@ export function createHttpHandler<Context>(
     }
     let result: RemoteCallResult;
     try {
-      result = await invokePreparedInteraction(compiled, prepared.invocation, context);
+      result = await invokePreparedInteraction(compiled, invocation, context);
     } catch {
-      result = sanitizedInternalResult(compiled, prepared.exposed);
+      result = sanitizedInternalResult(compiled, exposed);
     }
     const status =
       result.result.kind === "returned" || result.result.kind === "proposed"

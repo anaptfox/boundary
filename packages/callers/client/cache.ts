@@ -440,9 +440,9 @@ export async function invalidateReadsForChange(
   scope?: InteractionCacheScope,
   input?: JsonValue,
 ): Promise<void> {
-  const changeFootprints = await footprintsFor(client);
   const changeInteractionId = change.interactionId;
   const normalizedInput = input === undefined ? undefined : normalizeJson(input, `${changeInteractionId}.input`);
+  const changeFootprints = await footprintsFor(client);
   if (!changeFootprints.has(changeInteractionId)) {
     console.warn(
       `@foxworth/boundary/client: interaction "${changeInteractionId}" is not in this client's expected Program; no reads were invalidated for it`,

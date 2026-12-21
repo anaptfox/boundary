@@ -1,5 +1,6 @@
 import { isInteractionId, isSha256Digest, jsonEquals } from "@foxworth/boundary/program";
 import { controlError } from "./errors";
+import { validateReceiptChainFields } from "./receipt-chain-fields";
 import {
   isObject,
   projectionSourceSnapshot,
@@ -115,6 +116,9 @@ const RECEIPT_RECORD_FIELDS = Object.freeze([
   "output",
   "evidence",
   "completedAt",
+  "sequence",
+  "prevReceiptDigest",
+  "receiptDigest",
 ] as const);
 const RECEIPT_RECORD_FIELD_SET = new Set<string>(RECEIPT_RECORD_FIELDS);
 const RECEIPT_REQUIRED_FIELDS = Object.freeze([
@@ -488,18 +492,11 @@ export function snapshotReceiptRecord(
     }
   }
   if (!isInteractionId(receipt["interactionId"])) {
-    throw controlError(
-      "CONTROL_INVALID_RECORD",
-      `${path}.interactionId`,
-      "receipt interactionId is invalid",
-    );
+    throw controlError("CONTROL_INVALID_RECORD", `${path}.interactionId`, "receipt interactionId is invalid");
   }
   if (!Number.isFinite(receipt["completedAt"])) {
-    throw controlError(
-      "CONTROL_INVALID_RECORD",
-      `${path}.completedAt`,
-      "receipt completedAt must be finite",
-    );
+    throw controlError("CONTROL_INVALID_RECORD", `${path}.completedAt`, "receipt completedAt must be finite");
   }
+  validateReceiptChainFields(receipt, path);
   return receipt as ReceiptRecord;
 }

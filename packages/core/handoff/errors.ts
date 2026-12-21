@@ -3,6 +3,12 @@ import type { HandoffValidationIssue } from "./types";
 
 export type HandoffDiagnosticCode =
   | "INVALID_MANIFEST"
+  | "INVALID_HANDOFF_LIMITS"
+  | "PAYLOAD_TOO_LARGE"
+  | "PAYLOAD_TOO_DEEP"
+  | "PAYLOAD_CONTAINER_TOO_WIDE"
+  | "PAYLOAD_STRING_TOO_LONG"
+  | "PAYLOAD_TOO_MANY_NODES"
   | "UNSUPPORTED_VERSION"
   | "INVALID_INVOCATION"
   | "STALE_BINDING"
@@ -17,6 +23,8 @@ export type HandoffDiagnosticCode =
 export class HandoffError extends BoundaryErrorBase {
   declare readonly code: HandoffDiagnosticCode;
   readonly issues?: readonly HandoffValidationIssue[];
+  /** Zero-payload redacted path (`$.<additional>` / `[*]`) safe for telemetry facts. */
+  readonly sanitizedPath?: string;
 
   constructor(
     code: HandoffDiagnosticCode,
@@ -25,10 +33,14 @@ export class HandoffError extends BoundaryErrorBase {
     options: Readonly<{
       cause?: unknown;
       issues?: readonly HandoffValidationIssue[];
+      sanitizedPath?: string;
     }> = {},
   ) {
     super(code, path, message, options);
     this.name = "HandoffError";
+    if (options.sanitizedPath !== undefined) {
+      this.sanitizedPath = options.sanitizedPath;
+    }
     if (options.issues !== undefined) {
       this.issues = Object.freeze(
         options.issues.map((issue) =>
@@ -39,25 +51,10 @@ export class HandoffError extends BoundaryErrorBase {
   }
 }
 
-export function failHandoffWithIssues(
-  code: HandoffDiagnosticCode,
-  path: string,
-  message: string,
-  issues: readonly HandoffValidationIssue[],
-): never {
-  throw new HandoffError(code, path, message, { issues });
+export function manifestError(path: string, message: string, cause?: unknown): HandoffError {
+  return new HandoffError("INVALID_MANIFEST", path, message, { cause });
 }
 
-export function failHandoff(
-  code: HandoffDiagnosticCode,
-  path: string,
-  message: string,
-  cause?: unknown,
-): never {
-  throw new HandoffError(
-    code,
-    path,
-    message,
-    cause === undefined ? {} : { cause },
-  );
+export function outcomeError(path: string, message: string): HandoffError {
+  return new HandoffError("INVALID_OUTCOME", path, message);
 }
