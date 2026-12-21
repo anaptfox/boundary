@@ -397,3 +397,40 @@ fn http_transport_preserves_protocol_rejections_and_issues_and_maps_internal_500
     assert_eq!(err.certainty(), InvocationCertainty::Unknown);
     handle.join().expect("server thread completes");
 }
+
+#[test]
+fn invocation_certainty_matches_shared_http_classification() {
+    let vector: Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/v1/http-framing.json"
+    ))
+    .expect("http-framing vector parses");
+    let cases = vector["rejections"]["clientClassification"]["cases"]
+        .as_array()
+        .expect("classification cases");
+    let digest = format!("sha256:{}", "d".repeat(64));
+    for case in cases {
+        let name = case["name"].as_str().expect("case name");
+        let status = u16::try_from(case["status"].as_u64().expect("status")).expect("u16 status");
+        let body = case["body"].as_str().expect("body").as_bytes().to_vec();
+        let (base, handle) = serve_once(move |_req| (status, Vec::new(), body));
+        let transport = Transport::Http {
+            url: format!("{base}/boundary/v1"),
+        };
+        let invocation =
+            serde_json::from_value(invocation_json(&digest)).expect("build invocation");
+        let err = invoke_transport_sync(&transport, invocation).expect_err("not an outcome");
+        handle.join().expect("server thread completes");
+        match case["expected"].as_str().expect("classification") {
+            "not-started" => {
+                assert_eq!(err.certainty(), InvocationCertainty::NotStarted, "{name}");
+                let HandoffTransportError::Rejected(rej) = err else {
+                    unreachable!("{name}: expected a protocol rejection");
+                };
+                assert_eq!(rej.code(), case["code"], "{name}");
+                assert_eq!(rej.path(), case["path"], "{name}");
+            }
+            "unknown" => assert_eq!(err.certainty(), InvocationCertainty::Unknown, "{name}"),
+            _ => unreachable!("invalid classification"),
+        }
+    }
+}

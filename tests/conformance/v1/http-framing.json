@@ -129,6 +129,180 @@
       "codePrefixes": ["STALE_"],
       "codes": ["INTERACTION_NOT_EXPOSED", "MODE_NOT_EXPOSED"],
       "otherwise": 400
+    },
+    "clientClassification": {
+      "$comment": "How a client classifies an invoke response whose body is not a valid outcome envelope. It is not-started only when the status is in notStartedStatuses and the body is an error object with kind protocol and string code and path; message and issues do not matter. Everything else is unknown: the effect may have started. `body` is the exact response text, so non-JSON bodies are representable. When expected is not-started, code and path are what the client reports.",
+      "notStartedStatuses": [
+        400,
+        401,
+        403,
+        404,
+        409,
+        413,
+        429
+      ],
+      "cases": [
+        {
+          "name": "invalid-request-400",
+          "status": 400,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"INVALID_REQUEST\",\"path\":\"invocation.input\",\"message\":\"The version 1 Handoff invocation was rejected.\"}}",
+          "expected": "not-started",
+          "code": "INVALID_REQUEST",
+          "path": "invocation.input"
+        },
+        {
+          "name": "unauthenticated-401",
+          "status": 401,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"GRANT_EXPIRED\",\"path\":\"request.headers.authorization\",\"message\":\"refused at the door\"}}",
+          "expected": "not-started",
+          "code": "GRANT_EXPIRED",
+          "path": "request.headers.authorization"
+        },
+        {
+          "name": "forbidden-403",
+          "status": 403,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"GRANT_REVOKED\",\"path\":\"request.headers.authorization\",\"message\":\"refused at the door\"}}",
+          "expected": "not-started",
+          "code": "GRANT_REVOKED",
+          "path": "request.headers.authorization"
+        },
+        {
+          "name": "stale-binding-409",
+          "status": 409,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"STALE_BINDING\",\"path\":\"invocation.bindingDigest\",\"message\":\"The version 1 Handoff invocation was rejected.\"}}",
+          "expected": "not-started",
+          "code": "STALE_BINDING",
+          "path": "invocation.bindingDigest"
+        },
+        {
+          "name": "rate-limited-429",
+          "status": 429,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"RATE_LIMITED\",\"path\":\"request\",\"message\":\"slow down\"}}",
+          "expected": "not-started",
+          "code": "RATE_LIMITED",
+          "path": "request"
+        },
+        {
+          "name": "protocol-without-message-403",
+          "status": 403,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"GRANT_REVOKED\",\"path\":\"request\"}}",
+          "expected": "not-started",
+          "code": "GRANT_REVOKED",
+          "path": "request"
+        },
+        {
+          "name": "protocol-on-500",
+          "status": 500,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"REMOTE_EXECUTION_FAILED\",\"path\":\"protocol\",\"message\":\"failed\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "internal-on-500",
+          "status": 500,
+          "body": "{\"error\":{\"kind\":\"internal\",\"code\":\"REMOTE_EXECUTION_FAILED\",\"message\":\"The interaction could not be completed.\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "protocol-on-502",
+          "status": 502,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"BAD_GATEWAY\",\"path\":\"request\",\"message\":\"upstream failed\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "protocol-on-503",
+          "status": 503,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"UNAVAILABLE\",\"path\":\"request\",\"message\":\"unavailable\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "route-not-found-404",
+          "status": 404,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"ROUTE_NOT_FOUND\",\"path\":\"request.url\",\"message\":\"No version 1 protocol route matched.\"}}",
+          "expected": "not-started",
+          "code": "ROUTE_NOT_FOUND",
+          "path": "request.url"
+        },
+        {
+          "name": "protocol-on-422",
+          "status": 422,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"UNPROCESSABLE\",\"path\":\"request\",\"message\":\"x\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "internal-on-403",
+          "status": 403,
+          "body": "{\"error\":{\"kind\":\"internal\",\"code\":\"REMOTE_EXECUTION_FAILED\",\"message\":\"x\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "missing-path-401",
+          "status": 401,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"GRANT_EXPIRED\",\"message\":\"x\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "null-path-400",
+          "status": 400,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":\"INVALID_REQUEST\",\"path\":null,\"message\":\"x\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "missing-code-403",
+          "status": 403,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"path\":\"request\",\"message\":\"x\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "numeric-code-409",
+          "status": 409,
+          "body": "{\"error\":{\"kind\":\"protocol\",\"code\":409,\"path\":\"request\",\"message\":\"x\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "not-an-error-envelope-429",
+          "status": 429,
+          "body": "{\"message\":\"slow down\"}",
+          "expected": "unknown"
+        },
+        {
+          "name": "plain-text-401",
+          "status": 401,
+          "body": "Unauthorized",
+          "expected": "unknown"
+        },
+        {
+          "name": "html-403",
+          "status": 403,
+          "body": "<html>forbidden</html>",
+          "expected": "unknown"
+        },
+        {
+          "name": "empty-body-429",
+          "status": 429,
+          "body": "",
+          "expected": "unknown"
+        },
+        {
+          "name": "protocol-413-PAYLOAD_TOO_LARGE",
+          "status": 413,
+          "body": "{\"error\": {\"kind\": \"protocol\", \"code\": \"PAYLOAD_TOO_LARGE\", \"path\": \"request.body\"}}",
+          "expected": "not-started",
+          "code": "PAYLOAD_TOO_LARGE",
+          "path": "request.body"
+        },
+        {
+          "name": "protocol-401-",
+          "status": 401,
+          "body": "{\"error\": {\"kind\": \"protocol\", \"code\": \"\", \"path\": \"request\"}}",
+          "expected": "unknown"
+        },
+        {
+          "name": "protocol-403-DENIED",
+          "status": 403,
+          "body": "{\"error\": {\"kind\": \"protocol\", \"code\": \"DENIED\", \"path\": \"\"}}",
+          "expected": "unknown"
+        }
+      ]
     }
   }
 }

@@ -222,8 +222,8 @@ pub fn invoke(
 fn reject_or_unrecognized(address: &str, response: &HttpResponse) -> ClientError {
     match serde_json::from_slice::<Rejection>(&response.body) {
         Ok(rejection)
-            if (matches!(rejection.error.kind, RejectionKind::Protocol)
-                && matches!(response.status, 400 | 404 | 409 | 413))
+            if (rejection.to_protocol_rejection().is_some()
+                && matches!(response.status, 400 | 401 | 403 | 404 | 409 | 413 | 429))
                 || (matches!(rejection.error.kind, RejectionKind::Internal)
                     && response.status == 500) =>
         {

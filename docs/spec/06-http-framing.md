@@ -109,7 +109,14 @@ Native exception text, stack traces, and host internals MUST NOT cross.
 A recognized pre-dispatch protocol rejection MUST use `409` when its code
 indicates pin or surface staleness (`STALE_*`, `INTERACTION_NOT_EXPOSED`, or
 `MODE_NOT_EXPOSED`), `413` when `PAYLOAD_TOO_LARGE`, `404` when
-`ROUTE_NOT_FOUND`, and `400` otherwise. This `400 | 409` status mapping is
+`ROUTE_NOT_FOUND`, and `400` otherwise. An HTTP admission layer MAY instead refuse
+before dispatch with `401`, `403`, or `429` and a protocol diagnostic.
+
+Clients MUST recognize a valid outcome first. In the absence of an outcome,
+only a protocol diagnostic with nonempty string code and path on `400`,
+`401`, `403`, `404`, `409`, `413`, or `429` proves dispatch did not start.
+Display text is optional for classification. Status alone, internal failures,
+and other statuses leave execution certainty unknown. This status mapping is
 strictly an HTTP framing projection of the transport-neutral protocol rejections
 specified in [section 4](./04-projections-handoffs-and-conformance.md#protocol-rejections);
 non-HTTP transports carry the structured rejection (`code`, `path`, optional

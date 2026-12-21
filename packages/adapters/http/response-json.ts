@@ -8,7 +8,8 @@ import {
 } from "@foxworth/boundary/handoff";
 
 function isProtocolRejectionHttpStatus(status: number): status is ProtocolRejectionHttpStatus {
-  return status === 400 || status === 404 || status === 409 || status === 413;
+  return status === 400 || status === 401 || status === 403 || status === 404 ||
+    status === 409 || status === 413 || status === 429;
 }
 
 function parseIssues(raw: unknown): readonly HandoffValidationIssue[] | undefined {

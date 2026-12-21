@@ -176,7 +176,8 @@ pub struct RejectionBody {
     /// Optional portable evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<RejectionIssue>,
-    /// Human-facing summary.
+    /// Human-facing summary. Classification does not require display text.
+    #[serde(default)]
     pub message: String,
 }
 

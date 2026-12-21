@@ -51,7 +51,7 @@ export type ProtocolRejectionCode =
   | "ROUTE_NOT_FOUND"
   | (string & {});
 
-export type ProtocolRejectionHttpStatus = 400 | 404 | 409 | 413;
+export type ProtocolRejectionHttpStatus = 400 | 401 | 403 | 404 | 409 | 413 | 429;
 
 export type RemoteProtocolRejectionOptions = Readonly<{
   code: ProtocolRejectionCode;

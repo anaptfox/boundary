@@ -112,6 +112,12 @@ Installation identity, expected and actual Programs and contracts, exact mode,
 arity, and `RealizationId`. It sends only version 1 invocations and validates
 that every version 1 outcome echoes those pins.
 
+For HTTP invocation, a protocol refusal on 401, 403, or 429 can prove
+dispatch never began. The client preserves the diagnostic code, path and
+HTTP status in `RemoteProtocolRejection`. A bare status or HTML login page
+leaves certainty unknown. See [HTTP framing](../spec/06-http-framing.md)
+for the full classification rule.
+
 A changed deployment, Installation, realization, Projection, or Binding
 requires an explicit new handshake. The client never silently follows a newer
 manifest. It rejects every other wire version; there is no dual-stack client or

@@ -25,7 +25,8 @@ import {
   installInteractions,
   projectInteractions,
 } from "@foxworth/boundary";
-import { createProtocolHandler } from "@foxworth/boundary/http";
+import { createProjectionClient } from "@foxworth/boundary/client";
+import { createProtocolHandler, fetchTransport } from "@foxworth/boundary/http";
 import { statusForRemoteResult } from "@foxworth/boundary/handoff";
 import { portableSchema } from "@foxworth/boundary/program";
 import type { HandoffOutcome } from "@foxworth/boundary/handoff";
@@ -42,6 +43,15 @@ type RejectionCase = {
   readonly kind: string;
   readonly code: string;
   readonly path: string | null;
+};
+
+type ClassificationCase = {
+  readonly name: string;
+  readonly status: number;
+  readonly body: string;
+  readonly expected: "not-started" | "unknown";
+  readonly code?: string;
+  readonly path?: string;
 };
 
 type Vector = {
@@ -63,6 +73,10 @@ type Vector = {
   readonly statusForOutcome: readonly StatusCase[];
   readonly rejections: {
     readonly cases: readonly RejectionCase[];
+    readonly clientClassification: {
+      readonly notStartedStatuses: readonly number[];
+      readonly cases: readonly ClassificationCase[];
+    };
     readonly conflictStatusRule: {
       readonly status: number;
       readonly codePrefixes: readonly string[];
@@ -144,7 +158,7 @@ async function fixture(options: { readonly admit?: boolean } = {}) {
     context: () => {},
     path: BASE,
   });
-  return { handler, binding: bound.binding };
+  return { handler, binding: bound.binding, projection };
 }
 
 function url(suffix: string): string {
@@ -372,4 +386,48 @@ describe("HTTP framing — status mapping is exhaustive", () => {
       ]),
     );
   });
+});
+
+describe("HTTP framing — client classification of rejections", () => {
+  const classification = vector.rejections.clientClassification;
+
+  it("proves not-started only on the reviewed refusal statuses", () => {
+    expect(classification.notStartedStatuses).toEqual([400, 401, 403, 404, 409, 413, 429]);
+    const proving = new Set(
+      classification.cases
+        .filter((entry) => entry.expected === "not-started")
+        .map((entry) => entry.status),
+    );
+    expect([...proving].sort()).toEqual(classification.notStartedStatuses);
+  });
+
+  for (const entry of classification.cases) {
+    it(`classifies ${entry.name} as ${entry.expected}`, async () => {
+      const { handler, projection } = await fixture();
+      const client = createProjectionClient(fetchTransport({
+        baseUrl: `https://host.invalid${BASE}`,
+        fetch: async (input, init) => String(input).endsWith(vector.routes.invoke.suffix)
+          ? new Response(entry.body, {
+              status: entry.status,
+              headers: { "content-type": vector.contentType.response },
+            })
+          : handler(new Request(input, init)),
+      }));
+      const call = client.call(projection.handles.echo, { text: "x" });
+      if (entry.expected === "not-started") {
+        await expect(call).rejects.toMatchObject({
+          name: "RemoteProtocolRejection",
+          certainty: "not-started",
+          httpStatus: entry.status,
+          code: entry.code,
+          path: entry.path,
+        });
+      } else {
+        await expect(call).rejects.toMatchObject({
+          code: "REMOTE_INVOCATION_FAILED",
+          certainty: "unknown",
+        });
+      }
+    });
+  }
 });
