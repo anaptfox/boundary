@@ -66,6 +66,10 @@ export function createCandidate({ cleanupPath }) {
 `;
 
 async function writeFixture(value) {
+  // Vite throttles changes to the same path for 50 ms. A fast HTTP
+  // observation can finish inside that window. Give each generation its
+  // own polling interval before writing the next candidate.
+  if (server) await new Promise((resolve) => setTimeout(resolve, 100));
   await writeFile(entryPath, value, "utf8");
   await writeFrontendEdit();
 }
