@@ -1,7 +1,7 @@
 /** Ordinary application state and rules; no Boundary runtime or dispatcher. */
 export type ReviewActor = Readonly<{
   id: string;
-  kind: "editor" | "script" | "assistant";
+  kind: "editor" | "contributor" | "script" | "assistant";
 }>;
 type Suggestion = { id: string; text: string; basedOnRevision: number };
 

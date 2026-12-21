@@ -1,20 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   createDocumentReviewExample,
   createQuickHostExample,
 } from "../../examples/snippets/typescript/document-review";
 
 describe("document review README example", () => {
-  it("runs the quick createHost hero example with typed outcomes", async () => {
+  it("keeps a suggestion separate until an editor accepts it", async () => {
     const quick = createQuickHostExample();
-    expect(await quick.runQuickReview()).toEqual({ text: "Launch on Tuesday.", revision: 1 });
+    expectTypeOf(quick.host.callers.contributor).not.toHaveProperty("accept");
+    expect(quick.host.callers.contributor).not.toHaveProperty("accept");
+    expect(await quick.runQuickReview()).toEqual({
+      contributorAttempt: "denied",
+      beforeAcceptance: { text: "Launch on Friday.", revision: 0 },
+      afterAcceptance: { text: "Launch on Tuesday.", revision: 1 },
+    });
     expect(quick.application.dispatches).toEqual(["read", "suggest", "accept"]);
-    expect("accept" in quick.host.callers.assistant).toBe(false);
-    const denied = await quick.host.tryCallers.editor.accept(
-      { suggestionId: "s1" },
-      quick.assistantActor,
-    );
-    expect(denied.kind).toBe("denied");
+    expect(quick.application.store.read()).toEqual({ text: "Launch on Tuesday.", revision: 1 });
   });
 
   it("runs the CLI, assistant, and editor story against one document", async () => {

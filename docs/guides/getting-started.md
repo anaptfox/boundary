@@ -25,7 +25,7 @@ pnpm exec vitest run --config config/vitest.config.ts tests/typescript/thumbnail
 
 ## 1. Declare what making a thumbnail promises
 
-Start by lifting the contract out of the renderer. Notice we use Boundary's built-in zero-dependency `b` schema builder—no Zod required *(though `z.strictObject(...)` works directly too)*:
+Declare the contract independently of the renderer. This example uses Boundary's built-in `b` schema builder. For Zod schemas, [register the optional adapter](./portable-schemas.md).
 
 <!-- snippet:examples/snippets/typescript/thumbnail.ts#imports -->
 ```ts
@@ -315,7 +315,7 @@ application: [ inspectImage, makeThumbnail, deleteImage ]
 agent:       [ inspectImage, makeThumbnail              ]
 ```
 
-`deleteImage` does not exist on the agent's surface, and calling with `{ kind: "screen" }` fails admission before dispatch. To expose that exact Binding to an LLM as tools, connect it to the [MCP or WebMCP adapter](../reference/adapters.md).
+`deleteImage` does not exist on the agent's surface, and calling with `{ kind: "screen" }` fails admission before dispatch. To present its actions as browser tools, use [WebMCP](../../examples/snippets/typescript/webmcp-adapter.ts). To serve them over MCP from TypeScript, use [Harness](../reference/adapters.md#typescript-mcp-serving).
 
 ---
 

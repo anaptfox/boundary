@@ -149,11 +149,16 @@ each Binding, context resolver, path, and tool list. `fetchTransport.invoke`
 accepts optional per-call `headers` so a page can stamp claims without putting
 them in the invocation body.
 
-## MCP — `@foxworth/harness/mcp`
+## TypeScript MCP serving
 
-Import the low-level bindings from Harness. Verify discovery, denial, cancellation and shutdown before switching hosts.
-Use one Boundary instance across both packages. Browser WebMCP remains
-a separate `@foxworth/boundary/webmcp` integration.
+For a TypeScript MCP server, pass a Boundary Binding to `@foxworth/harness/mcp`.
+Use `createMcpHandler` to present the selected tools. For a Harness server with
+scoped grants and optional progressive discovery, use `createHarnessMcpHandler`.
+Keep the [same Boundary instance](../guides/local-consumers.md#single-instance-peerdependencies-hygiene)
+in the application and Harness. Test discovery, denial, cancellation and shutdown.
+
+Browser tools use `@foxworth/boundary/webmcp` directly. For a native Rust
+stdio server, see [`boundary-mcp`](../../crates/boundary-mcp/README.md).
 
 ## WebMCP — `@foxworth/boundary/webmcp`
 

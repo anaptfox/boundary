@@ -20,9 +20,15 @@ identifiers and execution rules. `@foxworth/boundary/reach` locates a Binding;
 
 The browser [interaction inspector](../docs/guides/interaction-inspector.md) displays a selected Binding and invokes through a host-owned transport.
 
-Install the SDK once. The Host root requires Zod; the portable `/program`
-subpath does not. React, framework and Electron runtimes are optional peers.
-Use Harness for MCP and Float for Automerge.
+Use one SDK instance across your application and libraries. The built-in
+`b.*` schemas and `portableSchema` run without optional peers. For Zod,
+install `zod` and pass `schemas: [zodSchemaAdapter]` to `createHost` or
+`compileInteractions`. Import the adapter from `@foxworth/boundary/program/zod`.
+React, framework and Electron integrations load their peers on demand.
+
+Boundary includes browser WebMCP. TypeScript MCP servers use
+`@foxworth/harness/mcp`. Float applications can read Automerge snapshots
+through `@foxworth/float/automerge`.
 
 Each module is one folder of source files; there is no per-module `src/`.
 Host's request-contribution seam is package-private under `core/host`.

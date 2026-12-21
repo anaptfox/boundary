@@ -24,7 +24,8 @@ projections need independent management or request mode is required. The
 [in-memory scene example](../guides/concise-authoring.md) demonstrates its
 current local behavior and persistence limits.
 
-MCP hosts use `@foxworth/harness/mcp`.
+[TypeScript MCP servers](../reference/adapters.md#typescript-mcp-serving) use
+`@foxworth/harness/mcp`. Browser WebMCP and the native Rust MCP server remain in Boundary.
 
 Program, Handoff, and Control are also available as core subpaths.
 Adapters cover HTTP, WebMCP, React, tRPC, Vite, Next, Hono, Cloudflare, and

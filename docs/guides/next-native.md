@@ -7,10 +7,10 @@ description: "Call a pinned Binding from a Next Server Action without turning a 
 
 `@foxworth/boundary/frameworks/next` has two separate jobs.
 
-`createProjectionHandlers(handler)` remains the App Router route-export helper
-for an explicit HTTP boundary. It is suitable for browser, MCP, and other
-network callers. It does not turn an HTTP route into the server-side API for
-your own page or form.
+`createProjectionHandlers(handler)` exports the HTTP handler you supply as
+App Router routes. For a TypeScript MCP endpoint, build the handler with
+[Harness](../reference/adapters.md#typescript-mcp-serving). The document
+workspace uses Boundary HTTP for browser calls.
 
 `createNextServerCaller` is the server-side alternative. It calls one existing,
 pinned `ProjectionBinding` directly, with host-authenticated context created for

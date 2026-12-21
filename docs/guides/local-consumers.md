@@ -10,12 +10,23 @@ examples use source for development; a sibling project should use a packed
 snapshot to exercise the same exports, JavaScript, declarations, and assets
 that publishing will deliver.
 
-From this checkout, using its pinned Node and pnpm versions:
+Start from a checkout pinned to the commit your project uses. Install `just`
+and use the Node and pnpm versions pinned by Boundary. Set `BOUNDARY_COMMIT`
+to the full commit SHA and run the following from your project root. Keep the
+build checkout out of version control.
 
 ```console
-just pack
+(
+  set -e
+  git clone https://github.com/anaptfox/boundary.git .vendor/boundary
+  cd .vendor/boundary
+  git checkout --detach "${BOUNDARY_COMMIT:?Set BOUNDARY_COMMIT to the full SHA}"
+  pnpm install --frozen-lockfile
+  just pack
+)
 ```
 
+If you already have the checkout, run the install and pack commands there.
 This builds `dist/boundary/` and prints the tarball path, adjacent receipt,
 tarball SHA-256, and content digest. Record those identities, the source commit,
 and whether the worktree is dirty. A dirty snapshot includes uncommitted work;
@@ -23,15 +34,17 @@ its commit alone does not identify its contents. Keep one build or packing
 invocation active per checkout.
 
 Copy the tarball and receipt into the consuming project's own vendor directory.
-Replace `<VERSION>` and `<SHA256_HEX>` below with the reported package version
-and the full tarball SHA-256 without its `sha256:` prefix. Run these commands
-from the consumer, substituting the actual Boundary checkout path:
+Set `VERSION` to the reported package version and `SHA256_HEX` to the full
+tarball SHA-256 without its `sha256:` prefix. From the consumer root, use
+the checkout path from the previous step.
 
 ```console
-mkdir -p vendor/boundary/<SHA256_HEX>
-cp /path/to/boundary/dist/boundary/foxworth-boundary-<VERSION>.tgz vendor/boundary/<SHA256_HEX>/
-cp /path/to/boundary/dist/boundary/foxworth-boundary-<VERSION>.tgz.receipt.json vendor/boundary/<SHA256_HEX>/
-pnpm add "file:vendor/boundary/<SHA256_HEX>/foxworth-boundary-<VERSION>.tgz"
+archive="foxworth-boundary-${VERSION:?Set VERSION}.tgz"
+vendor="vendor/boundary/${SHA256_HEX:?Set SHA256_HEX}"
+pack=".vendor/boundary/dist/boundary"
+mkdir -p "$vendor"
+cp "$pack/$archive" "$pack/$archive.receipt.json" "$vendor/"
+pnpm add "file:$vendor/$archive"
 ```
 
 Use the consumer's existing package manager (`npm install` accepts the same
@@ -46,15 +59,6 @@ the ranges in the generated package manifest:
 | `/frameworks/hono`, `/frameworks/trpc`, `/frameworks/vite` | `hono`, `@trpc/server`, `vite`, respectively |
 | `/electron`, `/electron/ipc` | `electron` |
 
-Migrate TypeScript MCP imports to `@foxworth/harness/mcp` and Automerge
-snapshot reads to `@foxworth/float/automerge` before upgrading. For Yjs,
-use an application-owned snapshot helper.
-Keep the previous snapshot for any consumer still importing a retired path.
-
-TypeScript component hosts now import from `@foxworth/sigil-component`.
-Install its matching Jco peer and preserve the worker assets in that package.
-Use one Boundary instance across the host and component adapter.
-
 Keep each vendored digest directory unchanged. Refresh by packing again,
 copying the new snapshot, and installing its new relative path. Different bytes
 can have the same development version; version equality does not prove freshness.
@@ -62,14 +66,28 @@ Commit the selected vendor snapshot, receipt, manifest, and lockfile together
 according to the consumer's repository policy. Reinstalling then uses the
 consumer's retained snapshot without depending on this checkout.
 
+## Upgrading integrations
+
+Check imports before replacing a pinned archive. Keep consumers on their
+previous snapshot until they have migrated every retired TypeScript subpath.
+
+| Previous subpath | Where the integration lives now |
+| --- | --- |
+| `/mcp` | [Harness MCP serving](../reference/adapters.md#typescript-mcp-serving) via `@foxworth/harness/mcp`. Browser WebMCP remains in Boundary. |
+| `/automerge` | Float applications use `@foxworth/float/automerge`. Preserve the original document history and verify write preconditions. |
+| `/yjs` | The application owns Yjs snapshot handling. |
+| `/plugin` | [Sigil components](./plugins.md) via `@foxworth/sigil-component`. Install its matching Jco peer and preserve its worker assets. |
+
+Use a single Boundary instance across the application and its adapters.
+
 ## Verify the installed snapshot
 
-Run this in the consumer with its receipt path. It checks the archive and the
-installed package's actual file set and contents, and prints the resolved
-location and identities:
+Run this in the consumer with `vendor` and `archive` from the install step.
+It checks the archive and the installed package's actual files, then prints
+the resolved path and both digests.
 
 ```sh
-node --input-type=module - "vendor/boundary/<SHA256_HEX>/foxworth-boundary-<VERSION>.tgz.receipt.json" <<'NODE'
+node --input-type=module - "$vendor/$archive.receipt.json" <<'NODE'
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyPackReceipt, verifyContentManifest } from "@foxworth/boundary/artifact";
@@ -101,28 +119,27 @@ sibling package with zero runtime dependencies and a one-way peer dependency on
 `@foxworth/boundary`. It builds and packs independently so hosts that want zero
 telemetry never install it.
 
-From this checkout, after `just pack` has built and packed `@foxworth/boundary`,
-build and pack `@foxworth/boundary-telemetry` into its own staging directory and
-record its tarball SHA-256 digest:
+In the Boundary checkout, after `just pack`, build and pack
+`@foxworth/boundary-telemetry` into its own staging directory and record
+its tarball SHA-256 digest.
 
 ```console
 pnpm --dir telemetry exec tsdown
 mkdir -p dist/boundary-telemetry
 pnpm --dir telemetry pack --pack-destination ../dist/boundary-telemetry
-shasum -a 256 dist/boundary-telemetry/foxworth-boundary-telemetry-<VERSION>.tgz
+shasum -a 256 "dist/boundary-telemetry/foxworth-boundary-telemetry-$(node -p 'require("./telemetry/package.json").version').tgz"
 ```
 
-Vendor both snapshots into separate digest-addressed directories in the
-consuming project and install both local file specifiers together (keeping the
-matching `@foxworth/boundary` peer version):
+In the consuming project, use the same SDK variables as before. Set
+`TELEMETRY_SHA256_HEX` to the digest printed above. This snapshot requires
+a matching `@foxworth/boundary` version.
 
 ```console
-mkdir -p vendor/boundary-telemetry/<TELEMETRY_SHA256_HEX>
-cp /path/to/boundary/dist/boundary-telemetry/foxworth-boundary-telemetry-<VERSION>.tgz \
-  vendor/boundary-telemetry/<TELEMETRY_SHA256_HEX>/
-pnpm add \
-  "file:vendor/boundary/<SHA256_HEX>/foxworth-boundary-<VERSION>.tgz" \
-  "file:vendor/boundary-telemetry/<TELEMETRY_SHA256_HEX>/foxworth-boundary-telemetry-<VERSION>.tgz"
+telemetry="foxworth-boundary-telemetry-${VERSION:?Set VERSION}.tgz"
+target="vendor/boundary-telemetry/${TELEMETRY_SHA256_HEX:?Set TELEMETRY_SHA256_HEX}"
+mkdir -p "$target"
+cp ".vendor/boundary/dist/boundary-telemetry/$telemetry" "$target/"
+pnpm add "file:$vendor/$archive" "file:$target/$telemetry"
 ```
 
 When reporting a local consumer update that includes telemetry, report each

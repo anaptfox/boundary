@@ -5,7 +5,7 @@ description: "Slice a narrow surface for a new caller, bind it atomically, and c
 
 # Add another caller
 
-Adding a new caller—a CLI, a scheduled script, a browser UI, or an AI agent—should never mean redefining your application's actions. You reuse the existing compiled interactions and do three things: **slice the surface**, **bind it atomically**, and **supply authenticated context per call**.
+A nightly script needs just one of the editor's actions. Select it from the existing Program, bind it to the same handlers, and supply a trusted identity on each call. You can run the script in process before choosing a transport.
 
 *(The snippets below continue from [Build a thumbnail tool](./getting-started.md) and match [examples/snippets/typescript/thumbnail.ts](../../examples/snippets/typescript/thumbnail.ts).)*
 
@@ -65,10 +65,21 @@ const fromScript = () => caller.call(
 
 ## 3. Attach a transport or UI adapter
 
-- **In-process:** Use the typed Caller directly (`caller.call(...)`, `caller.direct.*`, or exhaustive `caller.try.*`).
-- **Over the network / across processes:** Pass the Binding to an adapter—`@foxworth/boundary/http`, `@foxworth/harness/mcp`, `@foxworth/boundary/webmcp`, `@foxworth/boundary/electron`, or your own transport over `@foxworth/boundary/handoff`.
+The script above is already usable. Choose an integration only when the caller needs one.
 
-One crucial rule: **adapters present the entire Binding.** There is no adapter-level "hide this tool" flag. If a caller shouldn't see an action, bind a narrower Projection—so what is hidden and what is unenforceable can never drift apart.
+| Caller | How to connect |
+| --- | --- |
+| Local script | Call the typed methods on the connected Binding. |
+| Web app or remote client | Serve `@foxworth/boundary/http` and open a [checked session](./remote-session.md), or use [Handoff](../reference/handoff.md) over your own transport. |
+| Browser tools | Register `@foxworth/boundary/webmcp` on the page. |
+| Electron renderer | Authenticate [Electron IPC](./electron-native.md) in the main process. |
+| TypeScript MCP client calling your application | Serve the Binding with [Harness](../reference/adapters.md#typescript-mcp-serving). |
+| Native Rust MCP host | Serve over stdio with [`boundary-mcp`](../../crates/boundary-mcp/README.md). |
+
+[Boundary adapters present the entire Binding](../spec/04-projections-handoffs-and-conformance.md#adapter-law).
+For the nightly script, bind only `makeThumbnail`. A Harness server can further
+filter discovery and invocation by grant. Keep the admission check even when
+the client never lists a particular action.
 
 ## 4. Give an AI agent the exact same treatment
 

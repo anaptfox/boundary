@@ -1,5 +1,5 @@
 /**
- * Executable README: local calls stand in for an editor, a CLI, and an assistant.
+ * The quick review runs locally. The longer example adds a CLI and an assistant.
  * A real transport authenticates callers before constructing ReviewActor.
  */
 import { createReviewApplication } from "./document-review-host";
@@ -18,22 +18,19 @@ import {
 
 export function createQuickHostExample() {
   const application = createReviewApplication();
-  const editorActor: ReviewActor = { id: "alex", kind: "editor" };
-  const assistantActor: ReviewActor = { id: "assistant", kind: "assistant" };
-
   // #region hero-host
   const host = createHost(reviewInteractions, {
     installationId: "review:local:1",
     realizationVersion: "release-1",
     handlers: application.handlers,
     callers: {
+      contributor: {
+        direct: ["read", "suggest"],
+        admit: (actor: ReviewActor) => actor.kind === "contributor",
+      },
       editor: {
         direct: ["read", "suggest", "accept"],
         admit: (actor: ReviewActor) => actor.kind === "editor",
-      },
-      assistant: {
-        direct: ["read", "suggest"], // no `accept` — absent at compile time and runtime
-        admit: (actor: ReviewActor) => actor.kind === "assistant",
       },
     },
   });
@@ -41,25 +38,29 @@ export function createQuickHostExample() {
 
   async function runQuickReview() {
     // #region hero-calls
-    const doc = await host.callers.assistant.read(assistantActor);
-    const proposal = await host.callers.assistant.suggest(
-      { id: "s1", text: "Launch on Tuesday.", basedOnRevision: doc.revision },
-      assistantActor,
-    );
-    // Document still says "Launch on Friday." — only suggestions changed.
+    const sam = { id: "sam", kind: "contributor" } as const;
+    const alex = { id: "alex", kind: "editor" } as const;
 
-    const outcome = await host.tryCallers.editor.accept(
-      { suggestionId: proposal.id },
-      editorActor,
+    const doc = await host.callers.contributor.read(sam);
+    const suggestion = await host.callers.contributor.suggest(
+      { id: "s1", text: "Launch on Tuesday.", basedOnRevision: doc.revision },
+      sam,
     );
-    if (outcome.kind === "ok") {
-      return outcome.value; // { text: "Launch on Tuesday.", revision: 1 }
-    }
-    throw new Error(`Accept did not complete: ${outcome.kind}`);
+
+    const input = { suggestionId: suggestion.id };
+    const attempt = await host.tryCallers.editor.accept(input, sam);
+    const beforeAcceptance = application.store.read();
+    const afterAcceptance = await host.callers.editor.accept(input, alex);
     // #endregion hero-calls
+
+    return { contributorAttempt: attempt.kind, beforeAcceptance, afterAcceptance };
   }
 
-  return { host, application, editorActor, assistantActor, runQuickReview };
+  return { host, application, runQuickReview };
+}
+
+if (import.meta.main) {
+  console.log(await createQuickHostExample().runQuickReview());
 }
 
 export function createDocumentReviewExample() {

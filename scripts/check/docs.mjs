@@ -70,7 +70,8 @@ function headingAnchors(source) {
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s-]/gu, "")
       .trim()
-      .replace(/\s+/gu, "-");
+      // GitHub preserves both spaces around removed punctuation (e.g. "A — B" → "a--b").
+      .replace(/ /gu, "-");
     const count = counts.get(base) ?? 0;
     counts.set(base, count + 1);
     anchors.add(count === 0 ? base : `${base}-${count}`);

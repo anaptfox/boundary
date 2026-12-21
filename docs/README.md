@@ -1,21 +1,26 @@
 ---
 title: "Learn Boundary"
-description: "Build the intuition from one opaque function to sliced interfaces, plugins, plans, and controlled effects."
+description: "Define action contracts, select calls for each interface, and check them against live handlers in TypeScript or Rust."
 ---
 
 # Learn Boundary
 
-Boundary starts with one simple shift: separate **what an application action promises** from **the code that runs it**. Once an action is an inspectable value instead of an opaque function, you can slice caller interfaces like sets, verify contracts before running a single handler, refresh views from declared `reads`/`changes`, preflight multi-step plans, and govern consequential effects—all over the same description.
+Start with [one document and two callers](../README.md#one-document-two-callers).
+A contributor suggests an edit and an editor accepts it. The application owns
+the document and its review rules. Boundary checks which actions each caller
+can reach, whether the handlers are compatible, and who may invoke them.
+
+For TypeScript, try [`createHost`](./guides/concise-authoring.md). For Rust,
+start with [`boundary-core`](./reference/rust.md#start-here). Both run in process.
 
 ## 1. Build the intuition (recommended path)
 
-Follow one small image app from a single button to a script, a broken contract, a WASM plugin, and an AI agent:
+The next example is a thumbnail tool. Follow one action from a button to a script, then change the implementation.
 
 1. [Why interactions?](./concepts/interaction-first-programming.md) — see why ordinary functions break across callers and what turning them into values unlocks.
 2. [Build a thumbnail tool, then change it](./guides/getting-started.md) — run it, swap implementations, deliberately break a contract, and add an agent without changing a single definition.
 3. [Add another caller](./guides/adding-a-caller.md) — slice a narrow surface, bind it atomically, and connect transports.
-4. [Load a plugin](./guides/plugins.md) — realize `images.makeThumbnail` in a WebAssembly component and watch the host reject ungranted imports.
-5. [Controlled effects](./guides/controlled-effects.md) — separate proposing from acting and handle uncertain outcomes honestly.
+4. [Controlled effects](./guides/controlled-effects.md) — request changes for review and reconcile uncertain outcomes.
 
 Want to check fit or release posture first? Read [Who Boundary is for](./concepts/audience.md) and [Availability and support](./concepts/current-status.md).
 
@@ -30,6 +35,17 @@ Want to check fit or release posture first? Read [Who Boundary is for](./concept
 - [Inspect and invoke a Binding in the browser](./guides/interaction-inspector.md) — browser inspector UI over a selected Binding
 - [Embed Boundary in a native C or C++ host](./guides/native-embedding.md) — C ABI via `boundary-ffi`
 - [Use Boundary locally](./guides/local-consumers.md) — pack, vendor, and verify a local snapshot
+- [Boundary Telemetry](./spec/08-seam-facts-and-bounds.md#completeness-bounded-telemetry-debt-reports) — count outcomes and track dropped observations with the optional `@foxworth/boundary-telemetry` package or `boundary-telemetry` crate
+
+## Optional integrations
+
+For browser tools use [WebMCP](../examples/snippets/typescript/webmcp-adapter.ts).
+For native Rust stdio use [`boundary-mcp`](../crates/boundary-mcp/README.md).
+Separate libraries provide the following TypeScript integrations.
+
+- [Serve MCP tools with Harness](./reference/adapters.md#typescript-mcp-serving) — expose a Binding through `@foxworth/harness/mcp`.
+- [Load a WebAssembly component with Sigil](./guides/plugins.md) — implement `images.makeThumbnail` with the `@foxworth/sigil-component` adapter.
+- [Migrate snapshot readers](./guides/local-consumers.md#upgrading-integrations) — use Float for Automerge snapshots.
 
 ## 3. Understand the model & its limits
 
@@ -54,7 +70,7 @@ Want to check fit or release posture first? Read [Who Boundary is for](./concept
 
 ## Package reference
 
-Import the subpath that owns the capability you need. Ordinary TypeScript integration starts with `@foxworth/boundary` (zero runtime dependencies); frameworks can lower their own declarations through the same lifecycle.
+Import the subpath that owns the capability you need. The TypeScript entry point `@foxworth/boundary` has no required npm runtime dependencies. Frameworks can supply their own declarations.
 
 | Import | Job | Reference |
 | --- | --- | --- |

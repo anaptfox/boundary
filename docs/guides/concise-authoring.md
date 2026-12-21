@@ -11,7 +11,7 @@ When your interactions, handlers, and direct callers all live in one TypeScript 
 
 ## 1. Declare the scene's interactions
 
-This in-memory scene lets an editor move an orb, and lets both the editor and an assistant capture a frozen candidate and render it to SVG. You can use either zero-dependency `b.object(...)` or Zod (`z.strictObject(...)`)—the example below uses Zod to show it works out of the box:
+This in-memory scene lets an editor move an orb, and lets both the editor and an assistant capture a frozen candidate and render it to SVG. This example installs `zod` and registers `zodSchemaAdapter` with `createHost`. The [built-in schemas](./portable-schemas.md) need no optional peers.
 
 ```ts
 import { z } from "zod";
@@ -109,7 +109,7 @@ switch (outcome.kind) {
 ## 4. Keep full lifecycle control
 
 `createHost` is not a black box—it exposes every real artifact:
-- `api.compiled`, `api.installation`, `api.projections`, `api.bindings` for inspection, adapters (HTTP, MCP, React), and Plan preflight.
+- `api.compiled`, `api.installation`, `api.projections`, `api.bindings` for inspection, HTTP and WebMCP adapters, and Plan preflight.
 - `api.bindingControllers.assistant.revoke()` to revoke one caller surface immediately.
 - `api.installationController.revoke()` to revoke the shared installation across all callers.
 - Setup is atomic: if any caller fails to bind, `CreateHostError` collects all tagged issues in `.issues` and revokes everything it created so no half-wired host escapes.

@@ -7,11 +7,11 @@ description: "Give people and AI agents tailored surfaces over the same actions,
 
 Imagine a human editor and an AI assistant working on the same article. Both inspect images, generate thumbnails, and edit drafts—but only a person can publish. When either makes a change, the other needs to see the truth on screen.
 
-Most teams accidentally build *two* applications here: one API for the UI and a parallel set of hand-rolled tools for the agent. In Boundary, **there is only one set of interactions.** People and agents simply bind different Projections over the same application.
+Define the actions once. Give the editor and the assistant separate Projections over the same application. Both can run locally. If the assistant needs a TypeScript MCP server, [Harness can serve its Binding](../reference/adapters.md#typescript-mcp-serving).
 
 ## 1. Keep three security questions separate
 
-A Projection is a capability surface—not a UI layout, and not a permission grant. The same interaction can render as a button, a CLI command, or an MCP tool. Never blur these three seams:
+A button, a CLI command and a tool can invoke the same action. Check selection, admission and data access separately.
 
 | Question | Where it is answered |
 | --- | --- |
@@ -19,9 +19,7 @@ A Projection is a capability surface—not a UI layout, and not a permission gra
 | May this authenticated actor run this call right now? | Host **admission** (and an exact **Control grant** for controlled effects) |
 | Which records and fields may this actor see? | Application-owned read handlers and data policy |
 
-Two sharp rules:
-- **Hiding a tool from a list does not revoke it.** Adapters present the whole Binding; to remove an action from an agent, bind a narrower Projection.
-- **Selecting a read does not redact fields.** Enforce tenant/object checks and return safe projections from your server handlers.
+Boundary adapters present the whole Binding. To withdraw an action from an existing caller, revoke its old Binding and issue a narrower one. Hiding the action from a tool list alone leaves existing access intact. Read handlers still need to enforce tenant and record access and redact fields.
 
 ## 2. Own your UI; import the interaction plumbing
 
@@ -39,7 +37,7 @@ Your host can admit reads and ordinary draft edits inside a delegated workspace 
 1. The agent calls `request` → Boundary prepares a reviewable proposal without publishing.
 2. A human reviews the exact revision and declared consequences.
 3. Your server records `approve` and `grant` separately.
-4. Execution creates an attempt, applies at most once, verifies, and stores a receipt.
+4. The host records an attempt and verifies the effect. If it cannot establish what happened, it marks the attempt `uncertain` for reconciliation.
 
 Record the agent executor and human delegator separately from trusted server authentication—never trust an actor ID supplied in untrusted input. And if a network drop leaves a publication `uncertain`, reconcile against reality rather than retrying (stopping an agent does not roll back an in-flight side effect). See [Controlled effects](./controlled-effects.md).
 
@@ -61,7 +59,7 @@ Use the entry point that fits the caller:
 | An agent or remote client | Inspect its live Binding, then [hydrate projected handles](../reference/adapters.md#remote-client-and-explicit-rehandshake). Call a request-only tool in `request` mode. |
 | The host handling a missing reply | Look up the original proposal or attempt with [a scoped Control reader](./controlled-effects.md#3-keep-observation-and-administration-separate). Present completion when matching evidence is available. |
 
-Keep the proposal identity across review and lookup. The host authenticates callers and owns the write and its evidence. A proposal is ready for review. A receipt confirms the effect.
+Keep the proposal ID and digest across review and lookup. The caller may see `unknown` after a lost reply even when the host completed the write. Report success only when the evidence matches the original proposal and confirms completion.
 
 ## Make shared updates truthful
 
@@ -69,7 +67,7 @@ Because interactions declare `reads` and `changes`—either globally (`"document
 
 Be clear on what crosses processes: an agent running in another process does not magically update a browser just because both use Boundary. Your host delivers authenticated observations (e.g., via SSE or WebSocket) into the client's invalidation scope, and authoritative reads—not chat prose—establish what the screen shows.
 
-Reconnecting an observation stream and replacing a stale Binding are separate operations: a new installation still requires an explicit new handshake and never replays an in-flight effect. See [reactive reads](../reference/adapters.md#reactive-reads-foxworthboundaryclient) and [explicit rehandshake](../reference/adapters.md#remote-client-and-explicit-rehandshake).
+Reconnecting an observation stream and replacing a stale Binding are separate operations: a new installation still requires an explicit new handshake and never replays an in-flight effect. See [reactive reads](../reference/adapters.md#reactive-reads--foxworthboundaryclient) and [explicit rehandshake](../reference/adapters.md#remote-client-and-explicit-rehandshake).
 
 ## Let your chosen runtime own the bot
 

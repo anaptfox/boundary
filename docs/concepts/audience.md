@@ -20,7 +20,7 @@ Ask one question about an action:
 
 ### 1. Application & library authors (TypeScript or Rust)
 
-You want one source of truth for your application's capabilities—without marrying a heavy framework. Start with zero-dependency `b.*` schemas (or Zod), wire callers synchronously with `createHost`, get typed `caller.try.*` outcomes instead of untyped exceptions, and grow into Plans, HTTP/MCP adapters, or Control only where needed.
+In TypeScript, define actions with the built-in `b.*` schemas or the optional [Zod adapter](../guides/portable-schemas.md). Connect callers with `createHost` and handle typed outcomes with `host.tryCallers`. In Rust, start with [`boundary-core`](../reference/rust.md#start-here). Both let you check caller contracts before invoking handlers.
 
 Start with [Build a thumbnail tool](../guides/getting-started.md) or [Concise native authoring](../guides/concise-authoring.md).
 
