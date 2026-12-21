@@ -17,7 +17,7 @@ describe("SDK ownership boundaries", () => {
     expect(manifest.scripts.prepublishOnly).toContain("publishing is disabled");
     expect(manifest.exports["./plugin"]).toBeUndefined();
     expect(manifest.peerDependencies["@bytecodealliance/jco"]).toBeUndefined();
-    for (const subpath of ["program", "handoff", "control", "reach", "bus", "client", "http", "react", "mcp", "webmcp"]) {
+    for (const subpath of ["program", "handoff", "control", "reach", "bus", "client", "http", "react", "webmcp"]) {
       expect(manifest.exports).toHaveProperty(`./${subpath}`);
     }
     for (const [key, target] of Object.entries(manifest.exports) as [string, string][]) {

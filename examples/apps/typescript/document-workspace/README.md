@@ -1,7 +1,7 @@
 # Document workspace
 
-A Next.js document you can save, review, and hand to local agents or MCP
-callers. The running app is named **Folio**. The host owns the editor, sessions,
+A Next.js document you can save, review, and hand to local agents.
+The running app is named **Folio**. The host owns the editor, sessions,
 and persistence. Base UI supplies the session menu, interface dialog, and
 formatting tooltips; Tiptap supplies the editor. These packages are
 dependencies of this example, not of any Boundary library.
@@ -48,7 +48,7 @@ under every consumer.
 The form starts idle. A possibly-started save failure remains `uncertain` and
 does not enable an automatic retry. JSON writes are serialized and atomically
 replaced inside one application process; this is not multi-process storage,
-durable Control recovery, or the complete MCP/WebMCP showcase.
+durable Control recovery, or the complete WebMCP showcase.
 
 ## Local chat
 
@@ -176,12 +176,6 @@ deployed website—and leaves the working draft separate. The ignored
 inspection and reconciliation after a lost reply or process restart, without
 retrying publication. Reset chat does not remove publication records.
 
-External MCP connects to `/api/mcp` with `Authorization: Bearer
-folio-local-read` or `Authorization: Bearer folio-local-draft`. These public
-local fixtures are deliberately not production credentials. Read scope exposes
-`getDocument` and `publicationStatus`; draft scope also exposes `saveDraft` and
-`requestPublish`. No agent tool can approve, grant or execute publication.
-`folio-local-foreign` is an intentional wrong-workspace rejection fixture.
 The browser optionally registers WebMCP through `/api/agent-boundary` with the
 current demo session; no browser support is required for the human workflow.
 
@@ -223,15 +217,6 @@ streaming component placement. The room still uses SSE.
 
 The model menu uses Base UI 1.9 filtering. WebMCP activity is optional browser
 metadata and never evidence that an effect completed.
-
-MCP serves protocol 2026-07-28. Native bearer helpers verify expiration, resource
-and scopes once before selecting the read or draft Binding. The local
-`localTokenVerifier` is a one-hour introspection fixture, not production identity.
-Replace it through `createFolioMcpEntry(verifier, resource)` for a host-owned
-verifier. Configure `BOUNDARY_FOLIO_MCP_RESOURCE` for the host's resource ID
-(default `http://localhost:3000/api/mcp`). Per-tool draft scope preflight adds
-no authority beyond that Binding. Local DPoP qualification lives in
-`tests/fixtures/auth/dpop.ts` and `tests/typescript/mcp-auth-refresh.test.ts`.
 
 The standalone build opens this app's configured journal. Use
 `just next-native-smoke` for the production-build proof with an isolated

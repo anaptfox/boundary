@@ -178,13 +178,10 @@ export function App({ runtime }: { runtime: TodoUiRuntime }) {
         <p className="eyebrow">One Installation · two Bindings</p>
         <h1>Todos</h1>
         <p className="lede">
-          The screen talks Handoff. The agent is regular MCP at{" "}
-          <code>http://127.0.0.1:4173/mcp</code>
-          {runtime.webmcp ? ", WebMCP on this page," : ","} and this
-          desktop or browser window. Same Installation
+          Screen and agent share one Installation through separate Handoff routes.
           {runtime.webmcp
-            ? "."
-            : ". This browser has no document.modelContext, so WebMCP stays dark."}
+            ? " WebMCP exposes the agent tools on this page."
+            : " WebMCP is unavailable in this browser."}
         </p>
         <div className="switch" role="tablist" aria-label="Caller">
           <button

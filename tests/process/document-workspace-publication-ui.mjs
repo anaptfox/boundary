@@ -1,31 +1,8 @@
-import { PROTOCOL_VERSION_META_KEY, CLIENT_INFO_META_KEY, CLIENT_CAPABILITIES_META_KEY } from "@modelcontextprotocol/server";
 import { Window } from "happy-dom";
 
 const assert = (condition, message) => {
   if (!condition) throw new Error(message);
 };
-async function rpc(base, token, method, params) {
-  const response = await fetch(`${base}/api/mcp`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      "mcp-protocol-version": "2026-07-28",
-      "mcp-method": method,
-      ...(typeof params.name === "string" ? { "mcp-name": params.name } : {}),
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: { [PROTOCOL_VERSION_META_KEY]: "2026-07-28", [CLIENT_INFO_META_KEY]: { name: "folio-native-proof", version: "1" }, [CLIENT_CAPABILITIES_META_KEY]: {} } } }),
-  });
-  const text = await response.text();
-  const json = JSON.parse(
-    text.startsWith("event:") || text.startsWith("data:")
-      ? text.split("\n").find((line) => line.startsWith("data: ")).slice(6)
-      : text,
-  );
-  assert(response.ok && !json.error, `MCP ${method} failed: ${text}`);
-  return json.result;
-}
 export async function publicationUiSmoke(base, createHandoffInvocation) {
   const alice = { cookie: "boundary_demo_session=alice" };
   const manifest =
@@ -50,21 +27,16 @@ export async function publicationUiSmoke(base, createHandoffInvocation) {
   }
   const current =
     (await invoke("documents.get", "direct", { id: "doc-1" })).result.value;
-  const selected = (await rpc(base, "folio-local-draft", "tools/list", {}))
-    .tools.map((tool) => tool.name);
-  assert(
-    selected.includes("requestPublish") &&
-      !selected.some((name) => /approve|execute|grant/i.test(name)),
-    "MCP exposed publication administration",
+  const outcome = await invoke(
+    "documents.publish",
+    "request",
+    { id: "doc-1", expectedRevision: current.revision },
+    alice,
+    "/api/agent-boundary",
   );
-  const result = await rpc(base, "folio-local-draft", "tools/call", {
-    name: "requestPublish",
-    arguments: { id: "doc-1", expectedRevision: current.revision },
-  });
-  const outcome = result.structuredContent;
   assert(
     outcome.result.kind === "proposed",
-    "External MCP did not request a real publication proposal",
+    "Browser agent did not request a real publication proposal",
   );
   const status =
     (await invoke("documents.publicationStatus", "direct", { id: "doc-1" }))
@@ -75,8 +47,8 @@ export async function publicationUiSmoke(base, createHandoffInvocation) {
   );
   const proposal = status.proposals[0];
   assert(
-    proposal.requestedBy === "folio-editor:for:alice",
-    "MCP delegation was not host-derived",
+    proposal.requestedBy === "folio-webmcp-editor:for:alice",
+    "Browser delegation was not host-derived",
   );
   const browserRead = await invoke(
     "documents.get",
@@ -161,6 +133,6 @@ export async function publicationUiSmoke(base, createHandoffInvocation) {
     window.close();
   }
   console.log(
-    "✓ Next MCP → exact human publication review → browser/public status",
+    "✓ Next browser agent → exact human publication review → browser/public status",
   );
 }

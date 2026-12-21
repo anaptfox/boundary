@@ -14,7 +14,6 @@
     {"source": "docs/guides/remote-session.md", "route": "docs/guides/remote-session", "group": "Guides", "order": 21},
     {"source": "docs/guides/concise-authoring.md", "route": "docs/guides/concise-authoring", "group": "Guides", "order": 15},
     {"source": "docs/guides/module-composition.md", "route": "docs/guides/module-composition", "group": "Guides", "order": 16},
-    {"source": "docs/guides/crdt-snapshots.md", "route": "docs/guides/crdt-snapshots", "group": "Guides", "order": 17},
     {"source": "docs/guides/native-dispatch.md", "route": "docs/guides/native-dispatch", "group": "Guides", "order": 18},
     {"source": "docs/guides/local-consumers.md", "route": "docs/guides/local-consumers", "group": "Guides", "order": 19},
     {"source": "docs/guides/adding-a-caller.md", "route": "docs/guides/adding-a-caller", "group": "Guides", "order": 20},

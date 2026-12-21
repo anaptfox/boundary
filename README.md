@@ -233,7 +233,7 @@ Application handlers    ──▶ Installation ────┴──▶ Binding 
 
 ## Two Native Implementations, Zero Lock-In
 
-- **TypeScript (`@foxworth/boundary`):** Zero runtime dependencies; works in Node, browsers, Cloudflare Workers, Bun, Deno, and Electron. Built-in `b.*` schemas or Zod. First-party subpaths for HTTP, MCP, WebMCP, React, Hono, Next, tRPC, Vite, Cloudflare, Electron, Plans, and contract testing. TypeScript WASM plugins use the separate `@foxworth/sigil-component` package. *(Experimental read-only Yjs and Automerge snapshot adapters are also included; see [availability and support](./docs/concepts/current-status.md).)*
+- **TypeScript (`@foxworth/boundary`):** Zero runtime dependencies; works in Node, browsers, Cloudflare Workers, Bun, Deno, and Electron. Built-in `b.*` schemas or Zod. First-party subpaths for HTTP, WebMCP, React, Hono, Next, tRPC, Vite, Cloudflare, Electron, Plans, and contract testing. TypeScript WASM plugins use the separate `@foxworth/sigil-component` package. MCP hosts use `@foxworth/harness/mcp`.
 - **Rust (`boundary-core` + `boundary-ffi`):** Independent native Rust implementation—no JS runtime, no wrapper—cross-checked against shared JSON conformance vectors, with a C ABI for C/C++ hosts.
 
 Both implementations agree on the portable contract, digest, projection, plan, and control laws while letting each language stay idiomatic.

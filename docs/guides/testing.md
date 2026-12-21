@@ -27,7 +27,7 @@ names and run the same tier:
 | L2 | `just check` / `pnpm run check` | TypeScript tests (including SDK module dependency rules), TypeScript 500-line limit, the reviewed public API surface, Rust default features plus Control tests, public package builds |
 | L3 | `just gate` / `pnpm run gate` | Release crash/recovery and synthetic npm loopback tests, packed consumer, native C ABI smoke, Hono/Worker/Durable Object/generated Next harnesses, Rust/TypeScript Todo process proof, modern MCP SDK/Rust stdio wire proof, strict Rust lint, feature matrix, architecture checks |
 | L4 | `just ci` / `pnpm run ci` | Vite and Electron localhost transports, composition over TCP, warning-denied Rust docs, the pure core on both wasm targets, and re-derivation of the reviewed vectors and import-check fixtures |
-| L5 | `just e2e` | The WebAssembly guest matrix (Zig, Rust, JavaScript, Python, Go); native Next, Worker, Durable Object, Vite, and Electron smokes; Bun packed consumers; the persistent-bot, native WebSocket room, and experimental packed Yjs/Automerge scene workflows; and the in-process Todo fixture |
+| L5 | `just e2e` | The WebAssembly guest matrix (Zig, Rust, JavaScript, Python, Go); native Next, Worker, Durable Object, Vite, and Electron smokes; Bun packed consumers; the persistent-bot and native WebSocket room workflows; and the in-process Todo fixture |
 
 `just api-surface` compares every exported name and declaration of the built
 SDK with `tests/fixtures/api-surface.json`. A pure refactor leaves it unchanged;
@@ -97,7 +97,7 @@ pnpm test tests/typescript/checked-review.test.ts
 Keep separate assertions for the proposal, the world write, and the receipt. Exercise local and injected Handoff callers, including a pre-dispatch refusal and a reply lost after the write. An unavailable receipt leaves the caller uncertain. Test real process or transport failure separately when you need that evidence.
 
 `pnpm test:transports` uses `config/vitest.live.config.ts` for real loopback
-sockets. It adds the Electron HTTP and Todo MCP tests, observation delivery,
+sockets. It adds the Electron HTTP tests, observation delivery,
 the bus client, the native AI SDK WebSocket consumer, Control capability checks over TCP, and repeats composition
 assertions over TCP.
 `just test-live` also builds the packages and runs the Vite localhost harness.
@@ -214,7 +214,7 @@ process. A missing runtime, denied launch, or failed prerequisite blocks its
 proof; fake APIs do not substitute for that run.
 
 `just framework-demo-smoke` adds the bounded persisted demo workflow group:
-the Next production proof includes document/MCP/publication review and the
+the Next production proof includes document publication review and the
 triage/studio human forms; `persistent-bot-smoke` launches Bun subprocesses to
 exercise crash-after-effect, restart, and observation-only reconciliation.
 `next-publication.test.ts` separately proves exact approval and process-death
@@ -226,17 +226,6 @@ This is an explicit runtime matrix, not a switch to Bun for repository
 tooling and not a claim that native framework entry points run everywhere.
 The packed consumer also checks a browser client/store/React bundle for
 server-only code; a bundle check does not establish browser interaction.
-
-`just crdt-e2e` separately proves optional engine isolation and both native
-adapter subpaths from an isolated packed consumer. Each engine uses two real
-replicas and native update/Sync exchange over a private loopback TCP relay
-within the same consumer process. The shared host example proves admission and
-revocation, capture immutability after live edits and deletion, acceptance
-baseline races, content-digest validation, and encode/reload. The relay has no
-authenticated principal, so the proof does not establish authorization of raw
-inbound CRDT traffic, cross-process collaboration, browser behavior,
-cross-engine parity, or crash/power-loss durability. `just e2e` includes this
-focused L5 proof after the shared package build.
 
 These native and portable-runtime checks run at L5. They are not silent
 requirements for L1–L4. Availability of a recipe is not a passing result, and

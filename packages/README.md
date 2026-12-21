@@ -9,8 +9,8 @@ runtimes are peer dependencies loaded only by the selected subpath.
 packages/
   core/        program, host, drafts, artifact, handoff, control
   discovery/   reach, bus
-  callers/     client, inspector, react, mcp, webmcp
-  adapters/    http, frameworks, cloudflare, electron, yjs, automerge
+  callers/     client, inspector, react, webmcp
+  adapters/    http, frameworks, cloudflare, electron
 ```
 
 Use `defineInteraction` from `@foxworth/boundary` for a declaration, then
@@ -21,13 +21,8 @@ identifiers and execution rules. `@foxworth/boundary/reach` locates a Binding;
 The browser [interaction inspector](../docs/guides/interaction-inspector.md) displays a selected Binding and invokes through a host-owned transport.
 
 Install the SDK once. The Host root requires Zod; the portable `/program`
-subpath does not. React, MCP, framework, Electron, Yjs, and Automerge
-runtimes are optional peers required only by their owning subpaths. Yjs and
-Automerge subpaths (`/yjs` and `/automerge`) are
-**experimental** and capture local document versions
-for isolated JSON reads; they do not provide a network provider or persistence layer.
-Their APIs may change incompatibly; see the
-[experimental integration status](../docs/concepts/current-status.md#experimental-integrations).
+subpath does not. React, framework and Electron runtimes are optional peers.
+Use Harness for MCP and Float for Automerge.
 
 Each module is one folder of source files; there is no per-module `src/`.
 Host's request-contribution seam is package-private under `core/host`.
@@ -54,7 +49,6 @@ docs check fails when it drifts.
 | --- | --- | --- |
 | `@foxworth/boundary` | `core/host` | `core/host/index.ts` |
 | `@foxworth/boundary/artifact` | `core/artifact` | `core/artifact/index.ts` |
-| `@foxworth/boundary/automerge` | `adapters/automerge` | `adapters/automerge/index.ts` |
 | `@foxworth/boundary/build` | `core/host` | `core/host/build/index.ts` |
 | `@foxworth/boundary/bus` | `discovery/bus` | `discovery/bus/index.ts` |
 | `@foxworth/boundary/client` | `callers/client` | `callers/client/index.ts` |
@@ -72,7 +66,6 @@ docs check fails when it drifts.
 | `@foxworth/boundary/http` | `adapters/http` | `adapters/http/index.ts` |
 | `@foxworth/boundary/http/node` | `adapters/http` | `adapters/http/node.ts` |
 | `@foxworth/boundary/inspector` | `callers/inspector` | `callers/inspector/index.ts` |
-| `@foxworth/boundary/mcp` | `callers/mcp` | `callers/mcp/index.ts` |
 | `@foxworth/boundary/observations` | `core/host` | `core/host/observations/index.ts` |
 | `@foxworth/boundary/plan` | `core/plan` | `core/plan/index.ts` |
 | `@foxworth/boundary/program` | `core/program` | `core/program/index.ts` |
@@ -82,6 +75,5 @@ docs check fails when it drifts.
 | `@foxworth/boundary/testing` | `core/testing` | `core/testing/index.ts` |
 | `@foxworth/boundary/waist` | `adapters/waist` | `adapters/waist/index.ts` |
 | `@foxworth/boundary/webmcp` | `callers/webmcp` | `callers/webmcp/index.ts` |
-| `@foxworth/boundary/yjs` | `adapters/yjs` | `adapters/yjs/index.ts` |
 | `@foxworth/boundary/react/styles.css` | `callers/react` | `callers/react/styles.css` |
 <!-- subpaths:end -->

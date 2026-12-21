@@ -34,11 +34,11 @@ export function ConnectionDialog() {
     <Dialog.Portal><Dialog.Backdrop className="dialog-backdrop" /><Dialog.Popup className="dialog-popup">
       <div className="dialog-top"><span className="eyebrow">UNDER THE SURFACE</span><Dialog.Close className="icon-button" aria-label="Close interface details"><Icon name="close" /></Dialog.Close></div>
       <Dialog.Title>One document. Three ways in.</Dialog.Title>
-      <Dialog.Description>The form calls a Boundary Binding from a Next Server Action. Scout can read; Editor can read and save. Local MCP and browser WebMCP reach selected interactions through the same host rules. Every invocation checks the caller’s delegation or signed-in session on the server.</Dialog.Description>
+      <Dialog.Description>The form calls a Boundary Binding from a Next Server Action. Scout can read; Editor can read and save. Browser WebMCP reaches selected interactions through the same host rules. Every invocation checks the caller’s delegation or signed-in session on the server.</Dialog.Description>
       <div className="interaction-row"><code>documents.get</code><span>Read the document</span><span className="badge">direct</span></div>
       <div className="interaction-row"><code>documents.save</code><span>Save an exact revision</span><span className="badge">direct</span></div>
       <a className="endpoint-link" href="/api/boundary/manifest" target="_blank" rel="noreferrer"><Icon name="code" /><span>Open the live protocol manifest<small>/api/boundary/manifest</small></span><Icon name="arrow" /></a>
-      <p className="fine-print">MCP verifies local credential fixtures through the host verifier; WebMCP is optional browser registration and never an approval surface. Ollama runs locally through the AI SDK. The application owns the UI, room coordination, storage and permission decisions.</p>
+      <p className="fine-print">WebMCP is optional browser registration and never an approval surface. Ollama runs locally through the AI SDK. The application owns the UI, room coordination, storage and permission decisions.</p>
       <Dialog.Close className="button primary">Back to the document</Dialog.Close>
     </Dialog.Popup></Dialog.Portal>
   </Dialog.Root>;

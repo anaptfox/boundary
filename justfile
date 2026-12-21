@@ -269,8 +269,8 @@ rust-gate: rust-check rust-clippy rust-test-all-features rust-test-no-default ru
 rust-ci: rust-gate rust-docs
     @echo "✓ rust ci"
 
-# Verify that the SDK can build and run without optional adapter sources
-adapter-independence:
+# Verify the staged SDK outside the workspace without optional peers
+adapter-independence: build
     node ./tests/process/adapter-independence.mjs
 
 # Packed direct-package consumer smoke
@@ -371,10 +371,6 @@ bench-compare before="" after="":
 example-todo-test:
     pnpm exec vitest run tests/typescript/todo-mvp.test.ts
 
-# Optional Yjs and Automerge peers through isolated packed consumers and native loopback replicas
-crdt-e2e: build
-    node ./tests/process/crdt-scenes.mjs
-
 # Packed inspector browser proof in Playwright headless Chromium (install once: just browsers)
 # Download the headless Chromium build that the pinned Playwright expects
 browsers:
@@ -427,7 +423,7 @@ ci: gate test-live rust-ci wasm-core-targets fixtures-verify vectors-verify
 # workerd, and a Next build. These are outside `ci` because a machine without
 # those runtimes cannot run them, and a suite that cannot run must not be
 # reported as one that passed.
-e2e: ci wasm-guest-smoke framework-native-smoke framework-demo-smoke portable-smoke example-todo-test crdt-e2e inspector-browser-e2e
+e2e: ci wasm-guest-smoke framework-native-smoke framework-demo-smoke portable-smoke example-todo-test inspector-browser-e2e
     @echo "✓ e2e — real runtimes proved"
 
 # =============================================================================

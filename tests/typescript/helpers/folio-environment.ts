@@ -16,7 +16,6 @@ writeFileSync(
     revision: 1,
   }]),
 );
-process.env.BOUNDARY_FOLIO_MCP_RESOURCE = "https://folio.test/api/mcp";
 process.env.BOUNDARY_FOLIO_SOURCE_ROOT = join(process.cwd(), "examples/apps/typescript/document-workspace");
 process.env.BOUNDARY_FOLIO_PUBLICATIONS = join(data, "publications.sqlite");
 process.env.BOUNDARY_FOLIO_DATA_DIR = data;

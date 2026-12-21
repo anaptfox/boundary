@@ -9,23 +9,6 @@ Boundary is available in this workspace. The TypeScript SDK and Rust crates are
 not yet published. The examples in this repository are the current way to try
 the interfaces; an installation command in a guide names the intended package.
 
-## Experimental integrations
-
-**Experimental** means available for evaluation, with APIs that may change
-incompatibly and no production support commitment. Passing tests establishes
-only the behavior exercised; it does not promote an integration out of this
-status. Pin the exact package snapshot when evaluating these APIs.
-
-| Integration | Status | Available evidence |
-| --- | --- | --- |
-| `@foxworth/boundary/yjs` | Experimental | Local snapshot capture and JSON projection; focused tests and a packed-consumer loopback example |
-| `@foxworth/boundary/automerge` | Experimental | Local snapshot capture and JSON projection; focused tests and a packed-consumer loopback example |
-
-These labels describe Boundary's adapters, not the upstream CRDT engines.
-See the [experimental snapshot guide](../guides/crdt-snapshots.md) for API and
-evidence limits. A change in maturity requires an explicit readiness review;
-an exported subpath or a successful e2e run alone does not establish it.
-
 ## TypeScript
 
 `@foxworth/boundary` provides interaction definitions, deterministic compilation,
@@ -41,15 +24,10 @@ projections need independent management or request mode is required. The
 [in-memory scene example](../guides/concise-authoring.md) demonstrates its
 current local behavior and persistence limits.
 
-The experimental `@foxworth/boundary/yjs` and `@foxworth/boundary/automerge`
-subpaths capture local document versions and provide isolated JSON projections. They do
-not implement synchronization, persistence, candidate storage, or application
-policy. The [CRDT snapshot guide](../guides/crdt-snapshots.md) describes the
-adapter boundaries and a loopback replica example; this is not a claim of a
-general network provider or browser integration.
+MCP hosts use `@foxworth/harness/mcp`.
 
 Program, Handoff, and Control are also available as core subpaths.
-Adapters cover HTTP, MCP, WebMCP, React, tRPC, Vite, Next, Hono, Cloudflare, and
+Adapters cover HTTP, WebMCP, React, tRPC, Vite, Next, Hono, Cloudflare, and
 Electron. `@foxworth/boundary/drafts` is a Host subpath in that same family.
 `@foxworth/boundary/reach` and `@foxworth/boundary/bus` are
 first-class subpaths in the same npm candidate. See the
@@ -84,7 +62,7 @@ The generic framework mounts remain available alongside native interfaces for
 These are library integrations, not complete framework application runtimes.
 
 Local native smoke runs exercise Next's default production build and real
-Server Action and MCP-to-human publication review, Worker service-binding Handoff,
+Server Action and agent-to-human publication review, Worker service-binding Handoff,
 Durable Object SQLite reconstruction, platform-delivered alarm reconciliation
 and workspace WebSocket reconnect, Vite development/preview reload and cleanup,
 and the actual sandboxed
@@ -106,7 +84,7 @@ The bounded example suite is present: the
 [ticket triage and creative studio](../guides/next-domains.md), and a
 [persistent Bun bot](../guides/persistent-bot.md). They use persisted local
 application data and complete human paths. The document workspace is the
-selected cross-entry spine for the in-app assistant, external MCP and optional
+selected cross-entry spine for the in-app assistant and optional
 WebMCP. Triage's
 investigators are deterministic local functions, not an external model service;
 the bot's optional Ollama adapter remains separately approval-gated. No suite

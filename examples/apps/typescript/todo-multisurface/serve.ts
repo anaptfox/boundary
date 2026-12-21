@@ -1,51 +1,17 @@
-import { createMcpHandler, serveHost, toolsFor } from "@foxworth/boundary/mcp";
-import { createTodoHost, type TodoHost } from "./host";
-
-const SCREEN_PROTOCOL = "/_boundary/screen";
-const AGENT_PROTOCOL = "/_boundary/agent";
-const MCP_PATH = "/mcp";
-
-export function createTodoMcpHandler(host: TodoHost) {
-  return createMcpHandler({
-    name: "todos",
-    version: "1.0.0",
-    binding: host.agentBinding,
-    context: () => host.agentContext,
-    tools: toolsFor(host.agent),
-  });
-}
+import { createProtocolHandler, mountHandlers } from "@foxworth/boundary/http";
+import { createTodoHost } from "./host";
 
 export async function createTodoServing() {
   const host = await createTodoHost();
-  const serving = serveHost({
-    doors: [
-      {
-        binding: host.screenBinding,
-        context: () => host.screenContext,
-        path: SCREEN_PROTOCOL,
-      },
-      {
-        binding: host.agentBinding,
-        context: () => host.agentContext,
-        path: AGENT_PROTOCOL,
-      },
-    ],
-    mcp: {
-      path: MCP_PATH,
-      name: "todos",
-      version: "1.0.0",
-      binding: host.agentBinding,
-      context: () => host.agentContext,
-      tools: toolsFor(host.agent),
-    },
-  });
-
+  const doors = [
+    { path: "/_boundary/screen", binding: host.screenBinding, context: () => host.screenContext },
+    { path: "/_boundary/agent", binding: host.agentBinding, context: () => host.agentContext },
+  ];
   return {
     host,
-    handler: serving.handler,
-    paths: serving.paths,
-    async dispose() {
-      await serving.dispose();
-    },
+    ...mountHandlers(doors.map((door) => ({
+      path: door.path,
+      fetch: createProtocolHandler(door),
+    }))),
   };
 }

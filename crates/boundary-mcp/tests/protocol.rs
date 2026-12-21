@@ -1,7 +1,6 @@
 //! The MCP surface: tool derivation and outcome reporting.
 //!
-//! Parity target is `packages/callers/mcp/server.ts`, which the TypeScript adapter
-//! already ships. Catalog and outcome cases are shared; the process consumer
+//! Harness owns TypeScript MCP. Catalog and outcome cases are shared. The process consumer
 //! separately qualifies modern stdio interoperability, not full SDK parity.
 #![allow(clippy::expect_used, clippy::panic)]
 
