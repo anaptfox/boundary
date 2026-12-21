@@ -269,6 +269,10 @@ rust-gate: rust-check rust-clippy rust-test-all-features rust-test-no-default ru
 rust-ci: rust-gate rust-docs
     @echo "✓ rust ci"
 
+# Verify that the SDK can build and run without optional adapter sources
+adapter-independence:
+    node ./tests/process/adapter-independence.mjs
+
 # Packed direct-package consumer smoke
 pack-smoke: build
     node ./tests/process/packed-packages.mjs
@@ -412,7 +416,7 @@ api-surface: build
     node ./scripts/check/api-surface.mjs
 
 # L3 — pre-PR: packed artifacts + real framework builds + strict Rust
-gate: check rust-mcp-modern-smoke native-abi-smoke pack-smoke framework-smoke rust-gate test-cross-language
+gate: check rust-mcp-modern-smoke native-abi-smoke pack-smoke adapter-independence framework-smoke rust-gate test-cross-language
     @echo "✓ gate — pre-merge: just ci"
 
 # L4 — full acceptance, including localhost transport proofs
