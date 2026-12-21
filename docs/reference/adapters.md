@@ -151,6 +151,13 @@ them in the invocation body.
 
 ## MCP — `@foxworth/boundary/mcp`
 
+New Harness hosts can import the low-level bindings from
+`@foxworth/harness/mcp` alongside their grant-aware handler. Existing hosts
+can keep using the Boundary entry until they have verified discovery,
+denial, cancellation and shutdown against a matching Harness build.
+Use one Boundary instance across both packages. Browser WebMCP remains
+a separate `@foxworth/boundary/webmcp` integration.
+
 `tool(handle, presentation)` maps one projected handle to one explicit MCP tool
 name and presentation. `toolsFor(projection)` is that mapping for every handle
 on a Projection. `createMcpServer` and `createMcpHandler` require a live
@@ -179,6 +186,27 @@ server validation work. `await serving.dispose()` waits for MCP shutdown.
 The MCP adapter does not reserve transport, authentication, server lifecycle,
 tool selection, or administrative Control authority. Arbitrary host failures
 are sanitized by the same Handoff interface used by every other transport.
+
+### Experimental tasks and Control events
+
+With MCP server SDK 2.6.0, use `await createExperimentalMcpHandler({ ...options,
+backgroundReads: ["list"], authorize })` for a private HTTP endpoint. Create one
+handler per principal and Binding. The host must check the same identity and
+its current access on every request in `authorize(request)`, including task
+polls. Close the handler on revocation to disconnect open subscriptions.
+Limit request rates and concurrent tasks at the host.
+
+Only named direct tools with no declared changes can run in the background.
+They require a task-capable client. Results live in process for 60 seconds.
+Cancellation stops delivery and may leave the underlying read running.
+A restart loses pending tasks. Do not use this handler for durable jobs.
+
+A request tool returns its proposal immediately. A proposal triggers a
+best-effort `boundary.control.changed` event with an empty object.
+The host can call `await handler.controlChanged()` after subsequent Control
+transitions. Subscribers should refresh the authorized view after any event,
+gap or reconnect. No event or task grants approval or execution authority.
+Call `await handler.close()` to release the task store and HTTP exchanges.
 
 ## WebMCP — `@foxworth/boundary/webmcp`
 

@@ -697,6 +697,7 @@
     "ServeHostOptions": "type ServeHostOptions=Readonly<{doors:readonly ServeDoor<any>[];mcp?:ServeHostMcp<any>;}>;",
     "ServeHostResult": "type ServeHostResult=Readonly<{handler:HttpHandler;paths:readonly string[];dispose():Promise<void>;}>;",
     "ToolSource": "type ToolSource=Readonly<{readonly handles:Readonly<Record<string,AnyProjectedInteractionHandle>>;}>;",
+    "createExperimentalMcpHandler": "function createExperimentalMcpHandler<Context>(options:CreateMcpServerOptions<Context>&Readonly<{backgroundReads:readonly string[];/** Must authenticate and authorize the same principal on every HTTP exchange. */ authorize(request:Request):boolean|Promise<boolean>;}>):Promise<Pick<McpHttpHandler,\"fetch\"|\"close\">&{controlChanged():Promise<void>;}>;",
     "createMcpHandler": "function createMcpHandler<Context>(options:CreateMcpServerOptions<Context>,handlerOptions?:BoundaryMcpHttpOptions):McpHttpHandler;",
     "createMcpServer": "function createMcpServer<Context>(options:CreateMcpServerOptions<Context>):Promise<McpServer>;",
     "serveHost": "function serveHost(options:ServeHostOptions):ServeHostResult;",

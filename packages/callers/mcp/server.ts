@@ -183,6 +183,13 @@ function inputSchemaFor(resolved: ResolvedBindingInteraction): JsonSchemaType {
 export async function createMcpServer<Context>(
   options: CreateMcpServerOptions<Context>,
 ): Promise<McpServer> {
+  return buildServer(options);
+}
+
+async function buildServer<Context>(
+  options: CreateMcpServerOptions<Context>,
+  runtime?: Awaited<ReturnType<typeof experimentalRuntime>>,
+): Promise<McpServer> {
   if (typeof options.context !== "function") {
     throw new AdapterError(
       "INVALID_DECLARATION",
@@ -217,6 +224,7 @@ export async function createMcpServer<Context>(
   );
   const names = new Set<string>();
   const server = new McpServer({ name: options.name, version: options.version }, {
+    ...(runtime ? { extensions: runtime.extensions } : {}),
     supportedProtocolVersions: ["2026-07-28"],
     ...(options.maxToolInputElements === undefined ? {} : { maxToolInputElements: options.maxToolInputElements }),
   });
@@ -237,6 +245,10 @@ export async function createMcpServer<Context>(
       declaration.description ??
       resolved.expected.docs.description ??
       resolved.expected.docs.summary;
+    const background = runtime?.reads.has(declaration.name);
+    if (background && (resolved.mode !== "direct" || resolved.expected.contract.changes.length !== 0)) {
+      throw new AdapterError("INVALID_DECLARATION", "backgroundReads", "only direct read tools may run as tasks");
+    }
     server.registerTool(
       declaration.name,
       {
@@ -291,8 +303,16 @@ export async function createMcpServer<Context>(
             ),
           );
         }
+        if (runtime && background) {
+          // The SDK negotiates task support before starting any read.
+          return runtime.start(extra, async () => mcpResult(await handoff.invoke(invocation, context)));
+        }
         try {
-          return mcpResult(await handoff.invoke(invocation, context));
+          const outcome = await handoff.invoke(invocation, context);
+          if (runtime && outcome.result.kind === "proposed") {
+            await runtime.changed().catch(() => undefined);
+          }
+          return mcpResult(outcome);
         } catch {
           // A checked invocation is never repeated or rebound. If validation of
           // the only outcome fails after dispatch, its completion is unknown.
@@ -329,4 +349,76 @@ export function toolsFor(
   projection: ToolSource,
 ): McpTool[] {
   return Object.values(projection.handles).map((handle) => tool(handle));
+}
+
+async function experimentalRuntime(reads: Set<string>) {
+  const [{ InMemoryTaskStore, TasksExtension }, { EventsExtension }] = await Promise.all([
+    import("@modelcontextprotocol/server/ext/tasks"),
+    import("@modelcontextprotocol/server/ext/events"),
+  ]);
+  const store = new InMemoryTaskStore();
+  const tasks = new TasksExtension(store, { defaultTtlMs: 60_000, defaultPollIntervalMs: 100 });
+  const events = new EventsExtension();
+  const change = events.registerEvent("boundary.control.changed", {
+    emitOnly: true,
+    payloadSchema: fromJsonSchema<Record<string, never>>({
+      type: "object", properties: {}, additionalProperties: false,
+    }),
+  });
+  return {
+    reads,
+    extensions: [tasks, events],
+    changed: () => change.emit({ data: {} }),
+    close: () => store.close(),
+    async start(extra: ServerContext, invoke: () => Promise<ReturnType<typeof mcpResult>>) {
+      const task = await tasks.create(extra);
+      const handle = store.handle(task.taskId);
+      void invoke().then(
+        result => handle.complete(result),
+        () => handle.fail({ code: -32603, message: "Boundary read failed" }),
+      ).catch(() => undefined); // A cancelled or expired task cannot be settled.
+      return task;
+    },
+  };
+}
+
+/** Experimental MCP 2.6 handler. Allocate one per authenticated principal and binding. */
+export async function createExperimentalMcpHandler<Context>(
+  options: CreateMcpServerOptions<Context> & Readonly<{
+    backgroundReads: readonly string[];
+    /** Must authenticate and authorize the same principal on every HTTP exchange. */
+    authorize(request: Request): boolean | Promise<boolean>;
+  }>,
+): Promise<Pick<McpHttpHandler, "fetch" | "close"> & { controlChanged(): Promise<void> }> {
+  const config = { ...options, tools: [...options.tools] };
+  const reads = new Set(config.backgroundReads);
+  for (const name of reads) {
+    if (!config.tools.some(entry => entry.name === name)) {
+      throw new AdapterError("INVALID_DECLARATION", "backgroundReads", "unknown MCP tool");
+    }
+  }
+  const runtime = await experimentalRuntime(reads);
+  try {
+    // Validate the entire binding and read selection before accepting traffic.
+    const initial = await buildServer(config, runtime);
+    await initial.close();
+    const handler = createMcpHttpHandler(() => buildServer(config, runtime), { legacy: "reject" });
+    let closed = false;
+    return {
+      async fetch(request, init) {
+        if (closed) return new Response(null, { status: 410 });
+        if (await config.authorize(request) !== true) return new Response(null, { status: 403 });
+        return closed ? new Response(null, { status: 410 }) : handler.fetch(request, init);
+      },
+      controlChanged: runtime.changed,
+      async close() {
+        closed = true;
+        runtime.close();
+        await handler.close();
+      },
+    };
+  } catch (error) {
+    runtime.close();
+    throw error;
+  }
 }
