@@ -112,6 +112,12 @@ Installation identity, expected and actual Programs and contracts, exact mode,
 arity, and `RealizationId`. It sends only version 1 invocations and validates
 that every version 1 outcome echoes those pins.
 
+For large discovery documents, pass a bounded `manifestLimits` option to
+`createProjectionClient(transport, options)` or `createRemoteSession(options)`.
+For example, `{ manifestLimits: { maxTotalNodes: 40000, maxPayloadBytes: 589824 } }`
+sets a discovery budget for a known host. The client copies the limits at
+construction. Invocation and outcome validation keep their own limits.
+
 For HTTP invocation, a protocol refusal on 401, 403, or 429 can prove
 dispatch never began. The client preserves the diagnostic code, path and
 HTTP status in `RemoteProtocolRejection`. A bare status or HTML login page

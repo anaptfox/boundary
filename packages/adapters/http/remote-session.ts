@@ -3,6 +3,7 @@ import {
   createRemoteSession as createClientRemoteSession,
   RemoteSessionError,
   type RemoteSession,
+  type RemoteSessionOptions,
   type RemoteSessionFailureCode,
   type RemoteSessionInvokeOptions,
   type RemoteSessionSelection,
@@ -23,6 +24,7 @@ export {
 
 export type SessionOptions = FetchTransportOptions &
   Readonly<{
+    manifestLimits?: RemoteSessionOptions["manifestLimits"];
     expectedInstallationId: string;
     maxAgeMs: number;
     clock?: () => number;
@@ -49,6 +51,7 @@ export function createRemoteSession(options: SessionOptions): RemoteSession {
   });
   return createClientRemoteSession({
     transport,
+    manifestLimits: options.manifestLimits,
     expectedInstallationId: options.expectedInstallationId,
     maxAgeMs: options.maxAgeMs,
     clock: options.clock,

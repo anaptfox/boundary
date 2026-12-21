@@ -13,15 +13,13 @@ import {
   validateHandoffInvocation,
   validateHandoffResponse,
   validateProjectionBindingManifest,
+  validateHandoffLimits,
+  type HandoffLimits,
   type HandoffInvocation,
   type HandoffOutcome,
   type HandoffRequestMeta,
 } from "@foxworth/boundary/handoff";
-import {
-  normalizeInspectResult,
-  type ClientInspectOptions,
-  type ClientTransport,
-} from "./transport";
+import { normalizeInspectResult, type ClientInspectOptions, type ClientTransport } from "./transport";
 
 export type RemoteSessionFailureCode =
   | "CLIENT_CLOSED"
@@ -64,6 +62,8 @@ export class RemoteSessionError extends Error {
 
 export type RemoteSessionOptions = Readonly<{
   transport: ClientTransport;
+  /** Discovery only. Invocation and outcome validation retain their own bounds. */
+  manifestLimits?: Partial<HandoffLimits>;
   expectedInstallationId: string;
   maxAgeMs: number;
   clock?: () => number;
@@ -73,10 +73,7 @@ export type RemoteSessionOptions = Readonly<{
 
 export type WaitOptions = Readonly<{ signal?: AbortSignal }>;
 
-export type RemoteSessionInvokeOptions = WaitOptions &
-  Readonly<{
-    requestMeta?: HandoffRequestMeta;
-  }>;
+export type RemoteSessionInvokeOptions = WaitOptions & Readonly<{ requestMeta?: HandoffRequestMeta }>;
 
 export type RemoteSessionSelection = Readonly<{
   interactionId: string;
@@ -184,6 +181,7 @@ export function createRemoteSession(
   }
 
   const transport = options.transport;
+  const manifestLimits = options.manifestLimits === undefined ? undefined : validateHandoffLimits(options.manifestLimits);
   const expectedInstallationId = options.expectedInstallationId;
   const maxAgeMs = options.maxAgeMs;
   const sessionSignal = options.signal;
@@ -242,7 +240,7 @@ export function createRemoteSession(
 
           let manifest: ProjectionBindingManifest;
           try {
-            manifest = validateProjectionBindingManifest(normalized.manifest);
+            manifest = validateProjectionBindingManifest(normalized.manifest, manifestLimits);
           } catch {
             throw localFailure("INVALID_DISCOVERY");
           }

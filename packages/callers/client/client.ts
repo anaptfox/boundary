@@ -14,6 +14,8 @@ import {
   createHandoffInvocation,
   validateHandoffResponse,
   validateProjectionBindingManifest,
+  validateHandoffLimits,
+  type HandoffLimits,
   type HandoffInvocation,
   type HandoffOutcome,
   type HandoffRequestMeta,
@@ -116,8 +118,15 @@ function outcomeError(
 }
 
 /** Build a client pinned to the first exact version 1 Binding handshake. */
-export function createProjectionClient(transport: ClientTransport): ProjectionClient {
+export function createProjectionClient(
+  transport: ClientTransport,
+  options: Readonly<{
+    /** Discovery only. Invocation and outcome validation retain their own bounds. */
+    manifestLimits?: Partial<HandoffLimits>;
+  }> = {},
+): ProjectionClient {
   assertTransport(transport);
+  const manifestLimits = options.manifestLimits === undefined ? undefined : validateHandoffLimits(options.manifestLimits);
   const handshake = Promise.resolve().then(async () => {
     let value: unknown;
     try {
@@ -131,7 +140,7 @@ export function createProjectionClient(transport: ClientTransport): ProjectionCl
       if (normalized.notModified) {
         throw new AdapterError("INVALID_RESPONSE", "transport.inspect", "unexpected not-modified response during handshake");
       }
-      const manifest = validateProjectionBindingManifest(normalized.manifest);
+      const manifest = validateProjectionBindingManifest(normalized.manifest, manifestLimits);
       const interactions = new Map(
         manifest.interactions.map((interaction) => [
           interactionKey(interaction.interactionId, interaction.mode),

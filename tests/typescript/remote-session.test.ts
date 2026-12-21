@@ -1,3 +1,4 @@
+import { createProjectionClient } from "@foxworth/boundary/client";
 import { describe, expect, it } from "vitest";
 import { portableSchema } from "@foxworth/boundary/program";
 import { executeHandoff, validateHandoffInvocation, type HandoffOutcome } from "@foxworth/boundary/handoff";
@@ -24,9 +25,9 @@ const Output = portableSchema<{ readonly value: string }>({
   additionalProperties: false,
 });
 
-async function fixture(installationId = "installation:remote-session") {
+async function fixture(installationId = "installation:remote-session", output = Output) {
   const interactions = {
-    echo: defineInteraction({ id: "remote.echo", input: Input, output: Output, reads: [], changes: [] }),
+    echo: defineInteraction({ id: "remote.echo", input: Input, output, reads: [], changes: [] }),
   } as const;
   const compiled = compileInteractions(interactions);
   const implementations = implementInteractions<typeof interactions, undefined>(interactions, {
@@ -357,4 +358,41 @@ describe("checked HTTP remote session", () => {
     expect(posts).toBe(2);
     session.close();
   });
+});
+
+it("bounds large discovery separately from invocation and snapshots the policy", async () => {
+  const output = portableSchema<{ readonly value: string }>({
+    type: "object",
+    properties: {
+      value: { type: "string" },
+      ...Object.fromEntries(Array.from({ length: 350 }, (_, i) => [
+        "field" + i, { type: "string", enum: Array.from({ length: 16 }, (_, n) => String(n)) },
+      ])),
+    },
+    required: ["value"],
+    additionalProperties: false,
+  });
+  const { manifest } = await fixture("installation:large", output);
+  const transport = {
+    inspect: async () => structuredClone(manifest),
+    invoke: async () => { throw new Error("oversized invocation reached transport"); },
+  };
+  await expect(createProjectionClient(transport).inspect()).rejects.toMatchObject({
+    code: "INVALID_RESPONSE", cause: { code: "PAYLOAD_TOO_MANY_NODES" },
+  });
+  const manifestLimits = { maxTotalNodes: 40000, maxPayloadBytes: 589824 };
+  const client = createProjectionClient(transport, { manifestLimits });
+  const session = createRemoteSession({
+    baseUrl: "http://local", expectedInstallationId: manifest.installationId,
+    maxAgeMs: 0, fetch: async () => response(manifest), manifestLimits,
+  });
+  manifestLimits.maxTotalNodes = 1;
+  try {
+    expect((await client.inspect()).bindingDigest).toBe(manifest.bindingDigest);
+    expect((await session.inspect()).bindingDigest).toBe(manifest.bindingDigest);
+    await expect(client.callRaw("remote.echo", Array.from({ length: 20 }, () => Array(600).fill(0))))
+      .rejects.toMatchObject({ code: "PAYLOAD_TOO_MANY_NODES" });
+  } finally {
+    session.close();
+  }
 });
