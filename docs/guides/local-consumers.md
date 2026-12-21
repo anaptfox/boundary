@@ -47,7 +47,10 @@ the ranges in the generated package manifest:
 | `/frameworks/hono`, `/frameworks/trpc`, `/frameworks/vite` | `hono`, `@trpc/server`, `vite`, respectively |
 | `/electron`, `/electron/ipc` | `electron` |
 | `/yjs`, `/automerge` | `yjs`, `@automerge/automerge`, respectively |
-| `/plugin` | `@bytecodealliance/jco` |
+
+TypeScript component hosts now import from `@foxworth/sigil-component`.
+Install its matching Jco peer and preserve the worker assets in that package.
+Use one Boundary instance across the host and component adapter.
 
 Keep each vendored digest directory unchanged. Refresh by packing again,
 copying the new snapshot, and installing its new relative path. Different bytes
@@ -160,8 +163,7 @@ valid implementations and Bindings. Keep those authenticity checks intact.
 
 Browser applications bundle the supported `/client` and `/react` entries and
 explicitly import `/react/styles.css` when needed. Node servers externalize
-Boundary and retain the installed package, including `/plugin` worker assets
-resolved relative to the package. The generated package ships JavaScript and
+Boundary and retain the installed package. The generated package ships JavaScript and
 declarations; consumers do not need a source alias or TypeScript transpilation
 rule solely for Boundary. A mutable `dist/boundary/` directory or global link
 is not the supported external local dependency.

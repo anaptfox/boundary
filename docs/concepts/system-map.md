@@ -94,8 +94,7 @@ callers & platform adapters
   @foxworth/boundary/cloudflare   Workers & Durable Objects helpers
   @foxworth/boundary/electron     sandboxed Electron IPC (+ /electron/ipc)
 
-guests & discovery
-  @foxworth/boundary/plugin       WIT projection, WASM component inspection and loading
+discovery
   @foxworth/boundary/reach        Reach records
   @foxworth/boundary/bus          local discovery bus client
 

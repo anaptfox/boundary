@@ -1,7 +1,7 @@
 # Boundary SDK
 
 `@foxworth/boundary` is one package with explicit subpath interfaces. The root
-exports native host authoring. Core, discovery, guests, callers, and adapters
+exports native host authoring. Core, discovery, callers, and adapters
 are source modules; they are not independently published packages. Optional
 runtimes are peer dependencies loaded only by the selected subpath.
 
@@ -9,7 +9,6 @@ runtimes are peer dependencies loaded only by the selected subpath.
 packages/
   core/        program, host, drafts, artifact, handoff, control
   discovery/   reach, bus
-  guests/      plugin
   callers/     client, inspector, react, mcp, webmcp
   adapters/    http, frameworks, cloudflare, electron, yjs, automerge
 ```
@@ -17,13 +16,12 @@ packages/
 Use `defineInteraction` from `@foxworth/boundary` for a declaration, then
 compile, implement, install, project, and bind it. The host retains its domain
 identifiers and execution rules. `@foxworth/boundary/reach` locates a Binding;
-`/bus` registers local Reach records; `/plugin` admits guest realizations
-against the imports the host provides.
+`/bus` registers local Reach records.
 
 The browser [interaction inspector](../docs/guides/interaction-inspector.md) displays a selected Binding and invokes through a host-owned transport.
 
 Install the SDK once. The Host root requires Zod; the portable `/program`
-subpath does not. React, MCP, framework, Electron, Yjs, Automerge, and plugin
+subpath does not. React, MCP, framework, Electron, Yjs, and Automerge
 runtimes are optional peers required only by their owning subpaths. Yjs and
 Automerge subpaths (`/yjs` and `/automerge`) are
 **experimental** and capture local document versions
@@ -77,7 +75,6 @@ docs check fails when it drifts.
 | `@foxworth/boundary/mcp` | `callers/mcp` | `callers/mcp/index.ts` |
 | `@foxworth/boundary/observations` | `core/host` | `core/host/observations/index.ts` |
 | `@foxworth/boundary/plan` | `core/plan` | `core/plan/index.ts` |
-| `@foxworth/boundary/plugin` | `guests/plugin` | `guests/plugin/index.ts` |
 | `@foxworth/boundary/program` | `core/program` | `core/program/index.ts` |
 | `@foxworth/boundary/program/zod` | `core/program` | `core/program/zod.ts` |
 | `@foxworth/boundary/reach` | `discovery/reach` | `discovery/reach/index.ts` |

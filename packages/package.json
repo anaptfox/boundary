@@ -43,7 +43,6 @@
     "./mcp": "./callers/mcp/index.ts",
     "./observations": "./core/host/observations/index.ts",
     "./plan": "./core/plan/index.ts",
-    "./plugin": "./guests/plugin/index.ts",
     "./program": "./core/program/index.ts",
     "./program/zod": "./core/program/zod.ts",
     "./reach": "./discovery/reach/index.ts",
@@ -62,7 +61,6 @@
   },
   "peerDependencies": {
     "@automerge/automerge": "^3.5.0",
-    "@bytecodealliance/jco": "^1.37.0",
     "@modelcontextprotocol/server": "^2.3.1",
     "@trpc/server": "^11.18.0",
     "electron": ">=33.0.0",
@@ -92,9 +90,6 @@
       "optional": true
     },
     "electron": {
-      "optional": true
-    },
-    "@bytecodealliance/jco": {
       "optional": true
     },
     "yjs": {
@@ -160,10 +155,6 @@
       "./mcp": "./dist/mcp.js",
       "./observations": "./dist/observations.js",
       "./plan": "./dist/plan.js",
-      "./plugin": {
-        "types": "./dist/plugin.d.ts",
-        "node": "./dist/plugin.js"
-      },
       "./program": "./dist/program.js",
       "./program/zod": "./dist/program/zod.js",
       "./reach": "./dist/reach.js",

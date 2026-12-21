@@ -11,6 +11,8 @@ calculation. The host declares `images.makeThumbnail`; the plugin receives only
 source dimensions through the `images` footprint and returns resized dimensions.
 The host keeps image bytes, credentials, admission, and interaction meaning.
 
+Use `@foxworth/sigil-component` with Jco 1.44.0 for the TypeScript component runtime. Boundary owns the interaction contract.
+
 ## Declare the interaction
 
 Use the ordinary handler-free declaration:
@@ -41,7 +43,7 @@ Project that Program into the `boundary:guest` world. The interaction export is 
 as `images-make-thumbnail`:
 
 ```ts
-import { projectWit } from "@foxworth/boundary/plugin";
+import { projectWit } from "@foxworth/sigil-component";
 
 const projection = projectWit(compiled.program);
 const exportName = projection.interactions[0].witName;
@@ -61,6 +63,35 @@ concrete plugin artifact. It imports
 `boundary:guest/footprints@1.0.0#images`, exports `images-make-thumbnail`, asks for
 `{ imageId, maxWidth }`, and calculates an aspect-ratio-preserving result.
 
+## Bundle a JavaScript or TypeScript guest
+
+For trusted build inputs, install Jco 1.44.0.
+The optional `bundlePluginSource` helper resolves local modules, removes
+TypeScript syntax and checks the emitted exports against the projected world.
+It accepts a static external import only for the projected footprint interface.
+It does not install Node shims or modify your WIT. Type-check source separately.
+
+```ts
+import { writeFile } from "node:fs/promises";
+import { bundlePluginSource } from "@foxworth/sigil-component";
+
+const guest = await bundlePluginSource(
+  "examples/guests/thumbnail/javascript/thumbnail.js",
+  compiled.program,
+);
+await writeFile("guest.js", guest.source);
+await writeFile("guest.wit", guest.projection.wit);
+```
+
+```sh
+jco componentize guest.js --wit guest.wit --world-name guest --out guest.wasm --disable all
+wasm-tools validate --features component-model guest.wasm
+```
+
+The bundle check examines module names only. The host must still inspect the
+actual component imports, validate their signatures and supply its own grants.
+Use the exact WIT from the build when computing the digest below.
+
 ## Inspect and load it in TypeScript
 
 The host hashes the exact WIT source it persisted, provides only the `images`
@@ -73,7 +104,7 @@ import {
   createPluginExecutor,
   inspectPlugin,
   loadPlugin,
-} from "@foxworth/boundary/plugin";
+} from "@foxworth/sigil-component";
 
 const witDigest = `sha256:${createHash("sha256").update(projection.wit).digest("hex")}`;
 const imports = new HostImports("boundary:guest/footprints@1.0.0").provide("images");
@@ -197,7 +228,7 @@ await loaded.instance.close();
 await executor.close();
 ```
 
-The [TypeScript Binding proof](../../tests/typescript/plugin-binding.test.ts)
+The Sigil component Binding test
 exercises this composition, checks the `200 × 150` result, and verifies that
 an uncertain host reply stays uncertain without an automatic retry.
 

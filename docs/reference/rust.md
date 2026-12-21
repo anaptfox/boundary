@@ -23,7 +23,7 @@ decision and acceptance gate.
 | [`boundary-bus`](../../crates/boundary-bus/README.md) | Per-user local bus that resolves Reach records | composition | 1.98 | `@foxworth/boundary/bus` |
 | [`boundary-reach`](../../crates/boundary-reach/README.md) | Reach records, HTTP framing, and the blocking client (`client` feature) | composition | 1.98 | `@foxworth/boundary/reach`, `/http/protocol` |
 | [`boundary-mcp`](../../crates/boundary-mcp/README.md) | Model Context Protocol server over reachable interactions | composition | 1.98 | `@foxworth/boundary/mcp` |
-| [`boundary-plugin`](../../crates/boundary-plugin/README.md) | WASM guest realizations run by wasmtime | composition | 1.98 | `@foxworth/boundary/plugin` |
+| [`boundary-plugin`](../../crates/boundary-plugin/README.md) | WASM guest realizations run by wasmtime | composition | 1.98 | `@foxworth/sigil-component` |
 
 The tiers and minimum versions come from
 [`config/rust-crate-tiers.json`](../../config/rust-crate-tiers.json). Pure crates
@@ -102,8 +102,8 @@ vector.
 | `control-recovery.json` | Control recovery traces: apply suppression | `boundary-core/tests/control_lifecycle.rs` | `tests/typescript/control-durable-crash.test.ts` |
 | `reach.json` | Reach record shape | `boundary-reach/tests/reach_conformance.rs` | `tests/typescript/reach-record.test.ts` |
 | `http-framing.json` | HTTP framing of Handoff | `boundary-reach/tests/http_framing_conformance.rs` | `tests/typescript/http-framing-conformance.test.ts` |
-| `wasm-projection.json` | WIT projection of a Program | `boundary-plugin/tests/wasm_projection_conformance.rs` | `tests/typescript/plugin-wit.test.ts` |
-| `wasm-import-subset.json` | bind-time guest import refusal | `boundary-plugin/tests/wasm_import_subset.rs` | `tests/typescript/wasm-import-subset.test.ts` |
+| `wasm-projection.json` | WIT projection of a Program | `boundary-plugin/tests/wasm_projection_conformance.rs` | Sigil component `tests/typescript/plugin-wit.test.ts` |
+| `wasm-import-subset.json` | bind-time guest import refusal | `boundary-plugin/tests/wasm_import_subset.rs` | Sigil component `tests/typescript/wasm-import-subset.test.ts` |
 
 Paths under `boundary-core/`, `boundary-reach/`, and `boundary-plugin/` are
 relative to `crates/`.

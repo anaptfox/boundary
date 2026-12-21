@@ -3,7 +3,7 @@
 Boundary is one mixed-language monorepo with two native implementations:
 
 - `packages/` is the single `@foxworth/boundary` TypeScript SDK. Its source
-  modules are grouped under `core/`, `discovery/`, `guests/`, `callers/`, and
+  modules are grouped under `core/`, `discovery/`, `callers/`, and
   `adapters/`. Each public subpath points directly to its owning module.
 - `tests/typescript/` contains TypeScript in-process tests.
 - `crates/` and `examples/concepts/rust/` contain the native Rust

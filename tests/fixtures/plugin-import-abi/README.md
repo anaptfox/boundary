@@ -27,7 +27,7 @@ independently. Regenerating bytes never regenerates expectations.
 
 The core modules leave the imported function unnamed and call it by index. A
 name-bearing `call $images` is also read correctly now (an identifier is the
-token after its keyword, covered by `tests/typescript/plugin-component-projection.test.ts`),
+token after its keyword, covered by Sigil component `tests/typescript/plugin-component-projection.test.ts`),
 but the fixtures stay as reviewed.
 
 `just fixtures-verify` parses every `*.wat` with the pinned `wasm-tools`
