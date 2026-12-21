@@ -207,6 +207,7 @@
   },
   "./automerge": {
     "AutomergeCapture": "interface AutomergeCapture<T>{readonly engine:\"automerge\";readonly heads:readonly string[];encode():Uint8Array;read<Result extends JsonValue>(project:(doc:Automerge.Doc<T>)=>Result|PromiseLike<Result>):Promise<Result>;}",
+    "captureAttestedAutomerge": "function captureAttestedAutomerge<T>(doc:Automerge.Doc<T>,{receiverAuthor}:{readonly receiverAuthor:string;}):AutomergeCapture<T>;",
     "captureAutomerge": "function captureAutomerge<T>(doc:Automerge.Doc<T>):AutomergeCapture<T>;"
   },
   "./build": {
