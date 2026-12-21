@@ -149,64 +149,11 @@ each Binding, context resolver, path, and tool list. `fetchTransport.invoke`
 accepts optional per-call `headers` so a page can stamp claims without putting
 them in the invocation body.
 
-## MCP — `@foxworth/boundary/mcp`
+## MCP — `@foxworth/harness/mcp`
 
-New Harness hosts can import the low-level bindings from
-`@foxworth/harness/mcp` alongside their grant-aware handler. Existing hosts
-can keep using the Boundary entry until they have verified discovery,
-denial, cancellation and shutdown against a matching Harness build.
+Import the low-level bindings from Harness. Verify discovery, denial, cancellation and shutdown before switching hosts.
 Use one Boundary instance across both packages. Browser WebMCP remains
 a separate `@foxworth/boundary/webmcp` integration.
-
-`tool(handle, presentation)` maps one projected handle to one explicit MCP tool
-name and presentation. `toolsFor(projection)` is that mapping for every handle
-on a Projection. `createMcpServer` and `createMcpHandler` require a live
-Binding plus a context resolver. They expose only supplied tool declarations.
-Changing a tool name does not change interaction identity. The context resolver
-receives the official `extra` (including `extra.http.req`) and a `request`
-when the SDK supplied one. The tool list presents the Binding; omitting a
-projected interaction from it hides nothing and changes no admission.
-`serveHost({ doors, mcp })` composes protocol doors and an optional MCP mount
-into one Fetch handler. MCP `tools` is a fixed array for the life of that
-handler; a model that must see less is served a Binding of a narrower
-Projection.
-
-The adapter requires `@modelcontextprotocol/server` 2.3.1 or later and serves
-protocol **2026-07-28**. HTTP handlers reject legacy protocol requests.
-`extra` is the upstream `ServerContext`; verified identity is available at
-`extra.http?.authInfo` after the host passes it to `handler.fetch`.
-
-`tool(handle, { scopeChallenge })` accepts the upstream scope preflight.
-The host authenticates before selecting a Binding; scope checks only narrow
-admission. `createMcpHandler(options, handlerOptions)` and
-`serveHost({ mcp: { handlerOptions, ... } })` expose body limits and response
-configuration, with the legacy switch excluded. `maxToolInputElements` bounds
-server validation work. `await serving.dispose()` waits for MCP shutdown.
-
-The MCP adapter does not reserve transport, authentication, server lifecycle,
-tool selection, or administrative Control authority. Arbitrary host failures
-are sanitized by the same Handoff interface used by every other transport.
-
-### Experimental tasks and Control events
-
-With MCP server SDK 2.6.0, use `await createExperimentalMcpHandler({ ...options,
-backgroundReads: ["list"], authorize })` for a private HTTP endpoint. Create one
-handler per principal and Binding. The host must check the same identity and
-its current access on every request in `authorize(request)`, including task
-polls. Close the handler on revocation to disconnect open subscriptions.
-Limit request rates and concurrent tasks at the host.
-
-Only named direct tools with no declared changes can run in the background.
-They require a task-capable client. Results live in process for 60 seconds.
-Cancellation stops delivery and may leave the underlying read running.
-A restart loses pending tasks. Do not use this handler for durable jobs.
-
-A request tool returns its proposal immediately. A proposal triggers a
-best-effort `boundary.control.changed` event with an empty object.
-The host can call `await handler.controlChanged()` after subsequent Control
-transitions. Subscribers should refresh the authorized view after any event,
-gap or reconnect. No event or task grants approval or execution authority.
-Call `await handler.close()` to release the task store and HTTP exchanges.
 
 ## WebMCP — `@foxworth/boundary/webmcp`
 
@@ -423,32 +370,3 @@ for lifecycle and delivery limits.
 Import `electronIpcTransport` from `@foxworth/boundary/electron/ipc` in a renderer bundle.
 This entry excludes the Node HTTP and window adapter; the main process continues
 to import `createProjectionElectronMain` from `@foxworth/boundary/electron`.
-
-## Read-only CRDT snapshots
-
-**Status: experimental.** These Boundary adapters are for evaluation; their
-APIs may change incompatibly and have no production support commitment. See
-[availability and support](../concepts/current-status.md#experimental-integrations).
-
-`@foxworth/boundary/yjs` and `@foxworth/boundary/automerge` capture a local
-document version and expose copied encoded bytes plus an asynchronous JSON
-projection. Capture is synchronous; every `read` uses a fresh materialized
-document and holds it until an asynchronous projector settles. A read does not
-access the source document again. Returned data is normalized through the
-portable JSON boundary.
-
-| Import | Version marker | Captured bytes | Engine limitation |
-|---|---|---|---|
-| `@foxworth/boundary/yjs` | `frontier`: hex encoded Yjs snapshot, including its delete set | Full-state Yjs update | Attached subdocuments are refused because their contents are not in the parent update. |
-| `@foxworth/boundary/automerge` | `heads`: copied heads from the captured clone | `Automerge.save` bytes from that clone | Project plain JSON; do not return an Automerge proxy as portable data. |
-
-These are read-only snapshot helpers, not execution adapters or authority
-surfaces. They do not synchronize or mutate replicas, persist bytes, assign
-application IDs, validate domain schemas, or decide whether a captured value
-may be accepted. The host owns metadata, schemas, candidate storage, peer
-policy, persistence, and synchronization. Yjs document configuration,
-provider/awareness state, and subdocument contents are outside the captured
-parent update.
-
-See the [CRDT snapshot guide](../guides/crdt-snapshots.md) for usage, official
-engine references, and the limits of the local replica example.

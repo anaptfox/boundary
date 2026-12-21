@@ -123,5 +123,3 @@ Bump `realizationVersion` whenever handler behavior changes; Boundary never hash
 - independent Projections persisted or shared across processes/Rust;
 - live hot-rebinding via `createBindingSlot`;
 - `bindAuthorizedProjection` to narrow auth context into handlers and observed reads.
-
-For experimental read-only Yjs and Automerge snapshot projections, see [CRDT snapshots](./crdt-snapshots.md).

@@ -66,7 +66,7 @@ const fromScript = () => caller.call(
 ## 3. Attach a transport or UI adapter
 
 - **In-process:** Use the typed Caller directly (`caller.call(...)`, `caller.direct.*`, or exhaustive `caller.try.*`).
-- **Over the network / across processes:** Pass the Binding to an adapter—`@foxworth/boundary/http`, `@foxworth/boundary/mcp`, `@foxworth/boundary/webmcp`, `@foxworth/boundary/electron`, or your own transport over `@foxworth/boundary/handoff`.
+- **Over the network / across processes:** Pass the Binding to an adapter—`@foxworth/boundary/http`, `@foxworth/harness/mcp`, `@foxworth/boundary/webmcp`, `@foxworth/boundary/electron`, or your own transport over `@foxworth/boundary/handoff`.
 
 One crucial rule: **adapters present the entire Binding.** There is no adapter-level "hide this tool" flag. If a caller shouldn't see an action, bind a narrower Projection—so what is hidden and what is unenforceable can never drift apart.
 

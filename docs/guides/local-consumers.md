@@ -43,10 +43,13 @@ the ranges in the generated package manifest:
 | --- | --- |
 | `/program/zod` | `zod` |
 | `/react` | `react` |
-| `/mcp` | `@modelcontextprotocol/server` |
 | `/frameworks/hono`, `/frameworks/trpc`, `/frameworks/vite` | `hono`, `@trpc/server`, `vite`, respectively |
 | `/electron`, `/electron/ipc` | `electron` |
-| `/yjs`, `/automerge` | `yjs`, `@automerge/automerge`, respectively |
+
+Migrate TypeScript MCP imports to `@foxworth/harness/mcp` and Automerge
+snapshot reads to `@foxworth/float/automerge` before upgrading. For Yjs,
+use an application-owned snapshot helper.
+Keep the previous snapshot for any consumer still importing a retired path.
 
 TypeScript component hosts now import from `@foxworth/sigil-component`.
 Install its matching Jco peer and preserve the worker assets in that package.

@@ -10,18 +10,10 @@ import { TODO_UI_PORT } from "../endpoints";
 const here = dirname(fileURLToPath(import.meta.url));
 const workspace = resolve(here, "../../../..");
 
-let servingPromise: ReturnType<typeof createTodoServing> | undefined;
-
-function todoServing() {
-  servingPromise ??= createTodoServing();
-  return servingPromise;
-}
-
 function todoDesktopPlugin(): Plugin {
   return {
     name: "todo-desktop",
-    async configureServer(server) {
-      const serving = await todoServing();
+    configureServer(server) {
       let desktop: ChildProcess | undefined;
       const openDesktop = () => {
         if (desktop) return;
@@ -34,7 +26,6 @@ function todoDesktopPlugin(): Plugin {
       else server.httpServer?.once("listening", openDesktop);
 
       server.httpServer?.once("close", () => {
-        serving.dispose();
         desktop?.kill();
       });
     },
@@ -42,7 +33,7 @@ function todoDesktopPlugin(): Plugin {
 }
 
 export default defineConfig(async () => {
-  const serving = await todoServing();
+  const serving = await createTodoServing();
   return {
     root: here,
     plugins: [

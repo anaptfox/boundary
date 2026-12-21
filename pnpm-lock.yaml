@@ -192,16 +192,10 @@ importers:
       '@arethetypeswrong/core':
         specifier: 0.18.5
         version: 0.18.5
-      '@automerge/automerge':
-        specifier: 3.6.0
-        version: 3.6.0
       '@foxworth/boundary':
         specifier: workspace:*
         version: link:packages
       '@modelcontextprotocol/client':
-        specifier: ^2.6.0
-        version: 2.6.0
-      '@modelcontextprotocol/server':
         specifier: ^2.6.0
         version: 2.6.0
       '@testing-library/react':
@@ -273,9 +267,6 @@ importers:
       webmcp-types:
         specifier: 0.2.0
         version: 0.2.0
-      yjs:
-        specifier: 13.6.33
-        version: 13.6.33
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -291,9 +282,6 @@ importers:
       '@foxworth/boundary':
         specifier: workspace:*
         version: link:../../../../packages
-      '@modelcontextprotocol/server':
-        specifier: ^2.6.0
-        version: 2.6.0
       '@tiptap/core':
         specifier: 3.35.1
         version: 3.35.1(@tiptap/pm@3.35.1)
@@ -408,26 +396,17 @@ importers:
       vite:
         specifier: ^8.0.0
         version: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)
-      yjs:
-        specifier: ^13.6.33
-        version: 13.6.33
       zod:
         specifier: ^4.6.5
         version: 4.6.7
 
     devDependencies:
-      '@automerge/automerge':
-        specifier: 3.6.0
-        version: 3.6.0
       '@bytecodealliance/jco':
         specifier: 1.44.0
         version: 1.44.0
       '@cloudflare/workers-types':
         specifier: ^5.20261217.1
         version: 5.20261217.1
-      '@modelcontextprotocol/server':
-        specifier: ^2.6.0
-        version: 2.6.0
       '@noble/hashes':
         specifier: ^2.4.0
         version: 2.4.0
@@ -526,9 +505,6 @@ packages:
   '@arethetypeswrong/core@0.18.5':
     resolution: {integrity: sha512-9ytjzGwxjm9Uz7I9avfbt5vlQt6uk9uRRESzJjqrznl6WKvI6dwYTo+vJ3U02Wrq/mR3iql/PzhvHhKdJIAjDQ==}
     engines: {node: '>=20'}
-
-  '@automerge/automerge@3.6.0':
-    resolution: {integrity: sha512-YnN/bq1jmBKZEehhpyN7NOYSrphzE32nlJ+eIDB+lVtMF3VavTcmhR/1SayUdulcVIAYeFWQ7J7TADEZKi04Pg==}
 
   '@babel/code-frame@7.29.7':
     resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
@@ -1195,10 +1171,6 @@ packages:
 
   '@modelcontextprotocol/core@2.6.0':
     resolution: {integrity: sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA==}
-    engines: {node: '>=20'}
-
-  '@modelcontextprotocol/server@2.6.0':
-    resolution: {integrity: sha512-pNAHpwuJ7EhB70XxG3EQOiRSe7/LMA70OaHzK38xnoUaSl/tVxTlqE2OR3fHDcwJsPyS6wNqLMlT4pvWiG7iFg==}
     engines: {node: '>=20'}
 
   '@napi-rs/lzma-android-arm-eabi@1.5.1':
@@ -3095,9 +3067,6 @@ packages:
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
-  isomorphic.js@0.2.5:
-    resolution: {integrity: sha512-PIeMbHqMt4DnUP3MA/Flc0HElYjMXArsw1qwJZcm9sqR8mq3l8NYizFMty0pWwE/tzIGH3EKK5+jes5mAr85yw==}
-
   jose@6.2.14:
     resolution: {integrity: sha512-3JasLuki1NRLQvY4wCoC37KZk4qxoBx2k2aFqLxT84IezqW0bkJKnNtxnZj/Fu1xsQivoc/lytxaRHJoGLjJ1A==}
 
@@ -3115,11 +3084,6 @@ packages:
   kleur@4.1.5:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
     engines: {node: '>=6'}
-
-  lib0@0.2.119:
-    resolution: {integrity: sha512-vh+TiejVy8Xm+hCdnRfn9BthGNvNUZdEXltNjVZL3TzRIKP3s1lnQh8pWd/Q0wCgY0FPAGVVjFF4ZiHUV3LFgA==}
-    engines: {node: '>=16'}
-    hasBin: true
 
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
@@ -4033,10 +3997,6 @@ packages:
     resolution: {integrity: sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==}
     engines: {node: '>=18'}
 
-  yjs@13.6.33:
-    resolution: {integrity: sha512-q/UYvr1gOk4XII+Cu1CW2dINjYqJJFifTzogEaIARznrvX7uOlHsdTEXcnOBMuIsrCGEEKdNxi74kyMLZlKVfw==}
-    engines: {node: '>=16.0.0', npm: '>=8.0.0'}
-
   youch-core@0.3.3:
     resolution: {integrity: sha512-ho7XuGjLaJ2hWHoK8yFnsUGy2Y5uDpqSTq1FkHLK4/oqKtyUU1AFbOOxY4IpC9f0fTLjwYbslUz0Po5BpD1wrA==}
 
@@ -4135,8 +4095,6 @@ snapshots:
       semver: 7.8.5
       typescript: 5.6.1-rc
       validate-npm-package-name: 5.0.1
-
-  '@automerge/automerge@3.6.0': {}
 
   '@babel/code-frame@7.29.7':
     dependencies:
@@ -4660,12 +4618,6 @@ snapshots:
 
   '@modelcontextprotocol/core@2.6.0':
     dependencies:
-      zod: 4.6.7
-
-  '@modelcontextprotocol/server@2.6.0':
-    dependencies:
-      '@modelcontextprotocol/core': 2.6.0
-      '@opentelemetry/api': 1.9.1
       zod: 4.6.7
 
   '@napi-rs/lzma-android-arm-eabi@1.5.1':
@@ -5925,8 +5877,6 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isomorphic.js@0.2.5: {}
-
   jose@6.2.14: {}
 
   js-tokens@4.0.0: {}
@@ -5936,10 +5886,6 @@ snapshots:
   json-schema@0.4.0: {}
 
   kleur@4.1.5: {}
-
-  lib0@0.2.119:
-    dependencies:
-      isomorphic.js: 0.2.5
 
   lightningcss-android-arm64@1.33.0:
     optional: true
@@ -7173,10 +7119,6 @@ snapshots:
   ws@8.23.1: {}
 
   yallist@5.0.0: {}
-
-  yjs@13.6.33:
-    dependencies:
-      lib0: 0.2.119
 
   youch-core@0.3.3:
     dependencies:

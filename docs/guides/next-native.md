@@ -66,7 +66,7 @@ the rich editor needs JavaScript, not WebMCP or a model provider.
 
 Session switching, unsaved-draft warnings, save status, and revision conflicts
 are shown in the example. It includes the local collaborators described below,
-external MCP and optional WebMCP, plus a separate durable publication review.
+optional WebMCP, plus a separate durable publication review.
 
 ## A document and two local collaborators
 
@@ -145,7 +145,7 @@ history, interruption and scheduling belong to the app, not Boundary core.
 
 Draft saves and publication are different jobs. `documents.save` changes the
 working document. `documents.publish` is selected **only in request mode**:
-the human, Editor, MCP and WebMCP can request review of a saved revision, but
+the human, Editor and WebMCP can request review of a saved revision, but
 requesting does not publish. The application retains Control administration
 on the server; Alice's Server Action checks the exact proposal ID and digest,
 records her approval, grants and executes. Bob and delegated agents cannot
@@ -164,22 +164,15 @@ again. Working-document JSON storage still has only single-process write
 serialization. Publication durability does not upgrade chat or draft storage
 into a distributed system.
 
-`/api/mcp` selects tools from a server-mapped local bearer fixture. Executor,
-delegator and workspace are derived there, never from tool input. The
-`folio-local-read` fixture exposes reading and public publication status;
-`folio-local-draft` also exposes draft saving and publication requests. These
-documented development credentials are not production authentication. Replace
-them and seeded cookies with verified app identity before exposing the demo.
-
 WebMCP registers selected browser handles through `/api/agent-boundary`, hydrates
 them from the Binding manifest, and derives the current session on every call.
 Unmount/session changes dispose registrations. If the browser lacks WebMCP,
 the document, chat and review forms still work. Tool visibility does not grant
 permission: Host admission independently checks scope and allowed interactions.
-Neither entry point exposes approve, grant, execute or a journal object.
+The agent route does not expose approve, grant, execute or a journal object.
 
 Here, public status means safe for authorized workspace callers, not anonymous
-internet access: Alice, Bob and the read delegation can see the shared document
+internet access: Alice and Bob can see the shared document
 and its review previews. Foreign workspace and missing-session calls are denied.
 The local seeded identity is an explicit fixture, not a production security proof.
 

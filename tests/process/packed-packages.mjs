@@ -94,7 +94,6 @@ try {
   // framework peers are linked from this verified workspace after install so
   // the offline smoke cannot drift to a newer transitive dependency graph.
   for (const external of [
-    "@modelcontextprotocol/server",
     "@trpc/server",
     "zod",
   ]) {
@@ -500,7 +499,6 @@ console.log("Packed observed reads validate point evidence, refresh authorizatio
     "@foxworth/boundary/frameworks/hono",
     "@foxworth/boundary/frameworks/next",
     "@foxworth/boundary/frameworks/vite",
-    "@foxworth/boundary/mcp",
     "@foxworth/boundary/webmcp",
     "@foxworth/boundary/react",
     "@foxworth/boundary/cloudflare",
@@ -513,18 +511,6 @@ console.log("Packed observed reads validate point evidence, refresh authorizatio
     `const specifiers = ${JSON.stringify(specifiers)};\nfor (const specifier of specifiers) {\n  const loaded = await import(specifier);\n  if (!loaded || typeof loaded !== "object") throw new Error(\`failed to import \${specifier}\`);\n}\n`,
   );
   run(process.execPath, [path.join(temporaryRoot, "runtime.mjs")], {
-    cwd: temporaryRoot,
-  });
-
-  const workerdSmoke = path.join(temporaryRoot, "mcp-frozen-schema-workerd-smoke.mjs");
-  writeFileSync(
-    workerdSmoke,
-    readFileSync(
-      path.join(workspaceRoot, "tests/process/mcp-workerd-schema.mjs"),
-      "utf8",
-    ),
-  );
-  run(process.execPath, ["--conditions=workerd", workerdSmoke], {
     cwd: temporaryRoot,
   });
 

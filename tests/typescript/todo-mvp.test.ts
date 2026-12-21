@@ -1,9 +1,8 @@
+import { createTodoServing } from "../../examples/apps/typescript/todo-multisurface/serve";
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { InteractionFault } from "@foxworth/boundary";
 import { createTodoHost } from "../../examples/apps/typescript/todo-multisurface/host";
 import { runTodoHost } from "../../examples/apps/typescript/todo-multisurface/run";
-import { createTodoMcpHandler } from "../../examples/apps/typescript/todo-multisurface/serve";
 
 describe("Todo MVP fixture", () => {
   it("runs one Installation through screen and agent callers", async () => {
@@ -71,52 +70,9 @@ describe("Todo MVP fixture", () => {
     ).rejects.toBeInstanceOf(InteractionFault);
   });
 
-  it("exposes the agent Binding as regular MCP tools", async () => {
-    const host = await createTodoHost();
-    const handler = createTodoMcpHandler(host);
-    const transport = new StreamableHTTPClientTransport(
-      new URL("http://test.local/mcp"),
-      { fetch: (url, init) => handler.fetch(new Request(url, init)) },
-    );
-    const client = new Client(
-      { name: "todo-mvp-test", version: "0.0.0" },
-      { versionNegotiation: { mode: "auto" } },
-    );
-    await client.connect(transport);
-
-    const listed = await client.listTools();
-    expect(listed.tools.map((entry) => entry.name).sort()).toEqual([
-      "todos.complete",
-      "todos.list",
-      "todos.reopen",
-    ]);
-    expect(listed.tools.find((entry) => entry.name === "todos.complete")).toMatchObject({
-      description: "Mark one todo complete.",
-      annotations: { readOnlyHint: false },
-    });
-
-    const completed = await client.callTool({
-      name: "todos.complete",
-      arguments: { id: 1 },
-    });
-    expect(completed.isError).toBeFalsy();
-    expect(completed.structuredContent).toMatchObject({
-      version: 1,
-      interactionId: "todos.complete",
-      mode: "direct",
-      certainty: "completed",
-      result: {
-        kind: "returned",
-        value: { id: 1, title: "Ship Boundary", completed: true },
-      },
-    });
-    expect(host.store.get(1)).toEqual({
-      id: 1,
-      title: "Ship Boundary",
-      completed: true,
-    });
-
-    await client.close();
-    await handler.close();
+  it("mounts only the two Handoff routes", async () => {
+    const serving = await createTodoServing();
+    expect(serving.paths).toEqual(["/_boundary/screen", "/_boundary/agent"]);
+    expect((await serving.handler(new Request("http://test.local/mcp"))).status).toBe(404);
   });
 });

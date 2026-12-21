@@ -21,10 +21,8 @@
   },
   "devDependencies": {
     "@arethetypeswrong/core": "0.18.5",
-    "@automerge/automerge": "3.6.0",
     "@foxworth/boundary": "workspace:*",
     "@modelcontextprotocol/client": "^2.6.0",
-    "@modelcontextprotocol/server": "^2.6.0",
     "@testing-library/react": "^16.3.3",
     "@trpc/server": "^11.32.2",
     "@types/node": "^26.6.11",
@@ -48,7 +46,6 @@
     "vite": "8.4.0",
     "vitest": "5.1.2",
     "webmcp-types": "0.2.0",
-    "yjs": "13.6.33",
     "zod": "4.6.7"
   }
 }

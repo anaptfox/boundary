@@ -2,7 +2,7 @@
   "name": "@foxworth/boundary-example-todo-multisurface",
   "version": "0.0.0",
   "private": true,
-  "description": "One Installation, many doors: screen, agent MCP, WebMCP, and Electron",
+  "description": "One Installation, many doors: screen, agent Handoff, WebMCP, and Electron",
   "type": "module",
   "main": "./electron/main.mjs",
   "scripts": {

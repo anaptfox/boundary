@@ -86,7 +86,7 @@ portable foundations
 callers & platform adapters
   @foxworth/boundary/client       remote clients, reactive reads, cache scopes, remote errors
   @foxworth/boundary/http         Fetch/HTTP handlers, OpenAPI, SSE observations (+ /http/node)
-  @foxworth/boundary/mcp          MCP server adapter (protocol 2026-07-28)
+
   @foxworth/boundary/webmcp       browser WebMCP adapter
   @foxworth/boundary/react        React hooks and cache provider (+ /react/styles.css)
   @foxworth/boundary/inspector    browser Binding inspector
@@ -98,9 +98,6 @@ discovery
   @foxworth/boundary/reach        Reach records
   @foxworth/boundary/bus          local discovery bus client
 
-experimental
-  @foxworth/boundary/yjs          read-only Yjs snapshot projection
-  @foxworth/boundary/automerge    read-only Automerge snapshot projection
 ```
 
 Direct-only apps stay completely Control-free: the bridge lives in `@foxworth/boundary/control/host`.

@@ -30,7 +30,6 @@ Want to check fit or release posture first? Read [Who Boundary is for](./concept
 - [Inspect and invoke a Binding in the browser](./guides/interaction-inspector.md) — browser inspector UI over a selected Binding
 - [Embed Boundary in a native C or C++ host](./guides/native-embedding.md) — C ABI via `boundary-ffi`
 - [Use Boundary locally](./guides/local-consumers.md) — pack, vendor, and verify a local snapshot
-- [Read Yjs and Automerge snapshots (experimental)](./guides/crdt-snapshots.md) — isolated read-only CRDT projections
 
 ## 3. Understand the model & its limits
 
@@ -71,11 +70,10 @@ Import the subpath that owns the capability you need. Ordinary TypeScript integr
 | `@foxworth/boundary/client` | Remote clients, reactive reads, cache scopes, and remote error types | [Adapters](./reference/adapters.md) |
 | `@foxworth/boundary/control` and `@foxworth/boundary/control/host` | Controlled effects (proposals, grants, leases, reconciliation) and their Host bridge | [Control](./reference/control.md) |
 | `@foxworth/boundary/http` | HTTP handlers, OpenAPI, SSE observations, and clients | [Adapters](./reference/adapters.md) |
-| `@foxworth/boundary/mcp` and `@foxworth/boundary/webmcp` | Agent and browser tool adapters | [Adapters](./reference/adapters.md) |
+| `@foxworth/boundary/webmcp` | Browser tool adapter | [Adapters](./reference/adapters.md) |
 | `@foxworth/boundary/inspector` | Browser inspection and explicit invocation of a selected Binding | [Interaction inspector](./guides/interaction-inspector.md) |
 | `@foxworth/boundary/react` and `@foxworth/boundary/react/styles.css` | React hooks, cache invalidation, and optional styles | [Adapters](./reference/adapters.md) |
 | `@foxworth/boundary/cloudflare` and `@foxworth/boundary/electron` | Platform integrations | [Adapters](./reference/adapters.md) |
-| `@foxworth/boundary/yjs` and `@foxworth/boundary/automerge` | **Experimental** local CRDT snapshot capture and JSON projection | [CRDT snapshots](./guides/crdt-snapshots.md) |
 | `@foxworth/boundary/reach` and `@foxworth/boundary/bus` | Reach records and the local bus client | [Reach](./reference/reach.md) |
 
 The [Rust reference](./reference/rust.md) covers the independent native Rust crate (`boundary-core`). The [normative specification](./spec/README.md) defines exact cross-language laws and conformance vectors.

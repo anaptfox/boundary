@@ -11,11 +11,11 @@ Runtime fixtures used to prove framework behavior live under
 ## Applications
 
 - [`apps/typescript/document-workspace`](apps/typescript/document-workspace/README.md) — a
-  Next.js document workspace with human review, MCP, WebMCP, and local agents.
+  Next.js document workspace with human review, WebMCP, and local agents.
 - [`apps/typescript/persistent-bot`](apps/typescript/persistent-bot/README.md) —
   a bounded Bun bot with durable jobs, interruption, and reconciliation.
 - [`apps/typescript/todo-multisurface`](apps/typescript/todo-multisurface) — one
-  Todo installation reached through browser, MCP, WebMCP, and Electron surfaces.
+  Todo installation reached through browser, WebMCP, and Electron surfaces.
 
 ## Focused concepts
 

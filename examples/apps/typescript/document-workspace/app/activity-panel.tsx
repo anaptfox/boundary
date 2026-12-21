@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import type { ActivityEvent, EntryPoint } from "../lib/activity-types";
 
 type Snapshot = { events: ActivityEvent[]; revision: number; bindingDigest: string; projectionDigest: string };
-const sources: Record<EntryPoint, string> = { human: "Human · Next Server Action", assistant: "Ollama · SDK tool", protocol: "Protocol · HTTP", http: "Native HTTP form", mcp: "External · MCP", webmcp: "Browser · WebMCP", "read-only-probe": "Read-only check", "stale-probe": "Stale-revision check" };
+const sources: Record<EntryPoint, string> = { human: "Human · Next Server Action", assistant: "Ollama · SDK tool", protocol: "Protocol · HTTP", http: "Native HTTP form", webmcp: "Browser · WebMCP", "read-only-probe": "Read-only check", "stale-probe": "Stale-revision check" };
 const stages = { invocation: "Invocation", policy: "Host policy", state: "App storage", outcome: "Boundary outcome", refresh: "Next invalidation" };
 
 export function ActivityPanel({ revision, disabled }: { revision: number; disabled: boolean }) {
@@ -62,6 +62,6 @@ export function ActivityPanel({ revision, disabled }: { revision: number; disabl
       </details>;
     })}</div>
     <details className="identity-details"><summary>What belongs to Next.js, Boundary, and this app?</summary><dl><dt>Next.js</dt><dd>Server-rendered page, Server Action, route handlers, revalidatePath and router.refresh.</dd><dt>Boundary</dt><dd>Selected interaction contracts, one Binding, admission and typed invocation outcomes.</dd><dt>This application</dt><dd>Editor and assistant UI, demo sessions, permission policy, document persistence and revision checks.</dd></dl><p>Current binding: <code>{snapshot?.bindingDigest ?? "Loading…"}</code></p><a href="/api/boundary/manifest" target="_blank" rel="noreferrer">Inspect selected interactions →</a></details>
-    <p className="fine-print">Recent local diagnostics, refreshed every 2 seconds. Not a durable audit log or collaboration service. External MCP and optional browser WebMCP use the same checked interactions; publication approval stays with the human.</p>
+    <p className="fine-print">Recent local diagnostics, refreshed every 2 seconds. Not a durable audit log or collaboration service. Optional browser WebMCP uses the same checked interactions; publication approval stays with the human.</p>
   </section>;
 }
