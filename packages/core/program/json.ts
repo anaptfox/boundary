@@ -1,11 +1,9 @@
 import { BoundaryErrorBase } from "./errors";
 
-// Only snapshots created here can be trusted by internal identity caches.
-const ownedJson = new WeakSet<object>();
-// Metadata lives only as long as its owned object; payload strings are not cached.
-const ownedObjectKeys = new WeakMap<object, readonly string[]>();
+import { OwnedJson } from "./owned-json";
+
 export function isOwnedJson(value: object): boolean {
-  return ownedJson.has(value);
+  return OwnedJson.has(value);
 }
 
 export type JsonPrimitive = string | number | boolean | null;
@@ -146,17 +144,25 @@ function defineEntry(result: Record<string, JsonValue>, key: string, value: Json
   Object.defineProperty(result, key, { value, enumerable: true, configurable: false, writable: false });
 }
 
-function freezeArray(result: JsonValue[]): JsonArray {
-  Object.freeze(result);
-  ownedJson.add(result);
-  return result;
+function childDepth(value: JsonValue): number {
+  return value !== null && typeof value === "object" ? OwnedJson.stringifyDepth(value) : 0;
 }
 
+function freezeArray(result: JsonValue[]): JsonArray {
+  let depth = 0;
+  for (const value of result) depth = Math.max(depth, childDepth(value));
+  return OwnedJson.stamp(result, null, depth + 1);
+}
+
+const integerLike = /^(0|[1-9][0-9]*)$/u;
+
 function freezeObject(result: Record<string, JsonValue>, keys: readonly string[]): JsonObject {
-  Object.freeze(result);
-  ownedJson.add(result);
-  ownedObjectKeys.set(result, keys);
-  return result;
+  let depth = 0;
+  for (const key of keys) {
+    if (integerLike.test(key)) return OwnedJson.stamp(result, keys, Infinity);
+    depth = Math.max(depth, childDepth(result[key]!));
+  }
+  return OwnedJson.stamp(result, keys, depth + 1);
 }
 
 type NormalizeFrame =
@@ -220,7 +226,7 @@ function attachChild(
 function createCopyFrame(value: JsonArray | JsonObject): CopyFrame {
   if (Array.isArray(value)) return { kind: "array", source: value, index: 0, result: [] };
   const object = value as JsonObject;
-  return { kind: "object", source: object, keys: ownedObjectKeys.get(object)!, index: 0, result: {} };
+  return { kind: "object", source: object, keys: OwnedJson.keys(object), index: 0, result: {} };
 }
 
 /** Iteratively copy data proved by this module without changing fresh-copy semantics. */
@@ -237,7 +243,7 @@ function copyOwned(root: JsonValue): JsonValue {
         continue;
       }
       stack.pop();
-      const frozen = freezeArray(frame.result);
+      const frozen = OwnedJson.stamp(frame.result, null, OwnedJson.stringifyDepth(frame.source));
       if (stack.length === 0) return frozen;
       attachChild(stack[stack.length - 1]!, frozen);
     } else {
@@ -249,7 +255,7 @@ function copyOwned(root: JsonValue): JsonValue {
         continue;
       }
       stack.pop();
-      const frozen = freezeObject(frame.result, frame.keys);
+      const frozen = OwnedJson.stamp(frame.result, frame.keys, OwnedJson.stringifyDepth(frame.source));
       if (stack.length === 0) return frozen;
       attachChild(stack[stack.length - 1]!, frozen);
     }
@@ -266,6 +272,7 @@ function enterNormalize(
   path: string,
   active: WeakSet<object>,
   stack: NormalizeFrame[],
+  reuseOwned: boolean,
 ): EnterResult {
   if (value === null || typeof value === "boolean") return { done: true, value };
   if (typeof value === "string") {
@@ -282,7 +289,7 @@ function enterNormalize(
   if (typeof value !== "object") {
     throw new JsonError("JSON_UNSUPPORTED_TYPE", path, `${typeof value} is not a JSON value`);
   }
-  if (ownedJson.has(value)) return { done: true, value: copyOwned(value as JsonValue) };
+  if (OwnedJson.has(value)) return { done: true, value: reuseOwned ? value as JsonValue : copyOwned(value as JsonValue) };
   if (active.has(value)) {
     throw new JsonError("JSON_CYCLIC_REFERENCE", path, "cyclic references are not JSON values");
   }
@@ -298,9 +305,13 @@ function enterNormalize(
  * Implemented iteratively with an explicit stack so deep graphs never overflow.
  */
 export function normalizeJson(value: unknown, path = "$"): JsonValue {
+  return normalize(value, path, false);
+}
+
+function normalize(value: unknown, path: string, reuseOwned: boolean): JsonValue {
   const active = new WeakSet<object>();
   const stack: NormalizeFrame[] = [];
-  const root = enterNormalize(value, path, active, stack);
+  const root = enterNormalize(value, path, active, stack, reuseOwned);
   if (root.done) return root.value;
 
   while (stack.length > 0) {
@@ -313,7 +324,7 @@ export function normalizeJson(value: unknown, path = "$"): JsonValue {
           throw new JsonError("JSON_ARRAY_HOLE", itemPath, "JSON arrays must not contain holes");
         }
         const item = dataValue(frame.source, String(index), itemPath);
-        const entered = enterNormalize(item, itemPath, active, stack);
+        const entered = enterNormalize(item, itemPath, active, stack, reuseOwned);
         if (entered.done) frame.result.push(entered.value);
         continue;
       }
@@ -327,7 +338,7 @@ export function normalizeJson(value: unknown, path = "$"): JsonValue {
         const key = frame.sortedKeys[frame.index++]!;
         const itemPath = propertyPath(frame.path, key);
         const item = dataValue(frame.source, key, itemPath);
-        const entered = enterNormalize(item, itemPath, active, stack);
+        const entered = enterNormalize(item, itemPath, active, stack, reuseOwned);
         if (entered.done) defineEntry(frame.result, key, entered.value);
         continue;
       }
@@ -359,11 +370,15 @@ function pushCanonical(value: JsonValue, stack: CanonicalFrame[], out: string[])
   }
   const object = value as JsonObject;
   out.push("{");
-  stack.push({ kind: "object", source: object, keys: ownedObjectKeys.get(object)!, index: 0 });
+  stack.push({ kind: "object", source: object, keys: OwnedJson.keys(object), index: 0 });
 }
 
 function canonical(value: JsonValue): string {
   if (value === null || typeof value !== "object") return canonicalPrimitive(value);
+  // Keep deep values on the iterative walker even on engines with recursive stringify.
+  if (OwnedJson.stringifyDepth(value) <= 64 && !("toJSON" in Array.prototype) && !("toJSON" in Object.prototype)) {
+    return JSON.stringify(value);
+  }
   const stack: CanonicalFrame[] = [];
   const out: string[] = [];
   pushCanonical(value, stack, out);
@@ -394,8 +409,8 @@ function canonical(value: JsonValue): string {
 
 /** Stable JSON for identity and language-neutral conformance vectors. */
 export function canonicalJson(value: JsonValue): string {
-  const owned = value !== null && typeof value === "object" && ownedJson.has(value);
-  return canonical(owned ? value : normalizeJson(value));
+  const owned = value !== null && typeof value === "object" && OwnedJson.has(value);
+  return canonical(owned ? value : normalize(value, "$", true));
 }
 
 export function cloneJson<T extends JsonValue>(value: T, path = "$"): T {

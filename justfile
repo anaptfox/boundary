@@ -333,6 +333,10 @@ test-live: framework-live test-transports
 bench:
     node ./scripts/perf/run.mjs
 
+# Retained owned-JSON copy stalls and unit costs on a 500 KB value; not a gate.
+bench-json *args:
+    node --import tsx ./scripts/perf/json-retention.ts {{ args }}
+
 # Complete guest matrix timings, with logs and artifact digests; not a gate.
 bench-guests label="run" rounds="2":
     node ./scripts/perf/guests.mjs {{ quote(label) }} {{ quote(rounds) }}
