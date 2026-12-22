@@ -168,3 +168,4 @@ export { presentProjection } from "./presentation";
 export { assessProjection, type ProjectionAssessment } from "./assessment";
 export { describeBinding } from "./description";
 export type { InvocationCoordinator, CoordinatedInvocation, InvocationPolicy } from "./coordination";
+export { createChoiceMenu } from "./choice-menu";

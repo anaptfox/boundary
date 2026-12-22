@@ -109,3 +109,55 @@ Verify these behaviors in tests (see [Testing the seams](./testing.md)):
 - Unselected interactions, wrong modes, invalid inputs, and denied actors never reach handlers.
 - Revoking the Binding or Installation blocks subsequent calls cleanly.
 - Replacing an Installation either creates a fresh Binding explicitly or swaps atomically through `createBindingSlot`.
+
+## Experimental TypeScript example with a finite menu
+
+A reviewer has a desk and a seat. A contributor must route a submission to
+someone else. The host computes a hint from the fixed reviewer. Reviewers 0
+and 3 share hint 0, and reviewers 1 and 2 share hint 1. Give everyone with
+the same hint the same menu so the excluded routes reveal no further
+distinction inside that group.
+
+```ts
+import { createChoiceMenu } from "@foxworth/boundary";
+
+const menu = createChoiceMenu({
+  hintCount: 2, choiceCount: 4,
+  menus: [[1, 2], [0, 3]],
+});
+
+menu.choices(0);  // frozen [1, 2]
+menu.admit(0, 2); // { decision: "allow", context: 2 }
+menu.admit(0, 3); // { decision: "deny", reason: "Outside menu" }
+```
+
+Supply trusted domain sizes independently of the synthesized rows. Both
+domains start at zero. Construction snapshots the table and rejects missing,
+empty, sparse or extra rows, duplicates within a row and invalid choices.
+An unknown hint throws on lookup and denies on admission. If a menu is
+required, pass it directly and let setup fail when it is missing.
+
+Use separate projections and expose only the one selected by the host.
+Authenticate the actor before returning a decision from the
+`bindAuthorizedProjection` admission callback.
+
+- **Caller chooses.** Project inspect and route. Inspect can return the hint
+  and its row. Even if the recommendation is 1, accept an actual route of 2
+  for hint 0. Return `menu.admit(hostHint, input.route)` after narrowing the
+  schema-validated input. Never take the hint or table from the caller.
+- **Host chooses.** Project only a no-input delegate action. Return
+  `menu.admit(hostHint, privatePolicy[hostHint])`. Use the authorized context
+  as the handler's route. Keep the policy, route and reviewer on the host.
+  Return only publication status when that is the intended disclosure.
+
+The [reviewer fixture](../../tests/typescript/operations-synthesis.ts) keeps
+the executed route for author diagnostics. Only the transcript represents
+caller observations. Its open trials permit all four routes when the menu
+field is absent. Set `requireMenu: true` for restricted trials. Route and
+parity tags deliberately model additional disclosure.
+
+This helper checks membership. It cannot establish that the supplied rows
+win, that receipts preserve privacy, or that a handler performs only the
+intended effects. The example assumes one submission and a fixed reviewer.
+Enforce that lifetime separately in a live host. No wire format or shared
+dispatch rule changes.
