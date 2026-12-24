@@ -102,10 +102,11 @@ it("keeps CLI outcomes visible, including a lost reply after one write", async (
 
 it("renders review and commit distinctly for known and progressive MCP", async () => {
   const f = await records();
-  const handler = createHarnessMcpHandler({ server: f.server, name: "records", token: "owner", version: "1", progressive: true });
+  const handler = createHarnessMcpHandler({ server: f.server, name: "records", version: "1", progressive: true });
   const client = new Client({ name: "records-client", version: "1" }, { versionNegotiation: { mode: "auto" } });
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL("http://records/mcp"), {
+      requestInit: { headers: { authorization: "Bearer owner" } },
       fetch: (url, init) => handler.fetch(new Request(url, init)),
     }));
     const missing = await client.callTool({ name: "harness_invoke", arguments: { operation: "save", input } });

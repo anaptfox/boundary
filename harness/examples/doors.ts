@@ -89,13 +89,13 @@ try {
   bridge.dispose();
 }
 
-// A dedicated handler per grant. Discovery and invocation both use the same credentials.
-const handler = createHarnessMcpHandler({
-  name: app, version: "1.0.0", app, fetch: mount("mcp").fetch, ...credentials,
-});
+// One handler serves every caller. Each request's credentials decide its tools.
+const mcp = mount("mcp");
+const handler = createHarnessMcpHandler({ name: app, version: "1.0.0", server: mcp });
 const agent = new Client({ name: "example", version: "1" }, { versionNegotiation: { mode: "auto" } });
 try {
   await agent.connect(new StreamableHTTPClientTransport(new URL("http://doors.local/mcp"), {
+    requestInit: { headers: { authorization: `Bearer ${grant.token}`, [mcp.locationHeader]: credentials.location } },
     fetch: (url, init) => handler.fetch(new Request(url, init)),
   }));
   assert.deepEqual((await agent.listTools()).tools.map(tool => tool.name), ["status"]);

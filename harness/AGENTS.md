@@ -17,5 +17,6 @@
    - Grant callers see only granted interactions & intersected modes on `/discovery` and `/discovery/:name`, never `ownerOnly` ops.
    - Bearer tokens are hashed at rest (`hashGrantToken`) and redacted from remote discovery errors (`fetchRemoteDiscoveryCatalog`).
    - Browser `Origin` headers are rejected unless explicitly allowed.
+   - `createHarnessMcpHandler` holds no credentials. It forwards each request's own, and only the listed headers.
    - MCP exposes known operations directly by default. Progressive search/describe/invoke tools require `progressive: true`.
 5. **Verify before claiming done.** Run `just harness-quick` after an edit batch, then `just harness-check` and `just harness-packed` from the workspace root.

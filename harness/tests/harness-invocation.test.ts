@@ -128,7 +128,6 @@ describe("invocation transport", () => {
       version: "1",
       app,
       progressive: true,
-      discovery: server.discovery,
       fetch: async (request) => {
         if (request.method === "POST" && new URL(request.url).pathname === "/invoke") {
           await server.fetch(request);

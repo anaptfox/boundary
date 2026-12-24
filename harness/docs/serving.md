@@ -87,8 +87,10 @@ For local services, `startLocalDaemon` starts a loopback TCP or Unix socket list
 
 Both HTTP adapters use MCP `2026-07-28` and reject legacy connections. Choose how the host will determine the caller’s tools.
 
-- **From a Harness server.** Use `createHarnessMcpHandler` or `createHarnessMcpServer` with the caller’s credentials. The [standalone example](../examples/doors.ts) uses a dedicated handler for one grant. Keep discovery and invocation under the same authority. A prebuilt catalog must already be scoped for that caller.
+- **From a Harness server.** Over HTTP, use one `createHarnessMcpHandler` for all callers. It builds each request’s tools from what the server’s [`access`](#caller-access-and-grants) gives that caller, and a refused caller gets the server’s refusal. For a connection that belongs to one caller, such as stdio, use `createHarnessMcpServer` with that caller’s `token` or `headers`. See the [standalone example](../examples/doors.ts).
 - **From a Binding.** Use `createMcpHandler` or `createMcpServer` with `tool` or `toolsFor`. The host authenticates the caller and chooses a Binding. [Folio](../examples/document-workspace/agent-entry.ts) selects read or draft access. [Todo](../examples/todo-multisurface/serve.ts) uses `serveHost` to mount MCP and two Boundary protocol routes together.
+
+The HTTP handler passes on `authorization`, `origin` and the server’s location header. List any others your resolver reads in `forwardHeaders`, such as `cookie`. Set `location` to serve one location whatever the caller sends. The Harness server sees a request for its own route, not the original URL, so verify URL-bound proofs such as DPoP before the handler. With `trustedLocalAccess`, everyone who can reach the handler is the owner.
 
 The result shapes differ. A tool backed by Harness exposes the Harness response in `structuredContent`. An explicit Binding tool returns a Boundary outcome there. For a publication request, look for `delivery: "awaiting_confirmation"` in the first case and `result.kind: "proposed"` in the second.
 
@@ -131,6 +133,9 @@ With `createRemoteDoor`, a recorded decision proves delivery to the application�
 - **Handle `scoped` callers.** `info.caller.kind` can be `"scoped"` in `context` and `routes` if you return that access.
 - **Pinned clients read `/discovery`, not `/health`.** The caller needs valid credentials before the first pinned call. `health().bindingDigest` is optional.
 - **`HarnessOwnerAccess` is gone.** Use `HarnessAccessResolver`.
+- **One MCP handler serves every caller.** `createHarnessMcpHandler` no longer takes `token`, `headers` or `discovery`. MCP clients send their own credentials, so remove any per-caller handlers. If you relied on the handler’s fixed token, the endpoint now requires one from the client.
+- **`resolveCallOptions` is gone.** Use `forwardHeaders`, or `location` for a fixed location.
+- **MCP tools always come from `/discovery`.** `createHarnessMcpServer({ server })` now needs credentials the server accepts. Owner-only operations return `OPERATION_NOT_FOUND` from `harness_invoke`.
 
 ## Migrating to 0.3
 

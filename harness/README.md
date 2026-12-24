@@ -62,7 +62,7 @@ Boundary can run your operations in process on its own. Add `@foxworth/harness` 
 | Embedded client | Use `listCore()`, `search()` and `describe()` to explore allowed operations, then `invoke()` to call one. |
 | Local process | Start a TCP or Unix socket daemon with `startLocalDaemon`. Pass its `fetch` and `baseUrl` to `createHarnessClient`. |
 | Command line | Pass arguments and a client to `runHarnessCli`. It returns an exit code and writes JSON by default. |
-| MCP agent | Use `createHarnessMcpHandler` with the caller’s grant for discovery and invocation. For explicit tools on a host-selected Binding, use `createMcpHandler` as Folio does. |
+| MCP agent | Mount one `createHarnessMcpHandler`. Each request’s credentials decide which tools that caller sees and can call. For explicit tools on a host-selected Binding, use `createMcpHandler` as Folio does. |
 | Desktop renderer | Bridge `server.fetch` with `installElectronMessagePortBridge`. Check the sender, frame and URL before accepting the port. |
 
 ## What the application controls
@@ -80,7 +80,7 @@ Install the Harness tarball and its required peer `@foxworth/boundary` (`^0.3.0`
 ## Further reading
 
 - [Serving guide](./docs/serving.md) covers caller access, scoped discovery, protocols, delivery and approvals.
-- [Migrating to 0.4](./docs/serving.md#migrating-to-04) covers the change to `access`.
+- [Migrating to 0.4](./docs/serving.md#migrating-to-04) covers the change to `access` and per-caller MCP tools.
 - [Migrating to 0.3](./docs/serving.md#migrating-to-03) covers mode selection, discovery, review, output limits and ports.
 - [Folio](./examples/document-workspace/README.md) walks through document publication. [Todo](./examples/todo-multisurface/README.md) shares one store across a screen, an agent and MCP.
 - [Runtime checks](./docs/serving.md#runtime-checks) explain what the package, Electron, Pi and transport tests exercise.

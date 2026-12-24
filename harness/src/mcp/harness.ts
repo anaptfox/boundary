@@ -1,8 +1,6 @@
 import {
-  createMcpHandler as createMcpHttpHandler,
   fromJsonSchema,
   McpServer,
-  type McpHttpHandler,
   type McpServerOptions,
   type ServerContext,
 } from "@modelcontextprotocol/server";
@@ -16,7 +14,6 @@ import {
   HarnessInvocationError,
   type ClientCapabilities,
   type DiscoveryCatalog,
-  type HarnessClient,
   type HarnessEnvelope,
   type HarnessInvokeOptions,
   type HarnessServer,
@@ -32,7 +29,6 @@ import {
   sanitizeToolName,
   validateResultBudget,
 } from "./harness-format";
-import type { BoundaryMcpHttpOptions } from "./binding";
 
 export type HarnessMcpMetaToolNames = Readonly<{
   search?: string;
@@ -40,39 +36,17 @@ export type HarnessMcpMetaToolNames = Readonly<{
   invoke?: string;
 }>;
 
-export type HarnessMcpSource =
-  | Readonly<{
-      server: HarnessServer<any>;
-      app?: never;
-      fetch?: never;
-      baseUrl?: string;
-      discovery?: DiscoveryCatalog;
-    }>
-  | Readonly<{
-      server?: never;
-      app: string;
-      fetch: ServerFetch;
-      baseUrl?: string;
-      /**
-       * Optional pre-built catalog. When omitted, `createHarnessMcpServer`
-       * authenticates against `GET /discovery` and `GET /discovery/:name`
-       * via `fetchRemoteDiscoveryCatalog` and fails closed if auth fails.
-       */
-      discovery?: DiscoveryCatalog;
-    }>;
+/** The Harness server to expose, either in this process or behind a fetch. */
+export type HarnessMcpSource = Readonly<{ baseUrl?: string }> & (
+  | Readonly<{ server: HarnessServer<any>; app?: never; fetch?: never }>
+  | Readonly<{ server?: never; app: string; fetch: ServerFetch }>
+);
 
-export type CreateHarnessMcpServerOptions = HarnessMcpSource &
+/** What an MCP surface offers, whoever is calling. */
+export type HarnessMcpSurfaceOptions = HarnessMcpSource &
   Readonly<{
     name: string;
     version: string;
-    /** Optional bearer grant token or owner auth header forwarded to ServerFetch. */
-    token?: string;
-    headers?: HeadersInit;
-    location?: string;
-    /** Dynamic per-call location/token/headers override (e.g. from MCP HTTP request). */
-    resolveCallOptions?: (extra: ServerContext) =>
-      | Readonly<{ location?: string; token?: string; headers?: HeadersInit }>
-      | Promise<Readonly<{ location?: string; token?: string; headers?: HeadersInit }>>;
     /** Capabilities advertised by this MCP surface (defaults to `{ multimodal: true }`). */
     capabilities?: ClientCapabilities;
     /** Add progressive search/describe/invoke tools (disabled by default). */
@@ -93,10 +67,24 @@ export type CreateHarnessMcpServerOptions = HarnessMcpSource &
     maxToolInputElements?: McpServerOptions["maxToolInputElements"];
   }>;
 
+/** One caller's MCP server, for a connection such as stdio that belongs to a single caller. */
+export type CreateHarnessMcpServerOptions = HarnessMcpSurfaceOptions &
+  Readonly<{
+    /** This caller's bearer token. */
+    token?: string;
+    headers?: HeadersInit;
+    location?: string;
+    /** A catalog already loaded for this caller. Omit it to load one from `/discovery`. */
+    discovery?: DiscoveryCatalog;
+    /** Stops loading the catalog. */
+    signal?: AbortSignal;
+  }>;
+
 /**
  * Create a modern MCP (protocol `2026-07-28`) server over a Boundary Harness.
  * Exposes known `core` operations directly. Progressive `search`, `describe`,
- * and `invoke` tools are opt-in with `progressive: true`.
+ * and `invoke` tools are opt-in with `progressive: true`. The server authenticates
+ * this caller, so a refused caller gets no MCP server.
  */
 export async function createHarnessMcpServer(
   options: CreateHarnessMcpServerOptions,
@@ -122,24 +110,10 @@ export async function createHarnessMcpServer(
       "createHarnessMcpServer requires either `server` or `{ app, fetch }`",
     );
   }
-  const useLocalDiscovery =
-    options.discovery === undefined &&
-    options.server?.discovery !== undefined &&
-    options.token === undefined &&
-    options.headers === undefined;
-  const discovery =
-    options.discovery ??
-    (useLocalDiscovery
-      ? options.server!.discovery!
-      : await fetchRemoteDiscoveryCatalog({
-          app,
-          fetch: serverFetch,
-          includeAll: false,
-          baseUrl: options.baseUrl,
-          location: options.location,
-          token: options.token,
-          headers: options.headers,
-        }));
+  const { baseUrl, location, token, headers } = options;
+  const caller = { app, fetch: serverFetch, baseUrl, location, token, headers };
+  const discovery = options.discovery ??
+    await fetchRemoteDiscoveryCatalog({ ...caller, includeAll: false, signal: options.signal });
 
   const capabilities: ClientCapabilities = Object.freeze({
     multimodal: true,
@@ -149,40 +123,14 @@ export async function createHarnessMcpServer(
     ...options.capabilities,
   });
 
-  let stableClient: HarnessClient | undefined;
-  async function clientFor(extra: ServerContext): Promise<HarnessClient> {
-    if (stableClient) return stableClient;
-    const dynamic = options.resolveCallOptions
-      ? await options.resolveCallOptions(extra)
-      : undefined;
-    const client = createHarnessClient({
-      app,
-      fetch: serverFetch,
-      ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
-      ...(dynamic?.location ?? options.location
-        ? { location: dynamic?.location ?? options.location }
-        : {}),
-      ...(dynamic?.token ?? options.token
-        ? { token: dynamic?.token ?? options.token }
-        : {}),
-      ...(dynamic?.headers ?? options.headers
-        ? { headers: dynamic?.headers ?? options.headers }
-        : {}),
-      expectedBindingDigest: discovery.bindingDigest,
-      capabilities,
-    });
-    if (!options.resolveCallOptions) stableClient = client;
-    return client;
-  }
+  const client = createHarnessClient({ ...caller, expectedBindingDigest: discovery.bindingDigest, capabilities });
 
   async function invokeOperation(
     extra: ServerContext,
     operation: string,
     input: JsonValue | undefined,
     invokeOptions: HarnessInvokeOptions,
-    resolvedClient?: HarnessClient,
   ) {
-    const client = resolvedClient ?? await clientFor(extra);
     const envelope = await client.invoke(operation, input, {
       ...invokeOptions,
       signal: extra.mcpReq.signal,
@@ -293,7 +241,6 @@ export async function createHarnessMcpServer(
         }),
       },
       async (input, extra) => {
-        const client = await clientFor(extra);
         const args = input as {
           query: string;
           tag?: string;
@@ -333,7 +280,6 @@ export async function createHarnessMcpServer(
         }),
       },
       async (input, extra) => {
-        const client = await clientFor(extra);
         const args = input as { operation: string };
         const envelope = await client.describe(args.operation, { signal: extra.mcpReq.signal });
         return format(envelope as unknown as HarnessEnvelope<JsonValue>);
@@ -388,14 +334,13 @@ export async function createHarnessMcpServer(
         }
         let detail = discovery.describe(args.operation);
         const requestId = args.requestId?.trim() || createRequestId("mcp");
-        const client = await clientFor(extra);
-        // Load non-core details under this call's credentials. Do not cache live grants.
-        if (options.discovery === undefined && ((!detail && !useLocalDiscovery) || options.resolveCallOptions)) {
+        // Load non-core details under this caller's credentials. Do not cache live grants.
+        if (!detail) {
           const live = await client.describe(args.operation, { signal: extra.mcpReq.signal });
           if (!live.ok) return format({ ...live, requestId });
           detail = live.value;
         }
-        if (!detail || detail.ownerOnly) {
+        if (detail.ownerOnly) {
           return format(errorEnvelope({
             code: "OPERATION_NOT_FOUND", disposition: "validation",
             message: "Unknown operation.", retry: "after-correction",
@@ -405,21 +350,10 @@ export async function createHarnessMcpServer(
         if (!selected.ok) return format(selected);
         return invokeOperation(extra, detail.interactionId, args.input, {
           mode: selected.mode, requestId,
-        }, client);
+        });
       },
     );
   }
 
   return server;
-}
-
-/** HTTP handler mounting `createHarnessMcpServer` on protocol `2026-07-28` (legacy rejected). */
-export function createHarnessMcpHandler(
-  options: CreateHarnessMcpServerOptions,
-  handlerOptions?: BoundaryMcpHttpOptions,
-): McpHttpHandler {
-  return createMcpHttpHandler(() => createHarnessMcpServer(options), {
-    ...handlerOptions,
-    legacy: "reject",
-  });
 }

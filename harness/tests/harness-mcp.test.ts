@@ -261,7 +261,7 @@ describe("Progressive Modern MCP Harness binder (@foxworth/boundary/mcp)", () =>
       expect(spilledPath).toContain(spillDir);
       expect(JSON.parse(readFileSync(spilledPath!, "utf8")).items).toHaveLength(50);
 
-      // Owner-only ops are hidden from search/describe AND structurally refused on invoke.
+      // Owner-only ops look absent over MCP, even to a trusted-local owner.
       const ownerInvoke = await client.callTool({
         name: "harness_invoke",
         arguments: { operation: "media.accept", input: { id: "cand-1" } },
@@ -270,21 +270,20 @@ describe("Progressive Modern MCP Harness binder (@foxworth/boundary/mcp)", () =>
       expect(ownerInvoke.structuredContent).toMatchObject({
         ok: false,
         delivery: "not_started",
-        error: { code: "OWNER_ONLY_INTERACTION", disposition: "policy_deny", retry: "never" },
+        error: { code: "OPERATION_NOT_FOUND" },
       });
     } finally {
       rmSync(spillDir, { recursive: true, force: true });
     }
   });
 
-  it("supports daemon-relay mode via `{ app, fetch, discovery }` without direct server reference", async () => {
+  it("supports daemon-relay mode via `{ app, fetch }` without direct server reference", async () => {
     const { server } = createFixture();
     handler = createHarnessMcpHandler({
       name: "studio-relay",
       version: "0.4.0",
       app: server.app,
       fetch: server.fetch,
-      discovery: server.discovery,
       location: "/repo/relayed",
       progressive: true,
       metaPrefix: "studio",
@@ -441,11 +440,11 @@ describe("Progressive Modern MCP Harness binder (@foxworth/boundary/mcp)", () =>
       version: "0.4.0",
       app: "studio",
       fetch: server.fetch,
-      token: scopedGrant.token,
       location: "/ws/guest",
       progressive: true,
     });
     const reqTransport = new StreamableHTTPClientTransport(new URL("http://harness.local/mcp"), {
+      requestInit: { headers: { authorization: `Bearer ${scopedGrant.token}` } },
       fetch: (url, init) => handler!.fetch(new Request(url, init)),
     });
     client = new Client(
@@ -501,10 +500,10 @@ describe("Progressive Modern MCP Harness binder (@foxworth/boundary/mcp)", () =>
       version: "0.4.0",
       app: "studio",
       fetch: server.fetch,
-      token: ownerToken,
       location: "/ws/owner",
     });
     const ownerTransport = new StreamableHTTPClientTransport(new URL("http://harness.local/mcp"), {
+      requestInit: { headers: { authorization: `Bearer ${ownerToken}` } },
       fetch: (url, init) => handler!.fetch(new Request(url, init)),
     });
     client = new Client(
@@ -550,7 +549,7 @@ describe("Progressive Modern MCP Harness binder (@foxworth/boundary/mcp)", () =>
     const failures: Error[] = [];
     let posts = 0;
     handler = createHarnessMcpHandler({
-      name: "studio-lazy", version: "1", app: "studio", token: directScopedGrant.token,
+      name: "studio-lazy", version: "1", app: "studio",
       location: "/ws/guest", progressive: true, maxResultBytes: 1024,
       fetch: request => {
         if (request.method === "POST") posts++;
@@ -560,6 +559,7 @@ describe("Progressive Modern MCP Harness binder (@foxworth/boundary/mcp)", () =>
     }, { onerror: error => failures.push(error) });
     client = new Client({ name: "lazy-client", version: "1" }, { versionNegotiation: { mode: "auto" } });
     await client.connect(new StreamableHTTPClientTransport(new URL("http://harness.local/mcp"), {
+      requestInit: { headers: { authorization: `Bearer ${directScopedGrant.token}` } },
       fetch: (url, init) => handler!.fetch(new Request(url, init)),
     }));
     await client.listTools();
