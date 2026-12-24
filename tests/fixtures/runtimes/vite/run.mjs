@@ -1,6 +1,6 @@
 import { publishedAliases } from "../../../../scripts/build/published-aliases.mjs";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
@@ -8,6 +8,7 @@ import { createServer } from "vite";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const root = await mkdtemp(join(repoRoot, ".vite-native-smoke-"));
 const entryPath = join(root, "serving.mjs");
+const stagedEntryPath = `${entryPath}.staged`;
 const cleanupPath = join(root, "cleanup.log");
 const statePath = join(root, "todos.json");
 const indexPath = join(root, "index.html");
@@ -70,7 +71,10 @@ async function writeFixture(value) {
   // observation can finish inside that window. Give each generation its
   // own polling interval before writing the next candidate.
   if (server) await new Promise((resolve) => setTimeout(resolve, 100));
-  await writeFile(entryPath, value, "utf8");
+  // writeFile truncates before it writes, and a poll between the two reports
+  // one edit as two changes. Rename complete content into place instead.
+  await writeFile(stagedEntryPath, value, "utf8");
+  await rename(stagedEntryPath, entryPath);
   await writeFrontendEdit();
 }
 
