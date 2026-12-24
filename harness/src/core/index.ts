@@ -152,7 +152,18 @@ export {
 
 export {
   createRemoteDoor,
+  type RemoteDoor,
+  type RemoteDoorOptions,
+} from "./remote-door";
+export {
   createRemoteDoorClient,
+  type RemoteDoorClient,
+  type RemoteDoorClientOptions,
+  type RemoteDoorEventOptions,
+  type RemoteDoorRequestOptions,
+  type RemoteDoorScopeOptions,
+} from "./remote-door-client";
+export {
   type CoarsePresenceSnapshot,
   type CoarsePresenceState,
   type RemoteCapture,
@@ -162,19 +173,12 @@ export {
   type RemoteDecisionInput,
   type RemoteDecisionReceipt,
   type RemoteDisplayEvent,
-  type RemoteDoor,
-  type RemoteDoorClient,
-  type RemoteDoorClientOptions,
-  type RemoteDoorEventOptions,
-  type RemoteDoorOptions,
-  type RemoteDoorRequestOptions,
-  type RemoteDoorScopeOptions,
   type RemoteEventPage,
   type RemoteProposal,
   type RemoteProposalInput,
   type RemoteProposalInspection,
   type RemoteProposalStatus,
-} from "./remote-door";
+} from "./remote-door-protocol";
 
 export {
   createTwoPhaseAcceptance,

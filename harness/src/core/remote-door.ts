@@ -1,6 +1,5 @@
 import { guardRawWireBytes, HandoffError, validateHandoffLimits, type HandoffLimits } from "@foxworth/boundary/handoff";
 import {
-  cloneJson,
   hashJson,
   jsonEquals,
   normalizeJson,
@@ -8,155 +7,46 @@ import {
   type JsonValue,
   type Sha256Digest,
 } from "@foxworth/boundary/program";
-import {
-  bearerTokenFrom,
-  capabilitiesHeaderName,
-  expectedBindingDigestHeader,
-  jsonResponse,
-  locationHeaderName,
-  normalizeBasePath,
-  statusForEnvelope,
-} from "./capabilities";
-import { createHarnessClient, HarnessInvocationError, type HarnessClient, type HarnessClientOptions, type HarnessInvokeOptions } from "./client";
-import {
-  createRequestId,
-  errorEnvelope,
-  okEnvelope,
-  type HarnessEnvelope,
-  type HarnessErrorDisposition,
-  type HarnessFailureEnvelope,
-} from "./envelopes";
+import { expectedBindingDigestHeader } from "./capabilities";
+import { errorEnvelope, okEnvelope } from "./envelopes";
 import { createObservationBus, isLagEvent, type HarnessEvent, type HarnessLagEvent, type ObservationBus } from "./events";
-import type { GrantAuthorizer } from "./grants";
-import type { HarnessHealth, HarnessRequestContext } from "./server";
+import { createRemoteAccess, type RemoteAccessOptions } from "./remote-door-access";
+import {
+  count,
+  isDecisionReceipt,
+  nonempty,
+  object,
+  remotePath,
+  routeId,
+  type CoarsePresenceSnapshot,
+  type CoarsePresenceState,
+  type RemoteCapture,
+  type RemoteCaptureReceipt,
+  type RemoteDecision,
+  type RemoteDecisionReceipt,
+  type RemoteDisplayEvent,
+  type RemoteEventPage,
+  type RemoteProposal,
+  type RemoteProposalInput,
+  type RemoteProposalInspection,
+} from "./remote-door-protocol";
+import { buildProposal, proposalStatus, type ProposalRecord } from "./remote-door-proposals";
+import { invalidBody, payloadTooLarge, refusal, respond, scopeDenied } from "./remote-door-responses";
+import type { HarnessRequestContext } from "./server-types";
 
-import { carrierFailure, isHarnessEnvelope, transportFailure } from "./transport-outcome";
-
-export type RemoteDisplayEvent = Readonly<{
-  scope: string;
-  viewId: string;
-  kind: "snapshot" | "delta" | "clear" | "notice";
-  payload: JsonValue;
-  revision?: number;
-}>;
-
-export type RemoteEventPage = Readonly<{
-  epoch: string;
-  revision: number;
-  cursor: string;
-  lagged?: HarnessLagEvent;
-  events: readonly HarnessEvent[];
-}>;
-
-export type RemoteProposalInput = Readonly<{
-  proposalId?: string;
-  scope: string;
-  action: string;
-  summary: string;
-  preview: JsonValue;
-  allowedPrincipals: readonly string[];
-  expiresAt?: string;
-  revision?: number;
-  metadata?: JsonObject;
-}>;
-
-export type RemoteProposal = Readonly<RemoteProposalInput & {
-  proposalId: string;
-  bindingDigest: Sha256Digest;
-  proposalDigest: Sha256Digest;
-}>;
-
-export type RemoteProposalStatus =
-  | "pending"
-  | "decision-unknown"
-  | "decision-recorded"
-  | "revoked"
-  | "expired";
-export type RemoteDecision = "approve" | "reject";
-
-export type RemoteDecisionInput = Readonly<{
-  proposalDigest: Sha256Digest;
-  decision: RemoteDecision;
-  requestId?: string;
-  reason?: string;
-}>;
-
-export type RemoteDecisionReceipt = Readonly<{
-  proposalId: string;
-  proposalDigest: Sha256Digest;
-  decision: RemoteDecision;
-  principalId: string;
-  requestId: string;
-  decidedAt: string;
-  /** Decision record returned by the application's Control journal hook. */
-  controlRecord?: JsonValue;
-  /** This describes recording the decision, never whether its effect was applied. */
-  delivery: "committed" | "unknown";
-  reason?: string;
-}>;
-
-export type RemoteProposalInspection = Readonly<{
-  proposal: RemoteProposal;
-  status: RemoteProposalStatus;
-  decisionReceipt?: RemoteDecisionReceipt;
-  /** Application-owned Control status; Harness does not infer effect completion. */
-  controlStatus?: JsonValue;
-  revocationReason?: string;
-}>;
-
-export type CoarsePresenceState = "idle" | "active" | "awaiting_approval" | "busy" | "offline";
-export type CoarsePresenceSnapshot = Readonly<{
-  state: CoarsePresenceState;
-  scope?: string;
-  pendingApprovals?: number;
-  activeCount?: number;
-}>;
-
-export type RemoteCaptureInput = Readonly<{
-  captureId: string;
-  scope: string;
-  capturedAt: string;
-  payload: JsonValue;
-  payloadDigest?: Sha256Digest;
-  expectedBindingDigest?: Sha256Digest;
-  requestId?: string;
-}>;
-
-export type RemoteCapture = Readonly<RemoteCaptureInput & { payloadDigest: Sha256Digest }>;
-
-export type RemoteCaptureReceipt = Readonly<{
-  captureId: string;
-  scope: string;
-  payloadDigest: Sha256Digest;
-  receivedAt: string;
-  receiptDigest: Sha256Digest;
-  result?: JsonValue;
-  deduplicated: boolean;
-}>;
-
-export type RemoteDoorOptions = Readonly<{
+export type RemoteDoorOptions = RemoteAccessOptions & Readonly<{
   /** The manifest digest of the Binding mounted by the host's Harness server. */
   bindingDigest: Sha256Digest;
   /** Full mount path as seen by the server's custom route handler. Defaults to /remote. */
   basePath?: string;
   /** Supply a bus whose events are suitable for delivery to callers authorized for their locations. */
   observations?: ObservationBus;
-  /**
-   * Explicit owner authentication required before admitting `caller.kind === "owner"`
-   * on remote routes. Omitting this denies implicit unauthenticated owner fallback.
-   */
-  authenticateOwner?(request: Request, info: HarnessRequestContext): boolean | Promise<boolean>;
-  resolvePrincipal(info: HarnessRequestContext): string | null | Promise<string | null>;
-  /** Further restricts explicit scopes after the grant's scope lists are checked. */
-  authorizeScope?(info: HarnessRequestContext, scope: string): boolean | Promise<boolean>;
   /** Runs once per reserved capture ID within a scope for the lifetime of the door. */
   onCapture?(capture: RemoteCapture, info: HarnessRequestContext): JsonValue | void | Promise<JsonValue | void>;
   clock?: () => string;
   maxReplayBuffer?: number;
   /** Capture and decision bodies over `maxPayloadBytes` are refused before JSON parsing. */
   handoffLimits?: Partial<HandoffLimits>;
-  /** The server's grant authorizer, used for refusal diagnostics and live stream/mutation revalidation. */
-  grants?: GrantAuthorizer;
 }> & (Readonly<{
   /** Record only the decision in the application's Control journal. */
   recordControlDecision(proposal: RemoteProposal, decision: RemoteDecision, info: HarnessRequestContext): JsonValue | Promise<JsonValue>;
@@ -181,35 +71,12 @@ export type RemoteDoor = Readonly<{
   setPresence(input: CoarsePresenceSnapshot): CoarsePresenceSnapshot;
 }>;
 
-type ProposalRecord = {
-  proposal: RemoteProposal;
-  status: "pending" | "revoked" | "expired";
-  revocationReason?: string;
-  decisionReceipt?: RemoteDecisionReceipt;
-};
-
 type CaptureRecord = Readonly<{ scope: string; payloadDigest: Sha256Digest }> & (
   | Readonly<{ state: "in_flight" | "unknown" }>
   | Readonly<{ state: "acknowledged"; receipt: RemoteCaptureReceipt }>
 );
 
 const presenceStates: readonly CoarsePresenceState[] = ["idle", "active", "awaiting_approval", "busy", "offline"];
-
-function nonempty(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function routeId(value: unknown): value is string {
-  return nonempty(value) && value !== "." && value !== "..";
-}
-
-function count(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 type RequestBody = Readonly<{ tooLarge: false; body: JsonObject | null }> | Readonly<{ tooLarge: true }>;
 
@@ -223,47 +90,6 @@ async function readBody(request: Request, limits?: Partial<HandoffLimits>): Prom
     if (error instanceof HandoffError && error.code === "PAYLOAD_TOO_LARGE") return { tooLarge: true };
     return { tooLarge: false, body: null };
   }
-}
-
-function remotePath(path?: string): string {
-  const normalized = normalizeBasePath(path ?? "/remote");
-  if (!normalized || new URL(`http://harness.local${normalized}`).pathname !== normalized) {
-    throw new TypeError("Remote door basePath must be a non-root URL path.");
-  }
-  return normalized;
-}
-
-function respond<T>(envelope: HarnessEnvelope<T>, status = statusForEnvelope(envelope)): Response {
-  return jsonResponse(envelope, status, { "cache-control": "no-store", "x-request-id": envelope.requestId });
-}
-
-function refusal(
-  requestId: string,
-  status: number,
-  code: string,
-  message: string,
-  disposition: HarnessErrorDisposition,
-  delivery: "not_started" | "unknown" = "not_started",
-): Response {
-  return respond(errorEnvelope({ code, message, disposition, retry: "never" }, { requestId, delivery }), status);
-}
-
-function scopeDenied(info: HarnessRequestContext): Response {
-  return refusal(info.requestId, 403, "REMOTE_SCOPE_DENIED", "The caller cannot access the requested remote scope.", "policy_deny");
-}
-
-function invalidBody(requestId: string): Response {
-  return refusal(requestId, 400, "REMOTE_INVALID_BODY", "The request body is invalid.", "validation");
-}
-
-function payloadTooLarge(requestId: string): Response {
-  return refusal(requestId, 413, "PAYLOAD_TOO_LARGE", "The request body is too large.", "validation");
-}
-
-function grantRestrictions(info: HarnessRequestContext): readonly (readonly string[])[] {
-  if (info.caller.kind !== "grant") return [];
-  const { locations, resources } = info.caller.grant.scope;
-  return [locations, resources].filter((entry): entry is readonly string[] => entry !== undefined && entry.length > 0);
 }
 
 function requestScope(url: URL, info: HarnessRequestContext): string | undefined {
@@ -295,37 +121,8 @@ export function createRemoteDoor(options: RemoteDoorOptions): RemoteDoor {
   const observations = options.observations ?? createObservationBus({ maxBuffer: options.maxReplayBuffer, clock });
   const proposals = new Map<string, ProposalRecord>();
   const captures = new Map<string, CaptureRecord>();
+  const { canAccess, authenticateLiveCaller, createCheckedSseResponse } = createRemoteAccess(options);
   const presence = new Map<string | undefined, CoarsePresenceSnapshot>();
-
-  async function canAccess(info: HarnessRequestContext, scope: string | undefined): Promise<boolean> {
-    const restrictions = grantRestrictions(info);
-    if (scope === undefined) return restrictions.length === 0 && options.authorizeScope === undefined;
-    if (!nonempty(scope) || !restrictions.every((allowed) => allowed.includes(scope))) return false;
-    try {
-      return options.authorizeScope === undefined || (await options.authorizeScope(info, scope)) === true;
-    } catch {
-      return false;
-    }
-  }
-
-  async function refuseAnonymous(request: Request, info: HarnessRequestContext): Promise<Response> {
-    const token = bearerTokenFrom(request);
-    if (token && options.grants) {
-      try {
-        const result = await options.grants.authenticateGrant({ token, location: info.location, requestId: info.requestId });
-        if (!result.ok) {
-          const { code } = result.error;
-          if (code === "GRANT_INVALID" || code === "GRANT_STALE_OR_REVOKED") {
-            return refusal(info.requestId, 401, code, "The presented grant is not active.", "policy_deny");
-          }
-          if (code === "GRANT_LOCATION_DENIED") return scopeDenied(info);
-        }
-      } catch {
-        // Authentication remains denied when the optional diagnostic check fails.
-      }
-    }
-    return refusal(info.requestId, 401, "UNAUTHORIZED", "The remote door requires an authenticated principal.", "policy_deny");
-  }
 
   function verifyExpectedBindingDigest(request: Request, requestId: string, bodyDigest?: unknown): Response | null {
     const headerPresent = request.headers.has(expectedBindingDigestHeader);
@@ -361,239 +158,6 @@ export function createRemoteDoor(options: RemoteDoorOptions): RemoteDoor {
     return null;
   }
 
-  async function verifyLiveGrant(
-    request: Request,
-    info: HarnessRequestContext,
-    scope: string | undefined,
-    requireLiveValidation: boolean,
-  ): Promise<Readonly<{ ok: true; info: HarnessRequestContext }> | Readonly<{ ok: false; response: Response }>> {
-    if (info.caller.kind !== "grant") return { ok: true, info };
-    if (!options.grants) {
-      if (requireLiveValidation) {
-        return {
-          ok: false,
-          response: refusal(
-            info.requestId,
-            403,
-            "GRANT_LIVE_VALIDATION_REQUIRED",
-            "Grant-backed remote writes and streams require live grant validation.",
-            "policy_deny",
-          ),
-        };
-      }
-      return { ok: true, info };
-    }
-    const token = bearerTokenFrom(request);
-    if (!token) {
-      return {
-        ok: false,
-        response: refusal(info.requestId, 401, "UNAUTHORIZED", "The remote door requires an authenticated principal.", "policy_deny"),
-      };
-    }
-    let result;
-    try {
-      result = await options.grants.authenticateGrant({
-        token,
-        location: scope ?? info.location,
-        requestId: info.requestId,
-      });
-    } catch {
-      return {
-        ok: false,
-        response: refusal(info.requestId, 401, "UNAUTHORIZED", "The remote door requires an authenticated principal.", "policy_deny"),
-      };
-    }
-    if (!result.ok) {
-      const { code } = result.error;
-      if (code === "GRANT_LOCATION_DENIED") {
-        return { ok: false, response: scopeDenied(info) };
-      }
-      return {
-        ok: false,
-        response: refusal(
-          info.requestId,
-          401,
-          code === "GRANT_STALE_OR_REVOKED" || code === "GRANT_INVALID" ? code : "UNAUTHORIZED",
-          "The presented grant is not active.",
-          "policy_deny",
-        ),
-      };
-    }
-    if (
-      result.grant.grantId !== info.caller.grant.grantId ||
-      result.grant.snapshotDigest !== info.caller.grant.snapshotDigest
-    ) {
-      return {
-        ok: false,
-        response: refusal(
-          info.requestId,
-          401,
-          "GRANT_STALE_OR_REVOKED",
-          "The presented grant authority changed.",
-          "policy_deny",
-        ),
-      };
-    }
-    return {
-      ok: true,
-      info: Object.freeze({
-        ...info,
-        caller: Object.freeze({ kind: "grant" as const, grant: result.grant }),
-      }),
-    };
-  }
-
-  async function authenticateLiveCaller(
-    request: Request,
-    info: HarnessRequestContext,
-    scope: string | undefined,
-    expectedPrincipalId?: string,
-    requireLiveGrantValidation = false,
-  ): Promise<Readonly<{ ok: true; info: HarnessRequestContext; principalId: string }> | Readonly<{ ok: false; response: Response }>> {
-    let liveInfo = info;
-    if (info.caller.kind === "anonymous") {
-      return { ok: false, response: await refuseAnonymous(request, info) };
-    }
-    if (info.caller.kind === "owner") {
-      if (!options.authenticateOwner) {
-        return {
-          ok: false,
-          response: refusal(info.requestId, 401, "UNAUTHORIZED", "Remote owner access requires explicit owner authentication.", "policy_deny"),
-        };
-      }
-      let ownerAllowed = false;
-      try {
-        ownerAllowed = (await options.authenticateOwner(request, info)) === true;
-      } catch {
-        ownerAllowed = false;
-      }
-      if (!ownerAllowed) {
-        return {
-          ok: false,
-          response: refusal(info.requestId, 401, "UNAUTHORIZED", "The remote door requires an authenticated principal.", "policy_deny"),
-        };
-      }
-    } else {
-      const initialGrant = await verifyLiveGrant(request, info, scope, requireLiveGrantValidation);
-      if (!initialGrant.ok) return initialGrant;
-      liveInfo = initialGrant.info;
-    }
-
-    let principalId: string | null;
-    try {
-      principalId = await options.resolvePrincipal(liveInfo);
-    } catch {
-      principalId = null;
-    }
-    if (!nonempty(principalId) || (expectedPrincipalId !== undefined && principalId !== expectedPrincipalId)) {
-      return {
-        ok: false,
-        response: refusal(info.requestId, 401, "UNAUTHORIZED", "The remote door requires an authenticated principal.", "policy_deny"),
-      };
-    }
-    if (scope !== undefined && !(await canAccess(liveInfo, scope))) {
-      return { ok: false, response: scopeDenied(liveInfo) };
-    }
-    // Revalidate live credentials after asynchronous principal/scope checks so revocation mid-check cannot slip through.
-    if (liveInfo.caller.kind === "grant") {
-      const finalGrant = await verifyLiveGrant(request, liveInfo, scope, requireLiveGrantValidation);
-      if (!finalGrant.ok) return finalGrant;
-      liveInfo = finalGrant.info;
-    } else if (requireLiveGrantValidation && options.authenticateOwner) {
-      let ownerStillAllowed = false;
-      try {
-        ownerStillAllowed = (await options.authenticateOwner(request, liveInfo)) === true;
-      } catch {
-        ownerStillAllowed = false;
-      }
-      if (!ownerStillAllowed) {
-        return {
-          ok: false,
-          response: refusal(info.requestId, 401, "UNAUTHORIZED", "The remote door requires an authenticated principal.", "policy_deny"),
-        };
-      }
-    }
-    return { ok: true, info: liveInfo, principalId };
-  }
-
-  function createCheckedSseResponse(
-    request: Request,
-    info: HarnessRequestContext,
-    scope: string | undefined,
-    sinceCursor: string | null,
-    principalId: string,
-  ): Response {
-    const streamAbort = new AbortController();
-    const onRequestAbort = () => streamAbort.abort();
-    if (request.signal.aborted) {
-      streamAbort.abort();
-    } else {
-      request.signal.addEventListener("abort", onRequestAbort, { once: true });
-    }
-    const upstreamRequest = new Request(request.url, {
-      method: "GET",
-      headers: request.headers,
-      signal: streamAbort.signal,
-    });
-    const upstream = observations.createSseResponse(upstreamRequest, { location: scope, sinceCursor });
-    const upstreamBody = upstream.body;
-    if (!upstreamBody) {
-      request.signal.removeEventListener("abort", onRequestAbort);
-      return upstream;
-    }
-    const reader = upstreamBody.getReader();
-    const stopUpstream = () => {
-      request.signal.removeEventListener("abort", onRequestAbort);
-      streamAbort.abort();
-      void reader.cancel().catch(() => undefined);
-    };
-    const checkedStream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        while (true) {
-          let next: ReadableStreamReadResult<Uint8Array>;
-          try {
-            next = await reader.read();
-          } catch {
-            stopUpstream();
-            controller.close();
-            return;
-          }
-          if (next.done) {
-            stopUpstream();
-            controller.close();
-            return;
-          }
-          const live = await authenticateLiveCaller(request, info, scope, principalId, true);
-          if (!live.ok) {
-            stopUpstream();
-            controller.close();
-            return;
-          }
-          controller.enqueue(next.value);
-          return;
-        }
-      },
-      cancel() {
-        stopUpstream();
-      },
-    });
-    return new Response(checkedStream, {
-      status: upstream.status,
-      headers: upstream.headers,
-    });
-  }
-
-  function proposalStatus(record: ProposalRecord, now?: string): RemoteProposalStatus {
-    if (record.decisionReceipt) {
-      return record.decisionReceipt.delivery === "committed" ? "decision-recorded" : "decision-unknown";
-    }
-    if (record.status === "pending" && record.proposal.expiresAt &&
-        !(Date.parse(now ?? clock()) < Date.parse(record.proposal.expiresAt))) {
-      record.status = "expired";
-    }
-    return record.status;
-  }
-
   async function handleProposal(
     id: string,
     deciding: boolean,
@@ -615,7 +179,7 @@ export function createRemoteDoor(options: RemoteDoorOptions): RemoteDoor {
           const { proposal, decisionReceipt } = saved;
           if (proposal.scope !== requestedScope || proposal.proposalId !== id ||
               proposal.bindingDigest !== bindingDigest ||
-              buildProposal(proposal).proposalDigest !== proposal.proposalDigest ||
+              buildProposal(proposal, bindingDigest).proposalDigest !== proposal.proposalDigest ||
               !proposal.allowedPrincipals.includes(decisionReceipt.principalId) ||
               !["approve", "reject"].includes(decisionReceipt.decision) ||
               !isDecisionReceipt(decisionReceipt, id, proposal.proposalDigest, decisionReceipt.decision)) {
@@ -651,7 +215,7 @@ export function createRemoteDoor(options: RemoteDoorOptions): RemoteDoor {
       if (!checked.ok) return checked.response;
       const value: RemoteProposalInspection = {
         proposal,
-        status: proposalStatus(record),
+        status: proposalStatus(record, clock),
         ...(record.decisionReceipt && { decisionReceipt: record.decisionReceipt }),
         ...(controlStatus === undefined ? {} : { controlStatus }),
         ...(record.revocationReason === undefined ? {} : { revocationReason: record.revocationReason }),
@@ -672,7 +236,7 @@ export function createRemoteDoor(options: RemoteDoorOptions): RemoteDoor {
     const rechecked = await authenticateLiveCaller(request, { ...info, requestId: idForDecision }, proposal.scope, principalId, true);
     if (!rechecked.ok) return rechecked.response;
     const decidedAt = clock();
-    const status = proposalStatus(record, decidedAt);
+    const status = proposalStatus(record, () => decidedAt);
     if (status === "revoked") return refusal(idForDecision, 409, "PROPOSAL_REVOKED", "The proposal was revoked.", "conflict");
     if (status === "expired") return refusal(idForDecision, 409, "PROPOSAL_EXPIRED", "The proposal expired.", "conflict");
     if (status !== "pending") return refusal(idForDecision, 409, "PROPOSAL_ALREADY_DECIDED", "The proposal was already decided.", "conflict");
@@ -800,36 +364,9 @@ export function createRemoteDoor(options: RemoteDoorOptions): RemoteDoor {
     }), { location: scope });
   }
 
-  function buildProposal(input: RemoteProposalInput): RemoteProposal {
-    const proposalId = input.proposalId ?? createRequestId("proposal");
-    const { scope, action, summary, expiresAt, revision } = input;
-    if (!routeId(proposalId) || !nonempty(scope) || !nonempty(action) ||
-        input.allowedPrincipals.length === 0 || !Array.from(input.allowedPrincipals).every(nonempty) ||
-        (expiresAt !== undefined && !Number.isFinite(Date.parse(expiresAt))) ||
-        (revision !== undefined && !count(revision))) {
-      throw new TypeError("Remote proposal requires a valid ID, scope, action, and allowed principals.");
-    }
-    const preview = normalizeJson(input.preview);
-    const metadata = input.metadata === undefined ? undefined : cloneJson(input.metadata);
-    const allowedPrincipals = Object.freeze([...input.allowedPrincipals].sort());
-    const proposalDigest = hashJson("boundary.harness.remote-proposal/v1", {
-      proposalId, bindingDigest, scope, action, summary, preview, allowedPrincipals,
-      revision: revision ?? null,
-      expiresAt: expiresAt ?? null,
-      metadata: metadata ?? null,
-    });
-    const proposal: RemoteProposal = Object.freeze({
-      proposalId, bindingDigest, scope, action, summary, preview, allowedPrincipals, proposalDigest,
-      ...(revision === undefined ? {} : { revision }),
-      ...(expiresAt === undefined ? {} : { expiresAt }),
-      ...(metadata === undefined ? {} : { metadata }),
-    });
-    return proposal;
-  }
-
   function createProposal(input: RemoteProposalInput): RemoteProposal {
     if (!review) throw new TypeError("Remote review is disabled.");
-    const proposal = buildProposal(input);
+    const proposal = buildProposal(input, bindingDigest);
     const { proposalId, proposalDigest, scope } = proposal;
     if (proposals.has(proposalId)) throw new TypeError("The remote proposal ID already exists.");
     proposals.set(proposalId, { proposal, status: "pending" });
@@ -862,7 +399,7 @@ export function createRemoteDoor(options: RemoteDoorOptions): RemoteDoor {
     createProposal,
     revokeProposal(proposalId, reason) {
       const record = proposals.get(proposalId);
-      if (!record || proposalStatus(record) !== "pending") return false;
+      if (!record || proposalStatus(record, clock) !== "pending") return false;
       record.status = "revoked";
       record.revocationReason = reason;
       return true;
@@ -895,7 +432,7 @@ export function createRemoteDoor(options: RemoteDoorOptions): RemoteDoor {
               "policy_deny",
             );
           }
-          return createCheckedSseResponse(request, liveInfo, scope, sinceCursor, principalId);
+          return createCheckedSseResponse(observations, request, liveInfo, scope, sinceCursor, principalId);
         }
         const events: HarnessEvent[] = [];
         let lagged: HarnessLagEvent | undefined;
@@ -950,290 +487,4 @@ export function createRemoteDoor(options: RemoteDoorOptions): RemoteDoor {
       return refusal(requestId, 404, "ROUTE_NOT_FOUND", "The remote door route does not exist.", "validation");
     },
   } satisfies RemoteDoor);
-}
-
-export type RemoteDoorClientOptions = HarnessClientOptions & Readonly<{ basePath?: string }>;
-
-export type RemoteDoorRequestOptions = Readonly<{
-  requestId?: string;
-  location?: string;
-  signal?: AbortSignal;
-}>;
-
-export type RemoteDoorScopeOptions = RemoteDoorRequestOptions & Readonly<{ scope?: string }>;
-export type RemoteDoorEventOptions = RemoteDoorScopeOptions & Readonly<{ cursor?: string }>;
-
-export type RemoteDoorClient = Readonly<{
-  health(): Promise<HarnessHealth | HarnessFailureEnvelope>;
-  assertBindingDigest(expectedDigest?: string): Promise<HarnessEnvelope<Readonly<{ bindingDigest: string }>>>;
-  presence(options?: RemoteDoorScopeOptions): Promise<HarnessEnvelope<CoarsePresenceSnapshot>>;
-  getProposal(proposalId: string, options?: RemoteDoorScopeOptions): Promise<HarnessEnvelope<RemoteProposalInspection>>;
-  decideProposal(proposalId: string, input: RemoteDecisionInput, options?: RemoteDoorScopeOptions): Promise<HarnessEnvelope<RemoteDecisionReceipt>>;
-  submitCapture(input: RemoteCaptureInput, options?: RemoteDoorRequestOptions): Promise<HarnessEnvelope<RemoteCaptureReceipt>>;
-  getCapture(captureId: string, options?: RemoteDoorScopeOptions): Promise<HarnessEnvelope<RemoteCaptureReceipt>>;
-  pollEvents(options?: RemoteDoorEventOptions): Promise<HarnessEnvelope<RemoteEventPage>>;
-  /** Returns a streaming Response on success, or a failure envelope. */
-  openEventStream(options?: RemoteDoorEventOptions): Promise<Response | HarnessFailureEnvelope>;
-  invoke: HarnessClient["invoke"];
-}>;
-
-function isHealth(value: unknown): value is HarnessHealth {
-  if (!object(value) || value.ok !== true || !nonempty(value.app) || !nonempty(value.version) ||
-      !count(value.protocolVersion) || !nonempty(value.epoch) || !count(value.revision) ||
-      !nonempty(value.bindingDigest) || !object(value.capabilities)) return false;
-  const caps = value.capabilities;
-  return typeof caps.streaming === "boolean" && typeof caps.multimodal === "boolean" &&
-    typeof caps.discovery === "boolean" && typeof caps.protocol === "boolean" && typeof caps.surface === "boolean";
-}
-
-function isFailureEnvelope(value: unknown): value is HarnessFailureEnvelope {
-  return isHarnessEnvelope(value) && !value.ok;
-}
-
-function isDecisionReceipt(
-  value: unknown,
-  expectedProposalId: string,
-  expectedProposalDigest: Sha256Digest,
-  expectedDecision: RemoteDecision,
-): value is RemoteDecisionReceipt {
-  return (
-    object(value) &&
-    value.proposalId === expectedProposalId &&
-    value.proposalDigest === expectedProposalDigest &&
-    value.decision === expectedDecision &&
-    nonempty(value.principalId) &&
-    nonempty(value.requestId) &&
-    nonempty(value.decidedAt) &&
-    value.delivery === "committed"
-  );
-}
-
-function isCaptureReceipt(
-  value: unknown,
-  expectedCaptureId: string,
-  expectedScope: string,
-  expectedPayloadDigest: Sha256Digest,
-): value is RemoteCaptureReceipt {
-  if (
-    !object(value) ||
-    value.captureId !== expectedCaptureId ||
-    value.scope !== expectedScope ||
-    value.payloadDigest !== expectedPayloadDigest ||
-    !nonempty(value.receivedAt) ||
-    !nonempty(value.receiptDigest) ||
-    typeof value.deduplicated !== "boolean"
-  ) {
-    return false;
-  }
-  try {
-    const expectedReceiptDigest = hashJson("boundary.harness.remote-capture-receipt/v1", {
-      captureId: value.captureId,
-      scope: value.scope,
-      payloadDigest: value.payloadDigest,
-      receivedAt: value.receivedAt,
-      ...(value.result === undefined ? {} : { result: normalizeJson(value.result as JsonValue) }),
-    });
-    return value.receiptDigest === expectedReceiptDigest;
-  } catch {
-    return false;
-  }
-}
-
-/** A remote client over the host's chosen transport. Each request has one attempt. */
-export function createRemoteDoorClient(options: RemoteDoorClientOptions): RemoteDoorClient {
-  const baseUrl = (options.baseUrl ?? "http://harness.local").replace(/\/+$/u, "");
-  const mount = remotePath(options.basePath);
-  const locHeader = locationHeaderName(options.app);
-  const capHeader = capabilitiesHeaderName(options.app);
-
-  function makeRequest(
-    path: string,
-    { location, signal }: RemoteDoorRequestOptions,
-    requestId: string,
-    payload?: Record<string, unknown>,
-    extraHeaders?: Readonly<Record<string, string>>,
-  ): Request {
-    const headers = new Headers(options.headers);
-    if (options.token) headers.set("authorization", `Bearer ${options.token}`);
-    const target = location ?? options.location;
-    if (target) headers.set(locHeader, target);
-    if (options.capabilities) headers.set(capHeader, JSON.stringify(options.capabilities));
-    headers.set("x-request-id", requestId);
-    if (extraHeaders) {
-      for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
-    }
-    if (payload === undefined) {
-      return new Request(`${baseUrl}${path}`, { headers, signal, redirect: "error" });
-    }
-    if (options.expectedBindingDigest !== undefined) {
-      headers.set(expectedBindingDigestHeader, options.expectedBindingDigest);
-    }
-    headers.set("content-type", "application/json; charset=utf-8");
-    return new Request(`${baseUrl}${path}`, {
-      method: "POST",
-      headers,
-      signal,
-      redirect: "error",
-      body: JSON.stringify({ ...payload, requestId }),
-    });
-  }
-
-  async function fetchResponse(request: Request, requestId: string): Promise<
-    { ok: true; response: Response } | { ok: false; failure: HarnessFailureEnvelope }
-  > {
-    try {
-      return { ok: true, response: await options.fetch(request) };
-    } catch (error) {
-      return { ok: false, failure: transportFailure(error, requestId, request.method === "POST") };
-    }
-  }
-
-  async function receiveJson<T>(response: Response, requestId: string, valid: (value: unknown) => value is T): Promise<T | HarnessFailureEnvelope> {
-    try {
-      const value: unknown = await response.json();
-      if (valid(value)) return value;
-    } catch {
-      // Missing or malformed acknowledgements convey no information about delivery.
-    }
-    return carrierFailure(requestId, true);
-  }
-
-  async function send<T>(request: Request, requestId: string): Promise<HarnessEnvelope<T>> {
-    const fetched = await fetchResponse(request, requestId);
-    if (!fetched.ok) return fetched.failure;
-    return await receiveJson(fetched.response, requestId, isHarnessEnvelope) as HarnessEnvelope<T>;
-  }
-
-  async function fetchHealth(requestOptions: RemoteDoorRequestOptions, requestId: string): Promise<HarnessHealth | HarnessFailureEnvelope> {
-    const fetched = await fetchResponse(makeRequest("/health", requestOptions, requestId), requestId);
-    return fetched.ok
-      ? receiveJson(fetched.response, requestId, (value): value is HarnessHealth | HarnessFailureEnvelope => isHealth(value) || isFailureEnvelope(value))
-      : fetched.failure;
-  }
-
-  async function checkBinding(
-    expectedDigest: string | undefined,
-    requestOptions: RemoteDoorRequestOptions,
-    requestId: string,
-  ): Promise<HarnessEnvelope<Readonly<{ bindingDigest: string }>>> {
-    const health = await fetchHealth(requestOptions, requestId);
-    if (!health.ok) return health;
-    if (expectedDigest !== undefined && health.bindingDigest !== expectedDigest) {
-      return errorEnvelope({
-        code: "BINDING_DIGEST_MISMATCH", disposition: "stale", message: "The live binding digest differs from the pinned digest.", retry: "refresh",
-      }, { requestId, delivery: "not_started" });
-    }
-    return okEnvelope({ bindingDigest: health.bindingDigest }, { requestId });
-  }
-
-  async function beforeMutation(requestOptions: RemoteDoorRequestOptions, requestId: string): Promise<HarnessFailureEnvelope | undefined> {
-    if (requestOptions.signal?.aborted) return carrierFailure(requestId, false);
-    if (options.expectedBindingDigest === undefined) return undefined;
-    const check = await checkBinding(options.expectedBindingDigest, requestOptions, requestId);
-    // An unavailable health check leaves the mutation undispatched.
-    if (!check.ok) return Object.freeze({ ...check, delivery: "not_started" });
-    if (requestOptions.signal?.aborted) return carrierFailure(requestId, false);
-    return undefined;
-  }
-
-  function query(path: string, requestOptions: RemoteDoorEventOptions): string {
-    const params = new URLSearchParams();
-    if (requestOptions.scope !== undefined) params.set("scope", requestOptions.scope);
-    // Core grant authentication understands location, while the door checks the requested scope separately.
-    const location = requestOptions.location ?? options.location ?? requestOptions.scope;
-    if (location !== undefined) params.set("location", location);
-    if (requestOptions.cursor !== undefined) params.set("cursor", requestOptions.cursor);
-    const search = params.toString();
-    return `${path}${search ? `?${search}` : ""}`;
-  }
-
-  function get<T>(path: string, requestOptions: RemoteDoorRequestOptions): Promise<HarnessEnvelope<T>> {
-    const requestId = requestOptions.requestId ?? createRequestId();
-    return send<T>(makeRequest(`${mount}${path}`, requestOptions, requestId), requestId);
-  }
-
-  async function post<T>(path: string, input: RemoteDecisionInput | RemoteCaptureInput, requestOptions: RemoteDoorRequestOptions): Promise<HarnessEnvelope<T>> {
-    const requestId = input.requestId ?? requestOptions.requestId ?? createRequestId();
-    const blocked = await beforeMutation(requestOptions, requestId);
-    if (blocked) return blocked;
-    return send<T>(makeRequest(`${mount}${path}`, requestOptions, requestId, input), requestId);
-  }
-
-  return Object.freeze({
-    health: () => fetchHealth({}, createRequestId()),
-    assertBindingDigest: (expectedDigest = options.expectedBindingDigest) => checkBinding(expectedDigest, {}, createRequestId()),
-    presence: (requestOptions = {}) => get<CoarsePresenceSnapshot>(query("/presence", requestOptions), requestOptions),
-    getProposal: (id, requestOptions = {}) => get<RemoteProposalInspection>(query(`/proposals/${encodeURIComponent(id)}`, requestOptions), requestOptions),
-    decideProposal: async (id, input, requestOptions = {}) => {
-      const requestId = input.requestId ?? requestOptions.requestId ?? createRequestId();
-      const result = await post<RemoteDecisionReceipt>(
-        query(`/proposals/${encodeURIComponent(id)}/decide`, requestOptions),
-        { ...input, requestId },
-        requestOptions,
-      );
-      if (result.ok && !isDecisionReceipt(result.value, id, input.proposalDigest, input.decision)) {
-        return carrierFailure(requestId, true);
-      }
-      return result;
-    },
-    submitCapture: async (input, requestOptions = {}) => {
-      const requestId = input.requestId ?? requestOptions.requestId ?? createRequestId();
-      let expectedPayloadDigest: Sha256Digest;
-      try {
-        expectedPayloadDigest = hashJson("boundary.harness.remote-capture/v1", {
-          captureId: input.captureId,
-          scope: input.scope,
-          capturedAt: input.capturedAt,
-          payload: normalizeJson(input.payload),
-        });
-      } catch {
-        return errorEnvelope(
-          {
-            code: "REMOTE_INVALID_BODY",
-            disposition: "validation",
-            message: "The capture payload is not valid JSON.",
-            retry: "after-correction",
-          },
-          { requestId, delivery: "not_started" },
-        );
-      }
-      const result = await post<RemoteCaptureReceipt>("/captures", { ...input, requestId }, {
-        ...requestOptions,
-        location: requestOptions.location ?? options.location ?? input.scope,
-      });
-      if (result.ok && !isCaptureReceipt(result.value, input.captureId, input.scope, expectedPayloadDigest)) {
-        return carrierFailure(requestId, true);
-      }
-      return result;
-    },
-    getCapture: (id, requestOptions = {}) => get<RemoteCaptureReceipt>(query(`/captures/${encodeURIComponent(id)}`, requestOptions), requestOptions),
-    pollEvents: (requestOptions = {}) => get<RemoteEventPage>(query("/events/poll", requestOptions), requestOptions),
-    async openEventStream(requestOptions = {}) {
-      const requestId = requestOptions.requestId ?? createRequestId();
-      const request = makeRequest(
-        `${mount}${query("/events", requestOptions)}`,
-        requestOptions,
-        requestId,
-        undefined,
-        {
-          accept: "text/event-stream",
-          ...(requestOptions.cursor === undefined ? {} : { "last-event-id": requestOptions.cursor }),
-        },
-      );
-      const fetched = await fetchResponse(request, requestId);
-      if (!fetched.ok) return fetched.failure;
-      const { response } = fetched;
-      if (response.ok && response.body && response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "text/event-stream") return response;
-      return receiveJson(response, requestId, isFailureEnvelope);
-    },
-    async invoke<Output = JsonValue>(operation: string, input?: JsonValue, invokeOptions: HarnessInvokeOptions = {}) {
-      // A fresh client preserves this door's per-mutation health check.
-      try {
-        return await createHarnessClient(options).invoke<Output>(operation, input, invokeOptions);
-      } catch (error) {
-        if (error instanceof HarnessInvocationError) return error.envelope;
-        throw error;
-      }
-    },
-  } satisfies RemoteDoorClient);
 }

@@ -1,20 +1,12 @@
-import {
-  getHostFaultDiagnostic,
-  type ProjectedInteractionHandle,
-  type ProjectionBinding,
-} from "@foxworth/boundary";
+import type { ProjectedInteractionHandle } from "@foxworth/boundary";
 import {
   createCheckedHandoff,
   createHandoffDispatcher,
   createHandoffInvocation,
-  executeHandoff,
   validateHandoffLimits,
   type CheckedHandoff,
   type HandoffDispatcher,
   type HandoffExecutable,
-  type HandoffInvocation,
-  type HandoffLimits,
-  type HandoffOutcome,
 } from "@foxworth/boundary/handoff";
 import type { JsonValue } from "@foxworth/boundary/program";
 import {
@@ -32,19 +24,13 @@ import {
   parseClientCapabilities,
   statusForEnvelope,
   unauthorizedResponse,
-  type AllowedOrigins,
-  type NegotiatedCapabilities,
   type ServerCapabilities,
 } from "./capabilities";
-import type { RevisionStore } from "./cas";
-import { createHarnessClient, type HarnessClient, type HarnessClientOptions } from "./client";
+import { createHarnessClient } from "./client";
 import {
   createDiscoveryCatalog,
   truncateToolOutput,
-  type DiscoveryCatalog,
-  type DiscoveryCatalogOptions,
   type SpillFormat,
-  type SpillSink,
 } from "./discovery";
 import {
   createRequestId,
@@ -53,10 +39,10 @@ import {
   okEnvelope,
   type HarnessEnvelope,
 } from "./envelopes";
-import { createObservationBus, type ObservationBus } from "./events";
-import type { GrantAuthorizer } from "./grants";
-import { createHookRunner, type HarnessHook } from "./hooks";
+import { createObservationBus } from "./events";
+import { createHookRunner } from "./hooks";
 import type { ServerFetch } from "./message-port";
+import { dispatchObserved } from "./server-dispatch";
 import {
   authenticateHarnessCaller,
   handleProtocolRequest,
@@ -66,96 +52,9 @@ import {
   selectMode,
   type HarnessCallerIdentity,
 } from "./server-helpers";
-import type { HarnessOwnerAccess } from "./owner";
+import type { CreateHarnessServerOptions, HarnessHealth, HarnessRequestContext, HarnessServer } from "./server-types";
 
-export type { HarnessCallerIdentity };
-
-export type HarnessRequestContext = Readonly<{
-  request: Request;
-  requestId: string;
-  location?: string;
-  caller: HarnessCallerIdentity;
-  capabilities: NegotiatedCapabilities;
-}>;
-
-export type CreateHarnessServerOptions<
-  Context = unknown,
-  SurfaceState = unknown,
-  Handles extends Readonly<Record<string, ProjectedInteractionHandle>> = any,
-> = Readonly<{
-  app: string;
-  version: string;
-  protocolVersion?: number;
-  binding: ProjectionBinding<Handles, Context>;
-  /** Resolve the Boundary invocation context from the authenticated harness request. */
-  context(info: HarnessRequestContext): Context | Promise<Context>;
-  /** Explicit owner authentication, or an explicit trusted-local embedding choice. */
-  owner: HarnessOwnerAccess;
-  /**
-   * Browser `Origin` allow-list. Requests carrying a browser `Origin` header
-   * are rejected with 403 on all non-`/health` routes unless explicitly permitted.
-   */
-  allowedOrigins?: AllowedOrigins;
-  /** Validate/normalize per-request `x-<app>-directory` location header. */
-  resolveLocation?: (rawLocation: string | null, request: Request) => string | undefined | Promise<string | undefined>;
-  /** Base path prefix (default ""). */
-  basePath?: string;
-  /** Optional progressive discovery configuration. */
-  discovery?: DiscoveryCatalogOptions;
-  /** Optional scoped grant authorizer/registry for bearer tokens. */
-  grants?: GrantAuthorizer;
-  /** Optional observation bus (auto-created if omitted). */
-  observations?: ObservationBus;
-  /** Optional fail-open lifecycle hooks. */
-  hooks?: readonly HarnessHook[];
-  /** Optional CAS live surface store exposed at `/surface/state` and `/surface/wait`. */
-  surface?: RevisionStore<SurfaceState>;
-  /** Optional server-declared capabilities. */
-  capabilities?: Partial<ServerCapabilities>;
-  /** Optional spill sink for oversized TypedToolOutput payloads. */
-  spillSink?: SpillSink;
-  /** Default byte budget when truncating TypedToolOutput payloads (optional). */
-  defaultMaxInlineBytes?: number;
-  /**
-   * Bounds on untrusted `/invoke` and `/protocol` payloads. The host's own
-   * Binding manifest is never held to less than the Boundary defaults.
-   */
-  handoffLimits?: Partial<HandoffLimits>;
-  /**
-   * Host-only, fail-open observer for `/invoke` faults. The diagnostic may carry
-   * native errors and is `undefined` when Boundary recorded none. Never send it
-   * to callers.
-   */
-  onHostFaultDiagnostic?: (diagnostic: unknown, info: HarnessRequestContext) => void;
-  /** Optional extra custom fetch routes checked before 404 (receives resolved owner/grant/anonymous caller). */
-  routes?: (request: Request, info: HarnessRequestContext) => Response | null | Promise<Response | null>;
-}>;
-
-export type HarnessHealth = Readonly<{
-  ok: true;
-  app: string;
-  version: string;
-  protocolVersion: number;
-  epoch: string;
-  revision: number;
-  bindingDigest: string;
-  capabilities: ServerCapabilities;
-}>;
-
-export type HarnessServer<SurfaceState = unknown> = Readonly<{
-  readonly app: string;
-  readonly version: string;
-  readonly protocolVersion: number;
-  readonly locationHeader: string;
-  readonly capabilitiesHeader: string;
-  readonly discovery: DiscoveryCatalog;
-  readonly observations: ObservationBus;
-  readonly surface?: RevisionStore<SurfaceState>;
-  readonly fetch: ServerFetch;
-  health(): HarnessHealth;
-  /** Create a zero-port in-process `HarnessClient` bound directly to this server's `fetch`. */
-  createClient(options?: Omit<HarnessClientOptions, "app" | "fetch">): HarnessClient;
-}>;
+export type { CreateHarnessServerOptions, HarnessCallerIdentity, HarnessHealth, HarnessRequestContext, HarnessServer };
 
 /**
  * Compile one Boundary Binding + discovery + grants + observations + hooks into
@@ -263,42 +162,6 @@ export function createHarnessServer<
       bindingDigest: options.binding.manifest.bindingDigest,
       capabilities: serverCaps,
     });
-  }
-
-  /**
-   * Boundary attaches fault diagnostics to the Binding's raw outcome, never to
-   * the portable `HandoffOutcome`, so observing them means holding that outcome.
-   */
-  async function dispatchObserved(
-    binding: HandoffExecutable,
-    handoff: CheckedHandoff<Context>,
-    invocation: HandoffInvocation,
-    hostContext: Context,
-    info: HarnessRequestContext,
-  ): Promise<HandoffOutcome> {
-    const observer = options.onHostFaultDiagnostic;
-    if (!observer) return handoff.invoke(invocation, hostContext);
-    let raw: unknown;
-    // Prototype delegation keeps the live manifest, resolve, and seam-miss hook.
-    const recording: HandoffExecutable = Object.create(binding, {
-      invoke: {
-        value: async (...args: unknown[]) => {
-          const outcome = await binding.invoke(...args);
-          raw = outcome;
-          return outcome;
-        },
-      },
-    });
-    const outcome = await executeHandoff(recording, invocation, hostContext, hostLimits);
-    if (outcome.result.kind === "fault") {
-      try {
-        const observed: unknown = observer(getHostFaultDiagnostic(raw), info);
-        void Promise.resolve(observed).catch(() => {});
-      } catch {
-        // A diagnostic observer can never change the caller's outcome.
-      }
-    }
-    return outcome;
   }
 
   async function handleInvoke(request: Request): Promise<Response> {
@@ -427,7 +290,10 @@ export function createHarnessServer<
       }
       request.signal.throwIfAborted();
       dispatched = true;
-      const outcome = await dispatchObserved(targetBinding, handoff, invocation, hostContext, reqCtx);
+      const outcome = await dispatchObserved(targetBinding, handoff, invocation, hostContext, {
+        limits: hostLimits,
+        observer: options.onHostFaultDiagnostic && ((diagnostic) => options.onHostFaultDiagnostic?.(diagnostic, reqCtx)),
+      });
       envelope = envelopeFromHandoffOutcome(outcome, { requestId, warnings: beforeWarnings });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
