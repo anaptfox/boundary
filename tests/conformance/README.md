@@ -10,7 +10,8 @@ and Program identity under the normative v1 domains. `contract-compatibility.jso
 establishes directional `contractCompatibility` on the portable schema profile:
 IDs, footprints, input/output/error schemas, and combinators. `host-lifecycle.json`
 establishes the application-owned interaction lifecycle and its four consequence
-certainties. `composition.json` covers empty surfaces, observation envelopes,
+certainties. `host-request.json` establishes the derived digest for a host's own
+request function. `composition.json` covers empty surfaces, observation envelopes,
 and the independent presentation digest. Its presentation golden was calculated
 with an independent SHA-256 implementation over reviewed canonical JSON, not
 exported from either runtime.

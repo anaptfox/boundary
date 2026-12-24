@@ -112,6 +112,8 @@ A request ID correlates one exchange. Use an application command key for dedupli
 
 ## Approval and recovery
 
+If your application already has an approval queue, give Boundary's `createHost` a [request function](../../docs/reference/host.md#operations-that-need-approval) and list the operation under that caller's `request`. Harness answers with 202 and `awaiting_confirmation`, and `value` holds the ID your function returned. The [host request test](../tests/harness-host-requests.test.ts) shows one caller asking and another running the same operation.
+
 Use `createTwoPhaseAcceptance` for a [process-local preview and confirmation](../tests/harness-acceptance.test.ts). Require a trusted local owner in `isOwner` at both steps. Keep confirmation out of the agent tool list. The input must support structured cloning. Any authorized owner with the token may confirm. The token expires, disappears on restart and is consumed before dispatch. Inspect application state if the result is uncertain.
 
 For review across processes or restarts, use Boundary Control with a persistent journal. Keep the authority to approve separate from the grant to request review. The [publication example](../examples/document-workspace/publication.ts) checks the exact reviewed draft and verifies the stored result.

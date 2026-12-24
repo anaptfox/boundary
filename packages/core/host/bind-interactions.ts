@@ -3,6 +3,8 @@ import { snapshotDefinitions } from "./definition-snapshot";
 import { implementInteractions } from "./implement";
 import { installInteractions } from "./install";
 import { directRealizationIds } from "./direct";
+import { realizeHostRequest, type HostRequest } from "./host-requests";
+import { realizeDirect, type RealizationMap } from "./realizations";
 import { projectInteractions } from "./projection";
 import { bindProjection } from "./binding";
 import { namedCallers, namedTryCallers } from "./named-callers";
@@ -24,8 +26,11 @@ import type {
   ContextFromHandlers,
   ContextInferringHandlers,
   CompatibleHandlerContexts,
+  CompatibleRequestContexts,
+  HostRequests,
 } from "./bind-interactions-types";
 import type {
+  CompiledInteractions,
   InteractionDefinitions,
   ProjectionSelection,
   ProjectionSelections,
@@ -110,6 +115,7 @@ function snapshotAliases(value: unknown, path: string): readonly string[] {
 
 type CallerSnapshot = Readonly<{
   direct: readonly string[];
+  request: readonly string[];
   admit: (actor: unknown) => boolean | PromiseLike<boolean>;
   trustTier?: string;
 }>;
@@ -124,8 +130,9 @@ function snapshotCallers(value: unknown): Readonly<{
   for (const name of Object.keys(callers)) {
     try {
       const config = ownDataRecord(callers[name], `callers.${name}`);
-      exactKeys(config, ["direct", "admit"], `callers.${name}`, ["trustTier"]);
+      exactKeys(config, ["direct", "admit"], `callers.${name}`, ["request", "trustTier"]);
       const direct = snapshotAliases(config.direct, `callers.${name}.direct`);
+      const request = config.request === undefined ? [] : snapshotAliases(config.request, `callers.${name}.request`);
       if (typeof config.admit !== "function") {
         throw new TypeError(`callers.${name}.admit must be a function`);
       }
@@ -136,6 +143,7 @@ function snapshotCallers(value: unknown): Readonly<{
       Object.defineProperty(snapshot, name, {
         value: Object.freeze({
           direct,
+          request,
           admit: config.admit as CallerSnapshot["admit"],
           ...(trustTier === undefined ? {} : { trustTier }),
         }),
@@ -159,18 +167,58 @@ function defineValue(record: Record<string, unknown>, key: string, value: unknow
   });
 }
 
-/** Compile, install, project, and bind named direct callers through Boundary's native pipeline. */
+/** An operation with a request function can leave out its handler. Every other one needs it. */
+function realizeWithRequests<Definitions extends InteractionDefinitions, Context>(
+  compiled: CompiledInteractions<Definitions>,
+  handlers: OwnDataRecord,
+  requests: OwnDataRecord,
+  directIds: Readonly<Record<string, Readonly<{ direct: string }>>>,
+  realizationVersion: string,
+): RealizationMap<Definitions, Context> {
+  for (const [name, record] of [["handlers", handlers], ["requests", requests]] as const) {
+    const unknown = Object.keys(record).find((alias) => !Object.hasOwn(directIds, alias));
+    if (unknown !== undefined) throw new TypeError(`${name} contains unknown interaction alias ${unknown}`);
+  }
+  const realizations: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const [alias, id] of Object.entries(directIds)) {
+    const handler = handlers[alias];
+    const request = requests[alias];
+    if (handler === undefined && request === undefined) {
+      throw new TypeError(`${alias} needs a handler or a request function`);
+    }
+    if (handler !== undefined && typeof handler !== "function") {
+      throw new TypeError(`handlers.${alias} must be a function`);
+    }
+    defineValue(realizations, alias, Object.freeze({
+      ...(handler === undefined ? {} : { direct: realizeDirect(handler as (...args: any[]) => unknown, id.direct) }),
+      ...(request === undefined ? {} : {
+        request: realizeHostRequest(
+          compiled,
+          alias,
+          request as HostRequest<any, Context>,
+          `${compiled.handles[alias]!.interactionId}:request:${realizationVersion}`,
+          `requests.${alias}`,
+        ),
+      }),
+    }));
+  }
+  return Object.freeze(realizations) as RealizationMap<Definitions, Context>;
+}
+
+/** Compile, install, project, and bind named callers through Boundary's native pipeline. */
 export function createHost<
   const Definitions extends InteractionDefinitions,
   const Handlers extends ContextInferringHandlers<Definitions>,
-  const Callers extends CreateHostCallers<Definitions, ContextFromHandlers<Definitions, Handlers>>,
+  const Callers extends CreateHostCallers<Definitions, ContextFromHandlers<Definitions, Handlers, Requests>>,
+  const Requests extends HostRequests<Definitions> = {},
 >(
   definitions: Definitions,
-  options: Omit<CreateHostOptions<Definitions, ContextFromHandlers<Definitions, Handlers>, Callers>, "handlers" | "callers"> & {
-    readonly handlers: Handlers & Record<Exclude<keyof Handlers, keyof Definitions>, never> & CompatibleHandlerContexts<Definitions, Handlers>;
+  options: Omit<CreateHostOptions<Definitions, ContextFromHandlers<Definitions, Handlers, Requests>, Callers>, "handlers" | "requests" | "callers"> & {
+    readonly handlers: Handlers & Record<Exclude<keyof Handlers, keyof Definitions>, never> & CompatibleHandlerContexts<Definitions, Handlers, Requests>;
+    readonly requests?: Requests & CompatibleRequestContexts<Definitions, Handlers, Requests>;
     readonly callers: Callers & ExactCallerAliases<Definitions, Callers>;
   },
-): CreateHostResult<Definitions, ContextFromHandlers<Definitions, Handlers>, Callers>;
+): CreateHostResult<Definitions, ContextFromHandlers<Definitions, Handlers, Requests>, Callers>;
 export function createHost<
   const Definitions extends InteractionDefinitions,
   Context,
@@ -184,7 +232,7 @@ export function createHost<
     copiedOptions,
     ["installationId", "realizationVersion", "handlers", "callers"],
     "options",
-    ["schemas", "tap", "tapTiming", "audit", "trustTier"],
+    ["requests", "schemas", "tap", "tapTiming", "audit", "trustTier"],
   );
   const installationId = copiedOptions.installationId;
   const realizationVersion = copiedOptions.realizationVersion;
@@ -199,24 +247,27 @@ export function createHost<
     "trustTier",
   );
   const handlers = ownDataRecord(copiedOptions.handlers, "handlers");
+  const requests = copiedOptions.requests === undefined
+    ? undefined
+    : ownDataRecord(copiedOptions.requests, "requests");
   const callerSnapshot = snapshotCallers(copiedOptions.callers);
   const callerSnapshots = callerSnapshot.callers;
   const definitionSnapshot = snapshotDefinitions(definitions) as Definitions;
   const aliases = Object.keys(definitionSnapshot);
   const preflightIssues: CreateHostIssue[] = [...callerSnapshot.issues];
   for (const [name, caller] of Object.entries(callerSnapshots)) {
-    for (const alias of caller.direct) {
-      if (!aliases.includes(alias)) {
+    for (const mode of ["direct", "request"] as const) {
+      const unknown = caller[mode].find((alias) => !aliases.includes(alias));
+      if (unknown !== undefined) {
         preflightIssues.push(Object.freeze({
           caller: name,
-          cause: new TypeError(`callers.${name}.direct contains unknown interaction alias ${alias}`),
+          cause: new TypeError(`callers.${name}.${mode} contains unknown interaction alias ${unknown}`),
         }));
-        break;
       }
     }
   }
   const issues: CreateHostIssue[] = [...preflightIssues, ...Object.entries(callerSnapshots)
-    .filter(([, caller]) => caller.direct.includes("then"))
+    .filter(([, caller]) => caller.direct.includes("then") || caller.request.includes("then"))
     .map(([name]) => ({
       caller: name,
       cause: new TypeError('interaction alias "then" cannot be exposed as a named async method'),
@@ -229,15 +280,20 @@ export function createHost<
       ? undefined
       : { schemas: copiedOptions.schemas as never },
   );
-  const implementations = implementInteractions(
-    definitionSnapshot as Definitions,
-    handlers as never,
-  ) as import("./types").InteractionImplementations<Definitions, Context>;
-  const installed = installInteractions(compiled, {
-    installationId,
-    implementations,
-    realizationIds: directRealizationIds(compiled, realizationVersion),
-  });
+  const realizationIds = directRealizationIds(compiled, realizationVersion);
+  const installed = requests === undefined
+    ? installInteractions(compiled, {
+        installationId,
+        implementations: implementInteractions(
+          definitionSnapshot as Definitions,
+          handlers as never,
+        ) as import("./types").InteractionImplementations<Definitions, Context>,
+        realizationIds,
+      })
+    : installInteractions<Definitions, Context>(compiled, {
+        installationId,
+        realizations: realizeWithRequests(compiled, handlers, requests, realizationIds, realizationVersion),
+      });
 
   const projections: Record<string, import("./types").Projection<ProjectionSelections>> = Object.create(null) as Record<string, import("./types").Projection<ProjectionSelections>>;
   const bindings: Record<string, import("./types").ProjectionBinding<any, Context>> = Object.create(null) as Record<string, import("./types").ProjectionBinding<any, Context>>;
@@ -247,15 +303,12 @@ export function createHost<
         try {
           const selection: Record<string, ProjectionSelection> =
             Object.create(null) as Record<string, ProjectionSelection>;
-          for (const alias of caller.direct) {
-            defineValue(
-              selection,
-              alias,
-              Object.freeze({
-                interaction: compiled.handles[alias],
-                modes: Object.freeze(["direct"] as const),
-              }),
-            );
+          for (const alias of new Set([...caller.direct, ...caller.request])) {
+            const modes = (["direct", "request"] as const).filter((mode) => caller[mode].includes(alias));
+            defineValue(selection, alias, Object.freeze({
+              interaction: compiled.handles[alias],
+              modes: Object.freeze(modes),
+            }));
           }
           const projection = projectInteractions(compiled, selection);
           const trustTier = caller.trustTier ?? hostTrustTier;

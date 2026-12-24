@@ -91,6 +91,7 @@ vector.
 | `program.json` | canonical JSON, contract and Program identity | `boundary-core/tests/program_conformance.rs` | `tests/typescript/cross-language-conformance.test.ts` |
 | `contract-compatibility.json` | directional `contractCompatibility` | `boundary-core/tests/program_compatibility.rs` | `tests/typescript/program-compatibility.test.ts` |
 | `host-lifecycle.json` | Projection, atomic Binding, pinned manifest, four certainties | `boundary-core/tests/host_lifecycle_conformance.rs` | `tests/typescript/host-lifecycle-conformance.test.ts` |
+| `host-request.json` | derived digest for a host's own request function | `boundary-core/tests/host_lifecycle_conformance.rs` | `tests/typescript/host-requests.test.ts` |
 | `composition.json` | empty surfaces, observation envelope, presentation digest | `boundary-core/tests/composition.rs` | `tests/typescript/model-composition.test.ts` |
 | `binding-restriction.json` | subset selection, admission order, revocation lineage | `boundary-core/tests/binding_restriction.rs` | `tests/typescript/binding-restriction.test.ts` |
 | `invocation-coordination.json` | invocation coordination | `boundary-core/tests/binding_coordination.rs` | `tests/typescript/native-dispatch.test.ts` |
@@ -254,8 +255,10 @@ let receipt = handle(&selection, "receipt", &receipt_interaction)?;
 let saved = host.binding().caller().call(&context, &receipt, receipt_input).await?;
 ```
 
-The request contribution still needs its explicit control identity and preview
-schema. `HostBuilder` delegates to the existing atomic `install` and `bind`
+The request contribution still needs its explicit identity and preview schema.
+Without Control, derive one with
+`RequestIdentity::for_host(save_interaction.descriptor(), &save_request_id, preview_schema)?`.
+TypeScript derives the same digest from the same values. `HostBuilder` delegates to the existing atomic `install` and `bind`
 paths; it does not invent a request realization or share handler state between
 hosts. The focused consumer example is `crates/boundary-core/tests/native_builder.rs`.
 

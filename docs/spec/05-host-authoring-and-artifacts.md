@@ -175,8 +175,9 @@ host-supplied store. A Draft is not a Program entry and MUST NOT become
 callable by being stored.
 
 Program, Handoff, and Control remain direct foundation packages. The Host root
-MUST have no Control runtime dependency. Request contribution belongs to
-`@foxworth/boundary/control/host` and has proposal-creation authority only. The
+MUST have no Control runtime dependency. A host MAY contribute its own request
+functions through the Host root. Contribution from a Control plan belongs to
+`@foxworth/boundary/control/host`. Both have proposal-creation authority only. The
 `@foxworth/boundary/host/control` subpath is the narrow contribution seam used by that
 bridge; it is not an application-author API.
 

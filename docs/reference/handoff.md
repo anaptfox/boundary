@@ -22,8 +22,8 @@ caller input + exact context -> checked Handoff -> pinned realization
 Handoff remains a direct foundation. It depends on `@foxworth/boundary/program` for
 version 1 artifact types, not on Host. Live execution uses a narrow
 `HandoffExecutable` seam that Host's Binding satisfies. Its root does not
-re-export or depend on Control. Request-mode execution is contributed
-separately through `@foxworth/boundary/control/host`.
+re-export or depend on Control. Request-mode execution comes from the host's own
+request functions or from `@foxworth/boundary/control/host`.
 
 ## Projection binding manifest version 1
 

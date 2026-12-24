@@ -9,9 +9,13 @@ description: "Authority, proposal, grant, effect, and reconciliation for consequ
 
 ## Capability separation
 
-The direct Host module MUST NOT depend on or re-export Control. Request-mode
-Installation contributions MUST be owned by `@foxworth/boundary/control/host` and MUST
-have create-proposal authority only.
+The direct Host module MUST NOT depend on or re-export Control. A Request-mode
+Installation contribution MUST come from `@foxworth/boundary/control/host` or from a
+request function the host supplies, and MUST have create-proposal authority only.
+A host that supplies its own request function owns approval, execution and
+recovery for it. Steps 1 and 2 of the request order below still apply to it, and
+Boundary validates the returned value against its preview schema. The remaining
+steps and later sections apply to Control.
 
 Portable `ControlReader` observation is `get`, `status`, and `list`. Those
 methods MUST NOT approve, grant, execute, or reconcile. A native host MAY add

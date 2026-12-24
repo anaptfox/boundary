@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "name": "host-request-identity",
+  "domain": "boundary.host-request/v1",
+  "interaction": {
+    "id": "todos.create",
+    "contractDigest": "sha256:d37c59dc376922352109edc2b1d06c153e8060d31c302d40f553255cec62fe8b"
+  },
+  "cases": [
+    {
+      "name": "base",
+      "realizationId": "todos.create:request:v1",
+      "previewSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "größe": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "requestDigest": "sha256:1c7bbd98bb71f76dab1e5a0f1116e8627d6817eacfa6a4a3551e658889f5cec3"
+    },
+    {
+      "name": "reordered-preview-keys",
+      "realizationId": "todos.create:request:v1",
+      "previewSchema": {
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "größe": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "requestDigest": "sha256:1c7bbd98bb71f76dab1e5a0f1116e8627d6817eacfa6a4a3551e658889f5cec3"
+    },
+    {
+      "name": "changed-realization",
+      "realizationId": "todos.create:request:v2",
+      "previewSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "größe": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "requestDigest": "sha256:3effb69439bb0887382ae2cc82404bea44249e3d331ee6c35fb05d2b062f9aad"
+    },
+    {
+      "name": "changed-preview-schema",
+      "realizationId": "todos.create:request:v1",
+      "previewSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "requestDigest": "sha256:d693f7f33c5de8fa76452248172c4ba64397abdf62100d3a65b351f0327600b1"
+    }
+  ]
+}

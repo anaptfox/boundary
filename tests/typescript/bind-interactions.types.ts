@@ -161,3 +161,62 @@ createHost(definitions, {
   },
   callers: callerSelection,
 });
+
+// Request functions share the handlers' context, and can stand in for a handler.
+const requested = createHost(definitions, {
+  installationId: "types:requests",
+  realizationVersion: "requests-1",
+  handlers: { capture(actor: Actor) { return actor.id; } },
+  requests: {
+    move: {
+      previewSchema: StringOutput,
+      request(input, actor: Actor) {
+        input.x satisfies number;
+        // @ts-expect-error request inputs come from the operation's schema
+        input.missing;
+        return actor.id;
+      },
+    },
+  },
+  callers: {
+    agent: { direct: ["capture"], request: ["move"], admit: actor => actor.role === "assistant" },
+  },
+});
+
+async function requestTypes(actor: Actor) {
+  const caller = requested.bindings.agent.connect();
+  await caller.request(requested.projections.agent.handles.move, { x: 1, y: 2 }, actor);
+  // @ts-expect-error a request-only operation has no named direct method
+  requested.callers.agent.move;
+  // @ts-expect-error a request-only operation cannot be called directly
+  await caller.call(requested.projections.agent.handles.move, { x: 1, y: 2 }, actor);
+}
+void requestTypes;
+
+// An unannotated context does not loosen the one the handlers declare.
+const loose = createHost(definitions, {
+  installationId: "types:loose-request",
+  realizationVersion: "loose-1",
+  handlers: { move: (input, _actor: Actor) => input, capture: (actor: Actor) => actor.id },
+  requests: { move: { previewSchema: StringOutput, request: (_input, _actor) => "queued" } },
+  callers: { screen: { direct: ["capture"], request: ["move"], admit: actor => actor.role === "human" } },
+});
+// @ts-expect-error the actor type still comes from the handlers
+void loose.callers.screen.capture({ id: "fox", role: "robot" });
+
+createHost(definitions, {
+  installationId: "types:missing-handler",
+  realizationVersion: "missing-1",
+  // @ts-expect-error move has neither a handler nor a request function
+  handlers: { capture: () => "x" },
+  callers: { screen: { direct: ["capture"], admit: () => true } },
+});
+
+createHost(definitions, {
+  installationId: "types:unknown-request",
+  realizationVersion: "unknown-1",
+  handlers: { move: input => input, capture: () => "x" },
+  requests: { move: { previewSchema: StringOutput, request: () => "queued" } },
+  // @ts-expect-error unknown operations cannot be requested
+  callers: { screen: { direct: ["capture"], request: ["erase"], admit: () => true } },
+});

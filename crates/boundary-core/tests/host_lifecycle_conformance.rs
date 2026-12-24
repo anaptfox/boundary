@@ -1413,3 +1413,44 @@ fn presentation_matches_reviewed_cross_language_digest() -> Result<(), Box<dyn E
     );
     Ok(())
 }
+
+#[test]
+fn host_request_identity_matches_the_shared_vector() -> Result<(), Box<dyn Error>> {
+    let vector: Value = serde_json::from_str(include_str!(
+        "../../../tests/conformance/v1/host-request.json"
+    ))?;
+    let interaction = compile_interaction::<CreateTodo>()?;
+    assert_eq!(
+        interaction.interaction_id().as_str(),
+        vector["interaction"]["id"]
+    );
+    assert_eq!(
+        interaction.contract_digest().as_str(),
+        vector["interaction"]["contractDigest"]
+    );
+    let cases = vector["cases"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("host request vector has no cases"))?;
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let realization_id = RealizationId::new(
+            case["realizationId"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("realizationId must be a string"))?,
+        )?;
+        let preview_schema = PortableSchema::from_value(case["previewSchema"].clone())?;
+        let identity = RequestIdentity::for_host(
+            interaction.descriptor(),
+            &realization_id,
+            preview_schema.clone(),
+        )?;
+        assert_eq!(
+            identity.control_digest().as_str(),
+            case["requestDigest"],
+            "{}",
+            case["name"]
+        );
+        assert_eq!(identity.preview_schema(), &preview_schema);
+    }
+    Ok(())
+}

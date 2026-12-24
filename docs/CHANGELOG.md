@@ -17,6 +17,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+#### Host-owned requests (TS + Rust parity)
+- `createHost` accepts `requests`, and each caller can list operations under `request`. A host can queue an operation for its own approval flow without Control or a hand-written digest.
+- `controlDigest` is optional for `createHost` and `defineModule(...).install` requests. Boundary derives it under `boundary.host-request/v1`. The wire format is unchanged.
+- Rust `RequestIdentity::for_host` derives the same digest. Both languages check `tests/conformance/v1/host-request.json`.
+
 #### Seam Hardening & Pure Telemetry (TS + Rust Parity)
 - **Zero-payload `SeamTap` & sovereign `AuditSink<Context>`** (`packages/core/host/seam-tap.ts`, `crates/boundary-core/src/lifecycle/seam.rs`): pre-frozen `SeamIdentityHeader`, synchronous zero-context `SeamTap`, live-context `AuditSink` (default `when: "all"`, opt-in `"consequential"`), WASI-preserving `MonotonicClock`, `emitSeamTap`, `dispatchAuditSink`, `tryToInvocationObservation`, and `snapshotAuditSink`.
 - **Pure sibling telemetry packages** (`@foxworth/boundary-telemetry` in `telemetry/` and Rust `boundary-telemetry` in `crates/boundary-telemetry/`, MSRV 1.88, `#![forbid(unsafe_code)]`, zero runtime dependencies): bounded ring buffer with per-tier drop quarantine (`UNTRUSTED_EXTERNAL_TIER`), per-tier bounded aggregators, 3-scalar `retry-thrash` detection, completeness-bounded `analyzeBoundaryDebt`, and `isBoundaryDebtReport`.

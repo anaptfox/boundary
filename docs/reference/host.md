@@ -68,8 +68,8 @@ that already own a live capability: `binding.connect`, `binding.invoke`,
 The root does not re-export Program, Handoff, Control, adapter, build, or
 filesystem interfaces. Import those direct packages when their lower-level
 capability is needed. In particular, the root direct-call path has no runtime
-dependency on Control. The optional request bridge is owned by
-`@foxworth/boundary/control/host`.
+dependency on Control. A host can supply request functions itself. The bridge
+from a Control plan is owned by `@foxworth/boundary/control/host`.
 
 ## Definitions
 
@@ -168,7 +168,7 @@ arbitrary throw is not a declared error.
 ## `createHost`
 
 `createHost(definitions, options)` is the compact TypeScript authoring
-entry for direct callers. It runs the existing compile, implementation,
+entry for named callers. It runs the existing compile, implementation,
 installation, projection, and binding steps, then returns those authentic
 values with named methods over each connected caller. It does not create a
 second dispatch or authorization path.
@@ -234,10 +234,52 @@ The result includes `compiled`, `installation`, `installationController`,
 same native values returned by the lower-level lifecycle, suitable for
 inspection and lifecycle management. Revoke one caller through its matching
 `bindingControllers` entry, or revoke all callers through
-`installationController`. The helper covers direct mode only. For mixed direct and request
-methods, use [reusable modules](../guides/modules.md). Use `projectInteractions`,
-`bindProjection` and the Control bridge when a host needs independently managed
-projections.
+`installationController`. Use `projectInteractions` and `bindProjection` when a
+host needs independently managed projections.
+
+### Operations that need approval
+
+`requests` holds a function for each operation a caller can ask for instead of
+running. The function records the request in the host's own storage and returns
+something the caller can use to follow it. Each caller lists its operations
+under `direct`, `request`, or both.
+
+```ts
+const api = createHost({ read, save }, {
+  installationId: "notes:local:v1",
+  realizationVersion: "v1",
+  handlers: { read: readNote, save: saveNote },
+  requests: {
+    save: {
+      previewSchema: b.object({ requestId: b.string() }),
+      request: async (input, actor: Actor) => ({ requestId: await approvals.add(input, actor) }),
+    },
+  },
+  callers: {
+    owner: { direct: ["read", "save"], admit: (actor) => actor.role === "owner" },
+    agent: { direct: ["read"], request: ["save"], admit: (actor) => actor.role === "agent" },
+  },
+});
+
+const handles = api.projections.agent.handles;
+await api.bindings.agent.connect().request(handles.save, { text: "Hello" }, agentActor);
+```
+
+- The caller gets back the function's return value, checked against
+  `previewSchema`. Over Handoff the outcome is `proposed`, and Harness answers
+  with HTTP 202 and `awaiting_confirmation`.
+- Boundary validates the input and runs admission before calling the function.
+  It never runs the handler for a request. Approving the request and applying the change
+  later is host code, unless you use [Control](./control.md).
+- A request function must only record the request. Boundary cannot check that.
+- `api.callers` and `api.tryCallers` contain direct operations only. Make requests
+  through the caller's binding, as above.
+- An operation with a request function can leave out its handler. No caller can
+  then select it under `direct`.
+- Boundary derives the binding's `controlDigest` from the interaction ID, contract
+  digest, realization ID and `previewSchema`. Change `realizationVersion` when
+  the request function changes. Supply `controlDigest` yourself only when it comes
+  from a Control plan.
 
 ## `defineModule` and `createModuleHost`
 
@@ -273,7 +315,8 @@ An installation requires:
 - one opaque validated host-issued `RealizationId` for every
   `(interactionId, mode)` it realizes;
 - exhaustive direct availability for the supplied implementation set;
-- optional request contributions supplied only by `@foxworth/boundary/control/host`.
+- optional request realizations, from the host's own request functions or from
+  `@foxworth/boundary/control/host`.
 
 ### Native dispatch outcomes
 
@@ -701,7 +744,7 @@ capability; a host that wants that composes its own Projection from
   declared error lacks that provenance and throws `TypeError` on unwrap.
   For portable outcomes, narrow on the result kind and inspect the data.
 - Use [modules](../guides/modules.md) for named direct and request selections.
-  Existing `createHost` callers continue to work for direct-only applications.
+  `createHost` also accepts [request functions](#operations-that-need-approval).
 - Import HTTP helpers from `@foxworth/boundary/http` and protocol errors
   from `@foxworth/boundary/handoff`. See [remote sessions](../guides/remote-session.md)
   for conditional discovery and cancellation.

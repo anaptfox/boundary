@@ -10,14 +10,16 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
-use super::{ErasedInteraction, InstallationId, RealizationId, RequestControlDigest};
-use crate::{ContractDigest, InputArity, InteractionId, PortableSchema, ProgramBuilder};
+use super::{ErasedInteraction, InstallationId, RealizationId};
+use crate::{ContractDigest, InputArity, InteractionId, ProgramBuilder};
 
 mod adapter;
 mod manifest;
 pub(super) mod native;
 mod observed;
+mod request_identity;
 pub use observed::observed_read_realization;
+pub use request_identity::RequestIdentity;
 
 use adapter::ContributionKind;
 pub(in crate::lifecycle) use adapter::{
@@ -84,37 +86,6 @@ impl<'de> Deserialize<'de> for InteractionArity {
             1 => Ok(Self::One),
             _ => Err(serde::de::Error::custom("inputArity must be 0 or 1")),
         }
-    }
-}
-
-/// Portable identity required to expose a request realization across hosts.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RequestIdentity {
-    control_digest: RequestControlDigest,
-    preview_schema: PortableSchema,
-}
-
-impl RequestIdentity {
-    /// Creates the exact control and proposal-schema identity for a request capability.
-    #[must_use]
-    pub const fn new(control_digest: RequestControlDigest, preview_schema: PortableSchema) -> Self {
-        Self {
-            control_digest,
-            preview_schema,
-        }
-    }
-
-    /// Returns the exact control identity.
-    #[must_use]
-    pub const fn control_digest(&self) -> &RequestControlDigest {
-        &self.control_digest
-    }
-
-    /// Returns the schema for public proposal data.
-    #[must_use]
-    pub const fn preview_schema(&self) -> &PortableSchema {
-        &self.preview_schema
     }
 }
 

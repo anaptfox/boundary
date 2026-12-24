@@ -37,6 +37,14 @@ An implementation consuming this vector must establish all of these laws:
   be proved. `not-completed` does not prove the absence of partial effects and
   does not authorize automatic retry.
 
+`host-request.json` records the digest an installation derives for a request
+function the host supplies without Control. It hashes the canonical JSON object
+of `interactionId`, `contractDigest`, `realizationId` and `previewSchema` under
+`boundary.host-request/v1`. Preview schema key order does not change it; a
+different realization ID or schema does. The interaction is the one in
+`host-lifecycle.json`. The digests were computed with Python SHA-256, not copied
+from a runtime.
+
 Language-specific representations may contain more evidence. They may not erase
 or weaken these laws.
 

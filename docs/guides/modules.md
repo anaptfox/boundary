@@ -43,10 +43,9 @@ revocation checks. The direct and request methods return their checked
 that the requested effect was applied.
 
 The `handlers` and `requests` records use module-local aliases. Request entries
-are `ControlRequestContributionSource` values without an interaction field:
-they carry a Control digest, a portable preview schema, and the host-owned
-proposal function. `createModuleHost` adds the handle from its combined
-compilation before installation.
+have the same shape as [`createHost` requests](../reference/host.md#operations-that-need-approval):
+a portable preview schema and the host-owned request function. Boundary derives
+the entry's digest unless you supply a `controlDigest` from a Control plan.
 
 `createModuleHost` rejects duplicate/unknown selections and unavailable selected
 modes before returning a host. Call `host.revoke()` to revoke its caller

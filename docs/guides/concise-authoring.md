@@ -118,8 +118,8 @@ Bump `realizationVersion` whenever handler behavior changes; Boundary never hash
 
 ## When to step down to the explicit lifecycle
 
-`createHost` is a TypeScript convenience for in-process direct callers. Drop down to `compileInteractions` + `installInteractions` + `bindProjection` when you need:
-- `request` mode ([Controlled effects](./controlled-effects.md));
+`createHost` is a TypeScript convenience for in-process callers. Drop down to `compileInteractions` + `installInteractions` + `bindProjection` when you need:
+- Boundary to own approval, execution and recovery of requests ([Controlled effects](./controlled-effects.md)). `createHost` covers [requests your host records itself](../reference/host.md#operations-that-need-approval);
 - independent Projections persisted or shared across processes/Rust;
 - live hot-rebinding via `createBindingSlot`;
 - `bindAuthorizedProjection` to narrow auth context into handlers and observed reads.

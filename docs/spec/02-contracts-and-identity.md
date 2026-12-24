@@ -106,6 +106,13 @@ An Installation manifest contains its host ID, Program, exact Catalog, and
 Program, and Catalog, excluding the host-issued Installation ID and all live or
 private implementation data.
 
+A request realization MUST carry a `controlDigest`. One contributed by Control
+MUST use the static Control digest. For any other, the host MAY supply a digest;
+otherwise the implementation MUST derive it under
+`boundary.host-request/v1`, which hashes the canonical JSON object containing
+exactly `interactionId`, `contractDigest`, `realizationId` and `previewSchema`.
+Reviewed cases live in `tests/conformance/v1/host-request.json`.
+
 ## Projection identity
 
 A Projection artifact contains the expected selected-subset Program, explicit

@@ -224,8 +224,9 @@ type Catalog = {
 A Catalog rejects duplicate, missing, unknown, or contract-inconsistent
 entries. Availability and realization identity do not change Program identity.
 
-Request availability is contributed only through `@foxworth/boundary/control/host` and
-includes the public-preview schema and exact control identity. A Catalog cannot
+Request availability comes from a host's own request function or from
+`@foxworth/boundary/control/host`. It includes the public-preview schema and
+exact control identity. A Catalog cannot
 grant approval, execution, or administrative Control authority.
 
 ## Installation manifest

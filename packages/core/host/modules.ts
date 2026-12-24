@@ -7,11 +7,10 @@ import { snapshotObserver, type InvocationObserver } from "./observation";
 import type { AuditSink, SeamTap, TapTiming } from "./seam-tap";
 import { realizeDirect, realizeRequest, type DirectRealization, type RequestRealization } from "./realizations";
 import {
-  createControlRequestContributions,
   metadataForControlRequestContributions,
   type ControlRequestContributions,
-  type ControlRequestContributionSource,
 } from "./request-contributions";
+import { realizeHostRequest, type HostRequest } from "./host-requests";
 import { projectInteractions } from "./projection";
 import { bindProjection } from "./binding";
 import type {
@@ -48,8 +47,7 @@ type ModesFor<SelectionType> = SelectionType extends ModuleSelection<any, infer 
   : never;
 
 type ModuleArguments<Definition> = DefinitionArity<Definition> extends 0 ? readonly [] : readonly [input: DefinitionInput<Definition>];
-type RequestInstallSource<Definition extends AnyInteractionDefinition, Context> = Omit<ControlRequestContributionSource<Definition, Context>, "interaction"> & Readonly<{ interaction?: never }>;
-type ModuleRequestSources<Definitions extends InteractionDefinitions, Context> = Partial<{ [Alias in keyof Definitions]: RequestInstallSource<Definitions[Alias], Context> }>;
+type ModuleRequestSources<Definitions extends InteractionDefinitions, Context> = Partial<{ [Alias in keyof Definitions]: HostRequest<Definitions[Alias], Context> }>;
 type ModuleHandlerMap<Definitions extends InteractionDefinitions, Context> = {
   readonly [A in keyof Definitions]?: (...args: [...ModuleArguments<Definitions[A]>, context: Context]) => MaybePromise<DefinitionOutput<Definitions[A]>>;
 };
@@ -199,7 +197,7 @@ export function createModuleHost<const Installs extends ModuleInstalls,
   if (!names.length) throw new TypeError("at least one module must be installed");
   const definitions: Record<string, AnyInteractionDefinition> = Object.create(null);
   const handlerMap: Record<string, (...args: any[]) => unknown> = Object.create(null);
-  const requestSources: Record<string, RequestInstallSource<AnyInteractionDefinition, Context>> = Object.create(null);
+  const requestSources: Record<string, HostRequest<AnyInteractionDefinition, Context>> = Object.create(null);
   const aliasOwners = new Map<string, { module: string; alias: string }>();
   for (const moduleName of names) {
     if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(moduleName)) throw new TypeError(`invalid module name ${moduleName}`);
@@ -237,10 +235,13 @@ export function createModuleHost<const Installs extends ModuleInstalls,
     if (handler) entry.direct = realizeDirect<AnyInteractionDefinition, Context>(handler, `${options.installationId}:${owner.module}:${owner.alias}:direct:${options.realizationVersion}`);
     const source = requestSources[alias];
     if (source) {
-      const contribution = createControlRequestContributions<typeof definitions, Context>(compiled, {
-        [alias]: { ...source, interaction: compiled.handles[alias]! },
-      });
-      entry.request = realizeRequest(contribution, `${options.installationId}:${owner.module}:${owner.alias}:request:${options.realizationVersion}`);
+      entry.request = realizeHostRequest(
+        compiled,
+        alias,
+        source,
+        `${options.installationId}:${owner.module}:${owner.alias}:request:${options.realizationVersion}`,
+        `modules.${owner.module}.requests.${owner.alias}`,
+      );
     }
     if (entry.direct !== undefined || entry.request !== undefined) {
       realizationEntries[alias] = entry;

@@ -15,6 +15,7 @@ export {
 export { implementInteractions } from "./implement";
 export { bindNativeInteractions, type NativeDispatchers } from "./native-bindings";
 export { createHost, CreateHostError } from "./bind-interactions";
+export type { HostRequest } from "./host-requests";
 export { defineModule, createModuleHost } from "./modules";
 export type { BoundaryModule, ModuleHostContributeRequestsContext, ModuleInstallation, ModuleSelection } from "./modules";
 export { bindAuthorizedProjection, type AuthorizedAdmission, type AuthorizedAdmissionDecision } from "./authorized";
@@ -25,6 +26,7 @@ export type {
   CreateHostOptions,
   CreateHostResult,
   CreateHostIssue,
+  HostRequests,
   NamedCallArguments,
   NamedCallerMethods,
   NamedCallers,
