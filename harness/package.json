@@ -1,6 +1,6 @@
 {
   "name": "@foxworth/harness",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -53,8 +53,8 @@
     "check": "pnpm lint && pnpm build && pnpm typecheck && vitest run && pnpm test:workerd"
   },
   "peerDependencies": {
-    "@foxworth/boundary": "^0.3.0",
-    "@foxworth/boundary-telemetry": "^0.3.0",
+    "@foxworth/boundary": "^0.4.0",
+    "@foxworth/boundary-telemetry": "^0.4.0",
     "@modelcontextprotocol/server": "^2.6.0",
     "electron": ">=33.0.0"
   },

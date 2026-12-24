@@ -4,7 +4,7 @@
 
 ## Invariants
 
-1. **Reusable library over Boundary.** Keep `@foxworth/boundary` as a peer dependency (`^0.3.0`) and never bundle `@foxworth/boundary`, `@modelcontextprotocol/server`, `electron`, or `node:*` into `dist/`. Keep imports independent of sibling checkouts. Run `just harness-packed` from the workspace root to test fresh archives.
+1. **Reusable library over Boundary.** Keep `@foxworth/boundary` as a peer dependency (`^0.4.0`) and never bundle `@foxworth/boundary`, `@modelcontextprotocol/server`, `electron`, or `node:*` into `dist/`. Keep imports independent of sibling checkouts. Run `just harness-packed` from the workspace root to test fresh archives.
 2. **Strict portability boundaries.**
    - `@foxworth/harness` (root), `@foxworth/harness/mcp`, and `@foxworth/harness/electron` MUST contain zero `node:*` imports so they run cleanly across Node, Electron main/preload/renderer, browsers, and Cloudflare Workers.
    - Node-only runtime helpers (XDG paths, TCP/Unix daemon, mode-`0600` connection files, file spill sink, job ledger, CLI runner) live exclusively under `@foxworth/harness/node`.

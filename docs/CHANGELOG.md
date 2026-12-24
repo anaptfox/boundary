@@ -13,7 +13,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-**Range:** `af8c04a..e1f9c20` (40 commits, 249 files changed, +41,052 / -3,306 lines)
+---
+
+## [0.4.0] — not published
+
+**Range:** `af8c04a..882e31f` (67 commits; 506 files changed, 62964 insertions(+), 10259 deletions(-))
 
 ### Added
 
@@ -55,6 +59,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added full-stack E2E suite (`tests/typescript/waist-e2e-full-stack.test.ts`) covering `createModuleHost` -> `@foxworth/boundary/waist` -> `createRemoteSession` -> Control `W4`/`W5`/`W6` + receipt chaining -> `@foxworth/boundary-telemetry`.
 
 ### Changed
+- Boundary, Telemetry and the Rust crates move to 0.4.0 together. Telemetry 0.4.0 needs Boundary 0.4.0. Harness 0.4.1 needs Boundary `^0.4.0`, and is otherwise the same as Harness 0.4.0.
 - **Breaking (clean break):** `RemoteProtocolRejection` now takes an options object `{ code, path, issues?, httpStatus?, message? }` and extends `BoundaryErrorBase` directly instead of `AdapterError`. Client `createInvocationState` and React `describeInteractionError` updated accordingly.
 - **Breaking (Rust):** Removed unused `HandoffDiagnosticCode::InvalidEnvelope` variant in favor of `InvalidInvocation`, `UnsupportedVersion`, and `InvalidRequest`.
 - Split Rust `boundary-core` `control/handler.rs`, `control/stores.rs`, and `control/execution_records.rs` to stay under the 500-line production file cap.

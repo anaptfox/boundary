@@ -75,7 +75,7 @@ Boundary can run your operations in process on its own. Add `@foxworth/harness` 
 
 Run `pnpm check` for lint, build, types, tests and the Node `workerd` export check. Run `pnpm test:packed` to build a tarball under the workspace’s `dist/harness/` and run the standalone example against an isolated offline install. Use `pnpm pack:dist` to build just the package.
 
-Install the Harness tarball and its required peer `@foxworth/boundary` (`^0.3.0`) together in your application. Run `just harness-packed` at the workspace root to create and verify the archives together. Choose [optional peers](./docs/serving.md#package-entry-points) for MCP, Electron or telemetry as needed.
+Install the Harness tarball and its required peer `@foxworth/boundary` (`^0.4.0`) together in your application. Run `just harness-packed` at the workspace root to create and verify the archives together. Choose [optional peers](./docs/serving.md#package-entry-points) for MCP, Electron or telemetry as needed.
 
 ## Further reading
 

@@ -1,6 +1,6 @@
 {
   "name": "@foxworth/boundary-telemetry",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Pure bounded telemetry aggregation and boundary-debt diagnostics for @foxworth/boundary",
   "license": "Apache-2.0",
   "author": "Taron Foxworth",
@@ -23,7 +23,7 @@
     "@foxworth/boundary": "workspace:*"
   },
   "peerDependencies": {
-    "@foxworth/boundary": "0.3.0"
+    "@foxworth/boundary": "0.4.0"
   },
   "publishConfig": {
     "access": "public",

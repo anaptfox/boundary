@@ -4,7 +4,7 @@ Start with the [publication monitor](../README.md#watch-a-publication) for an em
 
 ## Package entry points
 
-Harness requires `@foxworth/boundary` `^0.3.0` as a peer. Keep one copy of Boundary in the host and import the adapters you use.
+Harness requires `@foxworth/boundary` `^0.4.0` as a peer. Keep one copy of Boundary in the host and import the adapters you use.
 
 | Import | Use it for | Additional dependency |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ Harness requires `@foxworth/boundary` `^0.3.0` as a peer. Keep one copy of Bound
 | `@foxworth/harness/node` | Local daemon, CLI, private connection files, file storage for large results, job ledger | Node.js 24.21+ |
 | `@foxworth/harness/mcp` | Explicit tools on a Binding or tools discovered through a Harness server | `@modelcontextprotocol/server` `^2.6.0` |
 | `@foxworth/harness/electron` | Electron main, preload and renderer bridges | Electron 33+ at runtime |
-| `@foxworth/harness/telemetry` | Compare offered operations with observed calls using `createHarnessTelemetry` | `@foxworth/boundary-telemetry` `^0.3.0` |
+| `@foxworth/harness/telemetry` | Compare offered operations with observed calls using `createHarnessTelemetry` | `@foxworth/boundary-telemetry` `^0.4.0` |
 
 Only `/node` imports Node built-ins. The [packaging tests](../tests/packaging.test.ts) check the built modules and declarations. The MCP examples also use `@modelcontextprotocol/client` from the checkout’s development dependencies.
 
