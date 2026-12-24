@@ -38,6 +38,7 @@ import {
   errorEnvelope,
   okEnvelope,
   type HarnessEnvelope,
+  type OutcomeEnvelopeOptions,
 } from "./envelopes";
 import { createObservationBus } from "./events";
 import { createHookRunner } from "./hooks";
@@ -46,6 +47,7 @@ import { dispatchObserved } from "./server-dispatch";
 import {
   authenticateHarnessCaller,
   handleProtocolRequest,
+  isEmptyInput,
   isTypedToolOutput,
   manifestSafeLimits,
   parseInvokeBody,
@@ -94,6 +96,10 @@ export function createHarnessServer<
   const primaryHandoffPromise = createCheckedHandoff<Context>(options.binding, { limits: hostLimits });
   const grantHandoffs = new WeakMap<HandoffExecutable, Promise<CheckedHandoff<Context>>>();
   const protocolDispatchers = new WeakMap<HandoffExecutable, HandoffDispatcher<Context>>();
+  // The outcome is already settled here, so a failing mapper falls back to the declared error.
+  const mapDeclaredError: OutcomeEnvelopeOptions["mapDeclaredError"] = options.mapDeclaredError && ((error) => {
+    try { return options.mapDeclaredError!(error); } catch { return {}; }
+  });
   const protocolMountPath = `${basePath}/protocol`;
 
   function protocolDispatcherFor(binding: HandoffExecutable): HandoffDispatcher<Context> {
@@ -168,6 +174,11 @@ export function createHarnessServer<
     const parsedBody = await parseInvokeBody(request, handoffLimits);
     if (!parsedBody.ok) return parsedBody.response;
     const { requestId, opName, mode: supplied, spillFormat } = parsedBody.body;
+    // Authenticate first so an unknown caller cannot learn which operations exist.
+    const location = await resolveLocationFor(request);
+    const token = bearerTokenFrom(request);
+    const auth = await authenticateCaller(request, location, requestId);
+    if (!auth.ok) return auth.response;
     const detail = discovery.describe(opName, { includeOwnerOnly: true });
 
     if (!opName || !detail) {
@@ -186,10 +197,6 @@ export function createHarnessServer<
       );
     }
 
-    const location = await resolveLocationFor(request);
-    const token = bearerTokenFrom(request);
-    const auth = await authenticateCaller(request, location, requestId);
-    if (!auth.ok) return auth.response;
     const caller = auth.caller;
     const grant = caller.kind === "grant" ? caller.grant : undefined;
     if (grant && (!grant.interactions.includes(detail.interactionId) ||
@@ -248,6 +255,13 @@ export function createHarnessServer<
       }
     }
 
+    if (detail.inputArity === 0 && !isEmptyInput(parsedBody.body.input)) {
+      return jsonResponse(errorEnvelope({
+        code: "INVALID_INPUT", disposition: "validation", retry: "after-correction",
+        message: `Operation "${detail.interactionId}" takes no input.`,
+      }, { requestId, delivery: "not_started" }), 400);
+    }
+
     const reqCtx = await resolveRequestContext(request, caller, requestId, location);
     const input = detail.inputArity === 0 ? null : ((parsedBody.body.input ?? null) as JsonValue);
     const beforeWarnings = await hookRunner.runBefore({
@@ -294,7 +308,9 @@ export function createHarnessServer<
         limits: hostLimits,
         observer: options.onHostFaultDiagnostic && ((diagnostic) => options.onHostFaultDiagnostic?.(diagnostic, reqCtx)),
       });
-      envelope = envelopeFromHandoffOutcome(outcome, { requestId, warnings: beforeWarnings });
+      envelope = envelopeFromHandoffOutcome(outcome, {
+        requestId, warnings: beforeWarnings, mapDeclaredError,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const thrown = (error as { code?: unknown } | null | undefined)?.code;

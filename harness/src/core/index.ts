@@ -110,6 +110,7 @@ export {
 } from "./message-port";
 
 export {
+  bearerTokenFrom,
   capabilitiesHeaderName,
   expectedBindingDigestHeader,
   constantTimeStringEquals,

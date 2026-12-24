@@ -241,7 +241,7 @@ export async function createHarnessMcpServer(
           invokeOperation(
             extra,
             detail.interactionId,
-            detail.inputArity === 0 ? undefined : (input as unknown as JsonValue),
+            input as unknown as JsonValue,
             { mode, requestId: createRequestId("mcp") },
           ),
       );

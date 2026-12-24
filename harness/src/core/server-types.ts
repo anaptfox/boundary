@@ -4,6 +4,7 @@ import type { AllowedOrigins, NegotiatedCapabilities, ServerCapabilities } from 
 import type { RevisionStore } from "./cas";
 import type { HarnessClient, HarnessClientOptions } from "./client";
 import type { DiscoveryCatalog, DiscoveryCatalogOptions, SpillSink } from "./discovery";
+import type { OutcomeEnvelopeOptions } from "./envelopes";
 import type { ObservationBus } from "./events";
 import type { GrantAuthorizer } from "./grants";
 import type { HarnessHook } from "./hooks";
@@ -68,6 +69,8 @@ export type CreateHarnessServerOptions<
    * to callers.
    */
   onHostFaultDiagnostic?: (diagnostic: unknown, info: HarnessRequestContext) => void;
+  /** Present an operation's declared errors in the host's own terms on `/invoke` and MCP. */
+  mapDeclaredError?: OutcomeEnvelopeOptions["mapDeclaredError"];
   /** Optional extra custom fetch routes checked before 404 (receives resolved owner/grant/anonymous caller). */
   routes?: (request: Request, info: HarnessRequestContext) => Response | null | Promise<Response | null>;
 }>;

@@ -44,6 +44,12 @@ export function isTypedToolOutput(value: unknown): value is TypedToolOutput<Json
   );
 }
 
+/** The published schema for a no-input operation is an empty object, so `{}` counts as no input. */
+export function isEmptyInput(input: JsonValue | undefined): boolean {
+  return input === undefined || input === null ||
+    (typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0);
+}
+
 export async function authenticateHarnessCaller(
   request: Request,
   options: Readonly<{
