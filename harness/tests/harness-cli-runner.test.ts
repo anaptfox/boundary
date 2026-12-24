@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { b, createHost, defineInteraction } from "@foxworth/boundary";
-import { createHarnessServer } from "../src/core/index";
+import { createHarnessServer, trustedLocalAccess } from "../src/core/index";
 import { parseCliArgs, runHarnessCli } from "../src/node/index";
-import { trustedLocalOwner } from "./helpers/owner";
 
 const greet = defineInteraction({
   id: "cli.greet",
@@ -74,7 +73,7 @@ describe("Thin CLI runner binder (@foxworth/boundary/harness/node)", () => {
       app: "mycli",
       version: "0.2.0",
       binding: host.bindings.all,
-      owner: trustedLocalOwner("cli-owner"),
+      access: trustedLocalAccess("cli-owner"),
       context: (info) => ({ location: info.location ?? "cwd" }),
       discovery: { core: ["cli.greet"] },
     });

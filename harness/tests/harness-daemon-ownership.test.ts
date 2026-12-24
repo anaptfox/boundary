@@ -3,10 +3,9 @@ import { mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { createHarnessServer } from "../src/core";
+import { createHarnessServer, trustedLocalAccess } from "../src/core";
 import { discoverLocalDaemon, startLocalDaemon, writeServiceRecord } from "../src/node";
 import type { StartedLocalDaemon } from "../src/node";
-import { trustedLocalOwner } from "./helpers/owner";
 
 const app = "harness-daemon-ownership";
 
@@ -21,7 +20,7 @@ function server(version = "0.1.0") {
     app,
     version,
     binding: host.bindings.main,
-    owner: trustedLocalOwner("daemon-owner"),
+    access: trustedLocalAccess("daemon-owner"),
     context: () => undefined,
   });
 }

@@ -6,10 +6,10 @@ A document editor can save a draft and request publication. A monitor only needs
 
 ## Watch a publication
 
-[Folio](./examples/document-workspace/README.md) already has a [Binding](./examples/document-workspace/boundary.ts) that connects document operations to their handlers and access checks. This example embeds a Harness server in Folio. It declines owner access and gives the monitor a read-only session for one document.
+[Folio](./examples/document-workspace/README.md) already has a [Binding](./examples/document-workspace/boundary.ts) that connects document operations to their handlers and access checks. This example embeds a Harness server in Folio. It accepts only grants and gives the monitor a read-only session for one document.
 
 ```typescript
-import { createGrantRegistry, createHarnessServer } from "@foxworth/harness";
+import { createGrantRegistry, createHarnessServer, grantAccess } from "@foxworth/harness";
 import { binding } from "./examples/document-workspace/boundary";
 
 const grants = createGrantRegistry({ manifest: binding.manifest });
@@ -19,8 +19,8 @@ const { grant } = await grants.createGrant({
   modes: ["direct"],
 });
 const server = createHarnessServer({
-  app: "folio", version: "1.0.0", binding, grants,
-  owner: { mode: "authenticated", authenticate: () => null },
+  app: "folio", version: "1.0.0", binding,
+  access: grantAccess(grants),
   context: () => ({
     session: "alice", documentId: "doc-1", canEdit: false,
   } as const),
@@ -67,7 +67,7 @@ Boundary can run your operations in process on its own. Add `@foxworth/harness` 
 
 ## What the application controls
 
-- **Identity.** Supply an owner policy and derive the application session from verified identity. The monitor example declines every owner login and uses one fixed test session. A multi-user host must map each caller to its own session.
+- **Identity.** Decide who each request comes from and which Binding they get with [`access`](./docs/serving.md#caller-access-and-grants). Derive the application session from that identity. The monitor example accepts one grant and uses one fixed test session. A multi-user host must map each caller to its own session.
 - **Approval.** A grant can let an agent request publication. Folio checks the reviewer, proposal digest and saved revision, then records and verifies publication using Boundary Control. Approval stays outside the MCP tool list.
 - **Recovery.** A successful request can return `delivery: "awaiting_confirmation"`. If a reply is lost and delivery is `unknown`, check the application’s records before trying again. A request ID alone cannot prevent duplicate writes.
 
@@ -79,7 +79,8 @@ Install the Harness tarball and its required peer `@foxworth/boundary` (`^0.3.0`
 
 ## Further reading
 
-- [Serving guide](./docs/serving.md) covers owner identity, scoped discovery, protocols, delivery and approvals.
+- [Serving guide](./docs/serving.md) covers caller access, scoped discovery, protocols, delivery and approvals.
+- [Migrating to 0.4](./docs/serving.md#migrating-to-04) covers the change to `access`.
 - [Migrating to 0.3](./docs/serving.md#migrating-to-03) covers mode selection, discovery, review, output limits and ports.
 - [Folio](./examples/document-workspace/README.md) walks through document publication. [Todo](./examples/todo-multisurface/README.md) shares one store across a screen, an agent and MCP.
 - [Runtime checks](./docs/serving.md#runtime-checks) explain what the package, Electron, Pi and transport tests exercise.

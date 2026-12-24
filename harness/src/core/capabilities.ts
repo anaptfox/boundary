@@ -1,6 +1,6 @@
 import type { JsonObject } from "@foxworth/boundary/program";
 import type { RevisionStore } from "./cas";
-import type { HarnessOwnerIdentity } from "./owner";
+import type { HarnessOwnerIdentity } from "./access";
 import { createRequestId, errorEnvelope, okEnvelope, type HarnessEnvelope } from "./envelopes";
 
 export const expectedBindingDigestHeader = "x-harness-expected-binding-digest";

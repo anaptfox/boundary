@@ -44,7 +44,9 @@ export type RemoteDoorClient = Readonly<{
   invoke: HarnessClient["invoke"];
 }>;
 
-function isHealth(value: unknown): value is HarnessHealth {
+type BoundHealth = HarnessHealth & Readonly<{ bindingDigest: string }>;
+
+function isHealth(value: unknown): value is BoundHealth {
   if (!object(value) || value.ok !== true || !nonempty(value.app) || !nonempty(value.version) ||
       !count(value.protocolVersion) || !nonempty(value.epoch) || !count(value.revision) ||
       !nonempty(value.bindingDigest) || !object(value.capabilities)) return false;
@@ -153,10 +155,10 @@ export function createRemoteDoorClient(options: RemoteDoorClientOptions): Remote
     return await receiveJson(fetched.response, requestId, isHarnessEnvelope) as HarnessEnvelope<T>;
   }
 
-  async function fetchHealth(requestOptions: RemoteDoorRequestOptions, requestId: string): Promise<HarnessHealth | HarnessFailureEnvelope> {
+  async function fetchHealth(requestOptions: RemoteDoorRequestOptions, requestId: string): Promise<BoundHealth | HarnessFailureEnvelope> {
     const fetched = await fetchResponse(makeRequest("/health", requestOptions, requestId), requestId);
     return fetched.ok
-      ? receiveJson(fetched.response, requestId, (value): value is HarnessHealth | HarnessFailureEnvelope => isHealth(value) || isFailureEnvelope(value))
+      ? receiveJson(fetched.response, requestId, (value): value is BoundHealth | HarnessFailureEnvelope => isHealth(value) || isFailureEnvelope(value))
       : fetched.failure;
   }
 

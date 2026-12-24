@@ -35,7 +35,7 @@ export type HarnessClientOptions = Readonly<{
   capabilities?: ClientCapabilities;
   headers?: HeadersInit;
   /**
-   * Optional pinned `bindingDigest`. The client checks `/health` and sends the
+   * Optional pinned `bindingDigest`. The client checks its own `/discovery` digest and sends the
    * pin with every invocation so the server can reject binding drift before dispatch.
    */
   expectedBindingDigest?: string;
@@ -152,30 +152,39 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
     return (await response.json()) as HarnessHealth;
   };
 
+  /** Ask for this caller's own digest: callers of one server can have different Bindings. */
   const checkBindingDigest = async (
     expectedDigest: string | undefined,
     requestId: string,
     signal?: AbortSignal,
+    location?: string,
   ): Promise<HarnessEnvelope<Readonly<{ bindingDigest: string }>>> => {
-    const health = await fetchHealth(signal);
-    if (expectedDigest && health.bindingDigest !== expectedDigest) {
+    const response = await options.fetch(
+      new Request(`${baseUrl}/discovery`, { method: "GET", headers: buildHeaders({ location, requestId }), signal }),
+    );
+    const listed: unknown = await response.json();
+    if (!isHarnessEnvelope(listed)) throw new TypeError("Discovery returned a malformed envelope.");
+    if (!listed.ok) return Object.freeze({ ...listed, requestId, delivery: "not_started" as const });
+    const { bindingDigest } = listed.value as Readonly<{ bindingDigest?: unknown }>;
+    if (typeof bindingDigest !== "string") throw new TypeError("Discovery returned no bindingDigest.");
+    if (expectedDigest && bindingDigest !== expectedDigest) {
       return errorEnvelope(
         {
           code: "BINDING_DIGEST_MISMATCH",
           disposition: "stale",
-          message: `Pinned bindingDigest mismatch: expected ${expectedDigest}, observed ${health.bindingDigest}.`,
+          message: `Pinned bindingDigest mismatch: expected ${expectedDigest}, observed ${bindingDigest}.`,
           retry: "refresh",
           recovery: "Refresh the pinned bindingDigest after inspecting the updated Binding manifest.",
         },
         { requestId, delivery: "not_started" },
       );
     }
-    verifiedBindingDigest = health.bindingDigest;
+    verifiedBindingDigest = bindingDigest;
     return Object.freeze({
       ok: true as const,
       requestId,
       delivery: "committed" as const,
-      value: Object.freeze({ bindingDigest: health.bindingDigest }),
+      value: Object.freeze({ bindingDigest }),
     });
   };
 
@@ -255,7 +264,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       const pin = options.expectedBindingDigest;
       if (signal?.aborted) throw new HarnessInvocationError(carrierFailure(requestId, false));
       if (pin && verifiedBindingDigest !== pin) {
-        const pinCheck = await checkBindingDigest(pin, requestId, signal).catch(() => {
+        const pinCheck = await checkBindingDigest(pin, requestId, signal, invokeOptions.location).catch(() => {
           throw new HarnessInvocationError(carrierFailure(requestId, false));
         });
         if (!pinCheck.ok) {

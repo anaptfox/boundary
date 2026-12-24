@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { b, createHost, defineInteraction } from "@foxworth/boundary";
-import { createGrantRegistry, createHarnessClient, createHarnessServer } from "@foxworth/harness";
+import { createGrantRegistry, createHarnessClient, createHarnessServer, grantAccess } from "@foxworth/harness";
 import { runHarnessCli, startLocalDaemon } from "@foxworth/harness/node";
 import { connectElectronMessagePortFetch, installElectronMessagePortBridge } from "@foxworth/harness/electron";
 import { createHarnessMcpHandler } from "@foxworth/harness/mcp";
@@ -30,8 +30,8 @@ const app = "doors";
 const credentials = { token: grant.token, location: "/demo" };
 function mount(via: Context["via"]) {
   return createHarnessServer({
-    app, version: "1.0.0", binding, grants,
-    owner: { mode: "authenticated", authenticate: () => null },
+    app, version: "1.0.0", binding,
+    access: grantAccess(grants),
     // The host chooses the channel. No request data can attest human confirmation.
     context: () => ({ via }),
     discovery: { names: { "demo.status": "status" } },

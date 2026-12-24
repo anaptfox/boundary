@@ -1,4 +1,4 @@
-import type { ProjectedInteractionHandle } from "@foxworth/boundary";
+import type { ProjectedInteractionHandle, ProjectionBinding } from "@foxworth/boundary";
 import {
   createCheckedHandoff,
   createHandoffDispatcher,
@@ -10,7 +10,6 @@ import {
 } from "@foxworth/boundary/handoff";
 import type { JsonValue } from "@foxworth/boundary/program";
 import {
-  bearerTokenFrom,
   capabilitiesHeaderName,
   expectedBindingDigestHeader,
   handleDiscoveryRequest,
@@ -23,13 +22,13 @@ import {
   originForbiddenResponse,
   parseClientCapabilities,
   statusForEnvelope,
-  unauthorizedResponse,
   type ServerCapabilities,
 } from "./capabilities";
 import { createHarnessClient } from "./client";
 import {
   createDiscoveryCatalog,
   truncateToolOutput,
+  type DiscoveryCatalog,
   type SpillFormat,
 } from "./discovery";
 import {
@@ -44,25 +43,39 @@ import { createObservationBus } from "./events";
 import { createHookRunner } from "./hooks";
 import type { ServerFetch } from "./message-port";
 import { dispatchObserved } from "./server-dispatch";
+import { createAccessControl, type HarnessCallerIdentity } from "./server-access";
 import {
-  authenticateHarnessCaller,
   handleProtocolRequest,
   isEmptyInput,
   isTypedToolOutput,
   manifestSafeLimits,
   parseInvokeBody,
   selectMode,
-  type HarnessCallerIdentity,
 } from "./server-helpers";
 import type { CreateHarnessServerOptions, HarnessHealth, HarnessRequestContext, HarnessServer } from "./server-types";
 
 export type { CreateHarnessServerOptions, HarnessCallerIdentity, HarnessHealth, HarnessRequestContext, HarnessServer };
 
 /**
- * Compile one Boundary Binding + discovery + grants + observations + hooks into
+ * Compile caller access + Boundary Bindings + discovery + observations + hooks into
  * a single portable `ServerFetch` `(req: Request) => Promise<Response>` that
  * powers both embedded zero-port SDK/tests and warm local daemons.
  */
+export function createHarnessServer<
+  Context = unknown,
+  SurfaceState = unknown,
+  Handles extends Readonly<Record<string, ProjectedInteractionHandle>> = any,
+>(
+  options: CreateHarnessServerOptions<Context, SurfaceState, Handles> &
+    Readonly<{ binding: ProjectionBinding<Handles, Context> }>,
+): HarnessServer<SurfaceState> & Readonly<{ discovery: DiscoveryCatalog }>;
+export function createHarnessServer<
+  Context = unknown,
+  SurfaceState = unknown,
+  Handles extends Readonly<Record<string, ProjectedInteractionHandle>> = any,
+>(
+  options: CreateHarnessServerOptions<Context, SurfaceState, Handles>,
+): HarnessServer<SurfaceState>;
 export function createHarnessServer<
   Context = unknown,
   SurfaceState = unknown,
@@ -78,7 +91,7 @@ export function createHarnessServer<
   const locHeader = locationHeaderName(options.app);
   const capHeader = capabilitiesHeaderName(options.app);
   const observations = options.observations ?? createObservationBus();
-  const discovery = createDiscoveryCatalog(options.binding, options.discovery);
+  const discovery = options.binding && createDiscoveryCatalog(options.binding, options.discovery);
   const hookRunner = createHookRunner(options.hooks);
   const serverCaps: ServerCapabilities = Object.freeze({
     streaming: options.capabilities?.streaming ?? true,
@@ -93,8 +106,7 @@ export function createHarnessServer<
     ? undefined
     : validateHandoffLimits(options.handoffLimits);
   const hostLimits = handoffLimits && manifestSafeLimits(handoffLimits);
-  const primaryHandoffPromise = createCheckedHandoff<Context>(options.binding, { limits: hostLimits });
-  const grantHandoffs = new WeakMap<HandoffExecutable, Promise<CheckedHandoff<Context>>>();
+  const checkedHandoffs = new WeakMap<HandoffExecutable, Promise<CheckedHandoff<Context>>>();
   const protocolDispatchers = new WeakMap<HandoffExecutable, HandoffDispatcher<Context>>();
   // The outcome is already settled here, so a failing mapper falls back to the declared error.
   const mapDeclaredError: OutcomeEnvelopeOptions["mapDeclaredError"] = options.mapDeclaredError && ((error) => {
@@ -145,17 +157,16 @@ export function createHarnessServer<
     });
   }
 
-  const authenticateCaller = (
-    request: Request,
-    location: string | undefined,
-    requestId: string,
-  ) =>
-    authenticateHarnessCaller(request, {
-      owner: options.owner,
-      grants: options.grants,
-      location,
-      requestId,
-    });
+  const accessControl = createAccessControl(options);
+
+  function checkedHandoffFor(binding: HandoffExecutable): Promise<CheckedHandoff<Context>> {
+    let handoff = checkedHandoffs.get(binding);
+    if (!handoff) {
+      handoff = createCheckedHandoff<Context>(binding, { limits: hostLimits });
+      checkedHandoffs.set(binding, handoff);
+    }
+    return handoff;
+  }
 
   function health(): HarnessHealth {
     return Object.freeze({
@@ -165,9 +176,16 @@ export function createHarnessServer<
       protocolVersion,
       epoch: observations.epoch,
       revision: observations.revision,
-      bindingDigest: options.binding.manifest.bindingDigest,
+      ...(options.binding ? { bindingDigest: options.binding.manifest.bindingDigest } : {}),
       capabilities: serverCaps,
     });
+  }
+
+  function grantScopeDenied(requestId: string): Response {
+    return jsonResponse(errorEnvelope({
+      code: "GRANT_SCOPE_DENIED", disposition: "policy_deny",
+      message: "Operation outside grant scope.", retry: "after-correction",
+    }, { requestId, delivery: "not_started" }), 403);
   }
 
   async function handleInvoke(request: Request): Promise<Response> {
@@ -176,12 +194,15 @@ export function createHarnessServer<
     const { requestId, opName, mode: supplied, spillFormat } = parsedBody.body;
     // Authenticate first so an unknown caller cannot learn which operations exist.
     const location = await resolveLocationFor(request);
-    const token = bearerTokenFrom(request);
-    const auth = await authenticateCaller(request, location, requestId);
-    if (!auth.ok) return auth.response;
-    const detail = discovery.describe(opName, { includeOwnerOnly: true });
+    const access = await accessControl.resolve({ request, requestId, location });
+    if (!access.ok) return access.response;
+    const { caller, binding } = access;
+    const detail = access.all.describe(opName, { includeOwnerOnly: true });
 
-    if (!opName || !detail) {
+    if (!detail) {
+      if (caller.kind === "grant" && discovery?.describe(opName, { includeOwnerOnly: true })) {
+        return grantScopeDenied(requestId);
+      }
       return jsonResponse(
         errorEnvelope(
           {
@@ -197,47 +218,22 @@ export function createHarnessServer<
       );
     }
 
-    const caller = auth.caller;
     const grant = caller.kind === "grant" ? caller.grant : undefined;
     if (grant && (!grant.interactions.includes(detail.interactionId) ||
-        (supplied !== undefined && !grant.modes.includes(supplied)))) {
-      return jsonResponse(errorEnvelope({
-        code: "GRANT_SCOPE_DENIED", disposition: "policy_deny",
-        message: "Operation outside grant scope.", retry: "after-correction",
-      }, { requestId, delivery: "not_started" }), 403);
-    }
+        (supplied !== undefined && !grant.modes.includes(supplied)))) return grantScopeDenied(requestId);
     const selected = selectMode(
       grant ? detail.modes.filter((mode) => grant.modes.includes(mode)) : detail.modes,
       supplied, requestId,
     );
     if (!selected.ok) return jsonResponse(selected, statusForEnvelope(selected));
     const { mode } = selected;
-    const authorize = async () => {
-      if (!grant || !token || !options.grants) return;
-      return options.grants.authorizeGrant({
-        token, interactionId: detail.interactionId, mode, location, requestId,
-      });
-    };
-    const authorized = await authorize();
-    if (authorized && !authorized.ok) return jsonResponse(authorized, statusForEnvelope(authorized));
-    const targetBinding = authorized?.binding ?? auth.binding ?? options.binding;
-
-    if (detail.ownerOnly && caller.kind !== "owner") {
-      const denied = errorEnvelope(
-        {
-          code: "OWNER_ONLY_INTERACTION",
-          disposition: "policy_deny",
-          message: `Interaction "${detail.interactionId}" is owner-only and cannot be invoked via a grant.`,
-          retry: "never",
-        },
-        { requestId, delivery: "not_started" },
-      );
-      return jsonResponse(denied, statusForEnvelope(denied));
-    }
+    const operation = { interactionId: detail.interactionId, mode };
+    const refused = await access.refuse(operation);
+    if (refused) return refused;
 
     if (request.headers.has(expectedBindingDigestHeader)) {
       const expectedBindingDigest = request.headers.get(expectedBindingDigestHeader)?.trim();
-      if (expectedBindingDigest !== options.binding.manifest.bindingDigest) {
+      if (expectedBindingDigest !== binding.manifest.bindingDigest) {
         return jsonResponse(
           errorEnvelope(
             {
@@ -274,17 +270,7 @@ export function createHarnessServer<
     let envelope: HarnessEnvelope<JsonValue>;
     let dispatched = false;
     try {
-      let handoff: CheckedHandoff<Context>;
-      if (targetBinding === options.binding) {
-        handoff = await primaryHandoffPromise;
-      } else {
-        let cached = grantHandoffs.get(targetBinding);
-        if (!cached) {
-          cached = createCheckedHandoff<Context>(targetBinding, { limits: hostLimits });
-          grantHandoffs.set(targetBinding, cached);
-        }
-        handoff = await cached;
-      }
+      const handoff = await checkedHandoffFor(binding);
       const invocation = await createHandoffInvocation(
         handoff.manifest,
         detail.interactionId,
@@ -293,18 +279,11 @@ export function createHarnessServer<
         hostLimits,
       );
       const hostContext = await options.context(reqCtx);
-      if (grant) {
-        const live = await authorize();
-        if (live && !live.ok) return jsonResponse(live, statusForEnvelope(live));
-        if (!live || live.grant.grantId !== grant.grantId ||
-            live.grant.snapshotDigest !== grant.snapshotDigest ||
-            live.binding?.manifest.bindingDigest !== authorized?.binding?.manifest.bindingDigest) {
-          return unauthorizedResponse(requestId);
-        }
-      }
+      const withdrawn = await access.recheck(operation);
+      if (withdrawn) return withdrawn;
       request.signal.throwIfAborted();
       dispatched = true;
-      const outcome = await dispatchObserved(targetBinding, handoff, invocation, hostContext, {
+      const outcome = await dispatchObserved(binding, handoff, invocation, hostContext, {
         limits: hostLimits,
         observer: options.onHostFaultDiagnostic && ((diagnostic) => options.onHostFaultDiagnostic?.(diagnostic, reqCtx)),
       });
@@ -384,53 +363,44 @@ export function createHarnessServer<
 
     if (localPath === "/protocol" || localPath.startsWith("/protocol/")) {
       const location = await resolveLocationFor(request, url);
-      const auth = await authenticateCaller(request, location, requestId);
-      if (!auth.ok) return auth.response;
-      if (auth.caller.kind === "grant" && !auth.binding) {
-        return jsonResponse(
-          errorEnvelope(
-            {
-              code: "GRANT_PROTOCOL_REQUIRES_BINDING",
-              disposition: "policy_deny",
-              message: "Grant access to /protocol requires a narrowed ProjectionBinding via deriveBinding.",
-              retry: "never",
-            },
-            { requestId, delivery: "not_started" },
-          ),
-          403,
-        );
+      const access = await accessControl.resolve({ request, requestId, location });
+      if (!access.ok) return access.response;
+      // The protocol manifest cannot be filtered, so a non-owner's Binding must hold nothing they may not see.
+      if (access.caller.kind !== "owner" && (!access.ownBinding ||
+          access.allowed.listAll().length !== access.all.listAll({ includeOwnerOnly: true }).length)) {
+        return jsonResponse(errorEnvelope({
+          ...(access.caller.kind === "grant"
+            ? { code: "GRANT_PROTOCOL_REQUIRES_BINDING", message: "Grant access to /protocol requires a narrowed ProjectionBinding via deriveBinding." }
+            : { code: "PROTOCOL_REQUIRES_NARROWED_BINDING", message: "Access to /protocol requires a Binding without owner-only operations." }),
+          disposition: "policy_deny", retry: "never",
+        }, { requestId, delivery: "not_started" }), 403);
       }
-      const { caller } = auth;
-      const binding = caller.kind === "grant" && auth.binding ? auth.binding : options.binding;
-      return handleProtocolRequest(request, {
-        dispatcher: protocolDispatcherFor(binding),
+      return handleProtocolRequest<Context>(request, {
+        dispatcher: protocolDispatcherFor(access.binding),
         path: protocolMountPath,
         limits: handoffLimits,
-        context: async () => options.context(await resolveRequestContext(request, caller)),
+        permit: access.refuse,
+        async context(operation) {
+          const context = await options.context(await resolveRequestContext(request, access.caller, requestId, location));
+          return await access.recheck(operation) ?? context;
+        },
       });
     }
 
     if (request.method === "GET" && localPath === "/events") {
       const location = await resolveLocationFor(request, url);
-      const auth = await authenticateCaller(request, location, requestId);
-      if (!auth.ok) return auth.response;
+      const access = await accessControl.resolve({ request, requestId, location });
+      if (!access.ok) return access.response;
       return observations.createSseResponse(request, { location });
     }
 
     if (request.method === "GET" && (localPath === "/discovery" || localPath.startsWith("/discovery/"))) {
       const location = await resolveLocationFor(request, url);
-      const auth = await authenticateCaller(request, location, requestId);
-      if (!auth.ok) return auth.response;
+      const access = await accessControl.resolve({ request, requestId, location });
+      if (!access.ok) return access.response;
       const includeOwnerOnly =
-        auth.caller.kind === "owner" && url.searchParams.get("includeOwnerOnly") === "true";
-      const scopedDiscovery =
-        auth.caller.kind === "grant"
-          ? discovery.narrow({
-              interactions: auth.caller.grant.interactions,
-              modes: auth.caller.grant.modes,
-            })
-          : discovery;
-      const response = handleDiscoveryRequest(localPath, url, scopedDiscovery, includeOwnerOnly);
+        access.caller.kind === "owner" && url.searchParams.get("includeOwnerOnly") === "true";
+      const response = handleDiscoveryRequest(localPath, url, access.allowed, includeOwnerOnly);
       if (response) return response;
     }
 
@@ -440,17 +410,17 @@ export function createHarnessServer<
 
     if (options.surface && (localPath === "/surface/state" || localPath === "/surface/wait")) {
       const location = await resolveLocationFor(request, url);
-      const auth = await authenticateCaller(request, location, requestId);
-      if (!auth.ok) return auth.response;
+      const access = await accessControl.resolve({ request, requestId, location });
+      if (!access.ok) return access.response;
       const handled = await handleSurfaceRequest(request, localPath, options.surface, requestId);
       if (handled) return handled;
     }
 
     if (options.routes) {
       const location = await resolveLocationFor(request, url);
-      const auth = await authenticateCaller(request, location, requestId);
-      const caller: HarnessCallerIdentity = auth.ok
-        ? auth.caller
+      const access = await accessControl.resolve({ request, requestId, location });
+      const caller: HarnessCallerIdentity = access.ok
+        ? access.caller
         : Object.freeze({ kind: "anonymous" as const });
       const info = await resolveRequestContext(request, caller, requestId, location);
       const handled = await options.routes(request, info);
@@ -473,7 +443,7 @@ export function createHarnessServer<
     protocolVersion,
     locationHeader: locHeader,
     capabilitiesHeader: capHeader,
-    discovery,
+    ...(discovery ? { discovery } : {}),
     observations,
     ...(options.surface === undefined ? {} : { surface: options.surface }),
     fetch: serverFetch,

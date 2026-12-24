@@ -124,13 +124,13 @@ export async function createHarnessMcpServer(
   }
   const useLocalDiscovery =
     options.discovery === undefined &&
-    options.server !== undefined &&
+    options.server?.discovery !== undefined &&
     options.token === undefined &&
     options.headers === undefined;
   const discovery =
     options.discovery ??
     (useLocalDiscovery
-      ? options.server!.discovery
+      ? options.server!.discovery!
       : await fetchRemoteDiscoveryCatalog({
           app,
           fetch: serverFetch,

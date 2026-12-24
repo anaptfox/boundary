@@ -18,13 +18,15 @@ import {
 import {
   createGrantRegistry,
   createHarnessServer,
+  grantAccess,
+  ownerAccess,
+  trustedLocalAccess,
   createTokenOwnerAuth,
   createTypedToolOutput,
   fetchRemoteDiscoveryCatalog,
 } from "../src/core/index";
 import { createFileSpillSink } from "../src/node/index";
 import { createHarnessMcpHandler, createHarnessMcpServer } from "../src/mcp/index";
-import { authenticatedOwner, trustedLocalOwner } from "./helpers/owner";
 import { createTestRequestContribution } from "./helpers/request-fixture";
 
 const statusOp = defineInteraction({
@@ -122,7 +124,7 @@ describe("Progressive Modern MCP Harness binder (@foxworth/boundary/mcp)", () =>
       app: "studio",
       version: "0.4.0",
       binding: host.bindings.all,
-      owner: trustedLocalOwner("studio-owner"),
+      access: trustedLocalAccess("studio-owner"),
       context: (info) => ({ location: info.location ?? "root" }),
       discovery: {
         core: ["media.status", "media.frame"],
@@ -374,8 +376,7 @@ describe("Progressive Modern MCP Harness binder (@foxworth/boundary/mcp)", () =>
       app: "studio",
       version: "0.4.0",
       binding: bound.binding,
-      owner: authenticatedOwner(createTokenOwnerAuth(ownerToken, "studio-owner")),
-      grants,
+      access: [ownerAccess(createTokenOwnerAuth(ownerToken, "studio-owner")), grantAccess(grants)],
       context: (info) => ({ location: info.location ?? "root" }),
       discovery: {
         core: ["media.status", "media.frame"],

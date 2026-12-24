@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { b, createHost, defineInteraction } from "@foxworth/boundary";
-import { createHarnessServer, createTokenOwnerAuth } from "../src/core";
-import { authenticatedOwner, trustedLocalOwner } from "./helpers/owner";
+import { createHarnessServer, createTokenOwnerAuth, ownerAccess, trustedLocalAccess, type HarnessAccessResolver } from "../src/core";
 
 const whoAmI = defineInteraction({
   id: "owner.whoami",
@@ -11,7 +10,7 @@ const whoAmI = defineInteraction({
   changes: [],
 });
 
-function server(owner: Parameters<typeof createHarnessServer>[0]["owner"]) {
+function server(access: HarnessAccessResolver) {
   const host = createHost(
     { whoAmI },
     {
@@ -27,7 +26,7 @@ function server(owner: Parameters<typeof createHarnessServer>[0]["owner"]) {
     app: "owner-test",
     version: "1",
     binding: host.bindings.main,
-    owner,
+    access,
     context: (info) => ({
       principal: info.caller.kind === "owner" ? info.caller.principal : info.caller.kind,
     }),
@@ -36,7 +35,7 @@ function server(owner: Parameters<typeof createHarnessServer>[0]["owner"]) {
 
 describe("explicit Harness owner identity", () => {
   it("requires authenticated owner identity and forwards the principal", async () => {
-    const harness = server(authenticatedOwner(createTokenOwnerAuth("owner-secret", "test-owner")));
+    const harness = server(ownerAccess(createTokenOwnerAuth("owner-secret", "test-owner")));
     const denied = await harness.fetch(new Request("http://harness.local/invoke", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -57,7 +56,7 @@ describe("explicit Harness owner identity", () => {
   });
 
   it("allows trusted-local embedding only when explicitly selected", async () => {
-    const harness = server(trustedLocalOwner("desktop-process"));
+    const harness = server(trustedLocalAccess("desktop-process"));
     const response = await harness.fetch(new Request("http://harness.local/invoke", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -70,7 +69,7 @@ describe("explicit Harness owner identity", () => {
   });
 
   it("fails closed when an authenticator returns an empty identity", async () => {
-    const harness = server(authenticatedOwner(() => ({ principal: "  " })));
+    const harness = server(ownerAccess(() => ({ principal: "  " })));
     const response = await harness.fetch(new Request("http://harness.local/invoke", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -79,16 +78,10 @@ describe("explicit Harness owner identity", () => {
     expect(response.status).toBe(401);
   });
 
-  it("refuses an unrecognized owner policy without calling its authenticator", async () => {
+  it("refuses a 0.3 owner policy at construction without calling its authenticator", () => {
     const authenticate = vi.fn(() => ({ principal: "owner" }));
-    const harness = server({
-      mode: "invalid",
-      authenticate,
-    } as unknown as Parameters<typeof server>[0]);
-    const result = await harness.createClient().invoke("owner.whoami", {});
-    expect(result).toMatchObject({
-      ok: false, delivery: "not_started", error: { code: "UNAUTHORIZED" },
-    });
+    const policy = { mode: "authenticated", authenticate } as unknown as HarnessAccessResolver;
+    expect(() => server(policy)).toThrow("requires an access resolver");
     expect(authenticate).not.toHaveBeenCalled();
   });
 });

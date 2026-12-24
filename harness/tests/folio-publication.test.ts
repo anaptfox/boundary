@@ -2,7 +2,7 @@ import { loopback } from "./helpers/loopback";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createGrantRegistry, createHarnessServer } from "@foxworth/harness";
+import { createGrantRegistry, createHarnessServer, grantAccess } from "@foxworth/harness";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { expect, it, vi } from "vitest";
 import { localTokenVerifier } from "../examples/document-workspace/local-auth";
@@ -50,8 +50,8 @@ it("keeps publication approval outside authenticated MCP and pins the reviewed d
       modes: ["direct"],
     });
     const server = createHarnessServer({
-      app: "folio", version: "1.0.0", binding, grants,
-      owner: { mode: "authenticated", authenticate: () => null },
+      app: "folio", version: "1.0.0", binding,
+      access: grantAccess(grants),
       context: () => ({
         session: "alice", documentId: "doc-1", canEdit: false,
       } as const),

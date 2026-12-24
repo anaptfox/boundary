@@ -6,6 +6,7 @@ import {
   bindMessagePortFetch,
   createHarnessClient,
   createHarnessServer,
+  trustedLocalAccess,
   createMessagePortFetch,
   createRemoteSessionTransport,
   HarnessInvocationError,
@@ -13,7 +14,6 @@ import {
   type ServerFetch,
 } from "../src/core";
 import { createHarnessMcpHandler } from "../src/mcp";
-import { trustedLocalOwner } from "./helpers/owner";
 
 const app = "counter-fixture";
 const add = defineInteraction({
@@ -36,7 +36,7 @@ function counter(version = "1") {
     app,
     version,
     binding: host.bindings.main,
-    owner: trustedLocalOwner("counter-owner"),
+    access: trustedLocalAccess("counter-owner"),
     context: () => undefined,
     discovery: { core: ["counter.add"], names: { "counter.add": "add" } },
   });
@@ -208,7 +208,7 @@ function limitsFixture(options: LimitsOptions = {}) {
   const server = createHarnessServer({
     app: "limits",
     version: "1",
-    owner: trustedLocalOwner(),
+    access: trustedLocalAccess("test-owner"),
     binding: host.bindings.main,
     context: () => ({}),
     ...options,

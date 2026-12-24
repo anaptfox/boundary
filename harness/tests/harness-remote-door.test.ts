@@ -12,6 +12,9 @@ import { b, createHost, defineInteraction } from "@foxworth/boundary";
 import {
   canSafelyRetry,
   createHarnessServer,
+  grantAccess,
+  ownerAccess,
+  trustedLocalAccess,
   createGrantRegistry,
   createRemoteDoor,
   createRemoteDoorClient,
@@ -19,7 +22,6 @@ import {
   hashGrantToken,
 } from "../src/core/index";
 import { createDuplexCarrierFetch, startLocalDaemon } from "../src/node/index";
-import { authenticatedOwner } from "./helpers/owner";
 
 const ping = defineInteraction({
   id: "remote.ping",
@@ -65,10 +67,9 @@ const fixture = (
     app: "remote-door-test",
     version: "1.0.0",
     binding: host.bindings.owner,
-    owner: authenticatedOwner((request) =>
+    access: [ownerAccess((request) =>
       authenticateOwner(request) ? { principal: "owner-1" } : null,
-    ),
-    grants,
+    ), grantAccess(grants)],
     routes: door.routes,
     context: () => {},
   });
@@ -549,8 +550,7 @@ describe("Harness remote door Wave 1", () => {
       app: "grant-only",
       version: "1.0.0",
       binding: host.bindings.owner,
-      owner: authenticatedOwner(() => null),
-      grants,
+      access: grantAccess(grants),
       routes: door.routes,
       context: () => {},
     });
@@ -839,8 +839,7 @@ describe("Harness remote door Wave 1", () => {
       app: "async-revoke",
       version: "1.0.0",
       binding: host.bindings.owner,
-      owner: authenticatedOwner(() => null),
-      grants,
+      access: grantAccess(grants),
       routes: door.routes,
       context: () => {},
     });
@@ -965,7 +964,7 @@ it("supports a capture-only door and read-only recovery of a scoped journal deci
   function mount(door: ReturnType<typeof createRemoteDoor>) {
     const server = createHarnessServer({
       app: "restarted", version: "1", binding, routes: door.routes,
-      owner: { mode: "trusted-local", principal: "owner-1" }, context: () => {},
+      access: trustedLocalAccess("owner-1"), context: () => {},
     });
     return createRemoteDoorClient({ app: server.app, fetch: server.fetch });
   }

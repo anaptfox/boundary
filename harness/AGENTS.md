@@ -11,7 +11,9 @@
    - Enforce these boundaries in `tests/packaging.test.ts`.
 3. **Domain-free.** Never embed product-specific concepts. Keep every primitive generic over a Boundary `ProjectionBinding`.
 4. **Fail-closed security defaults.**
-   - Harness servers require an explicit owner policy: authenticated identity or explicitly trusted-local embedding. No implicit owner fallback; identity principals must be non-empty.
+   - Harness servers require explicit `access`. There is no default owner, principals must be non-empty, and a resolver that throws refuses the request.
+   - Every route reads the caller's Binding and operations from `src/core/server-access.ts`. Never read `options.binding` for a caller.
+   - Access is resolved again immediately before dispatch on `/invoke` and `/protocol`. Keep both.
    - Grant callers see only granted interactions & intersected modes on `/discovery` and `/discovery/:name`, never `ownerOnly` ops.
    - Bearer tokens are hashed at rest (`hashGrantToken`) and redacted from remote discovery errors (`fetchRemoteDiscoveryCatalog`).
    - Browser `Origin` headers are rejected unless explicitly allowed.

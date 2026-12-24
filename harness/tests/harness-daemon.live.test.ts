@@ -3,9 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { b, createHost, defineInteraction } from "@foxworth/boundary";
-import { createHarnessClient, createHarnessServer } from "../src/core/index";
+import { createHarnessClient, createHarnessServer, trustedLocalAccess } from "../src/core/index";
 import { discoverLocalDaemon, startLocalDaemon } from "../src/node/index";
-import { trustedLocalOwner } from "./helpers/owner";
 
 const ping = defineInteraction({
   id: "live.ping",
@@ -34,7 +33,7 @@ function buildServer(version: string) {
     app: "live-harness-test",
     version,
     binding: host.bindings.main,
-    owner: trustedLocalOwner("daemon-owner"),
+    access: trustedLocalAccess("daemon-owner"),
     context: (info) => ({ location: info.location ?? "none" }),
   });
 }

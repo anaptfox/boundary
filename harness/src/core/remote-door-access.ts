@@ -149,6 +149,10 @@ export function createRemoteAccess(options: RemoteAccessOptions) {
     if (info.caller.kind === "anonymous") {
       return { ok: false, response: await refuseAnonymous(request, info) };
     }
+    if (info.caller.kind === "scoped") {
+      // The door can revalidate owners and grants only, so it cannot honor other callers safely.
+      return { ok: false, response: refusal(info.requestId, 403, "REMOTE_CALLER_UNSUPPORTED", "The remote door accepts owners and grants only.", "policy_deny") };
+    }
     if (info.caller.kind === "owner") {
       if (!options.authenticateOwner) {
         return {

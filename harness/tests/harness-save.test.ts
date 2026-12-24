@@ -5,7 +5,7 @@ import {
   admitAll, b, bindProjection, compileInteractions, defineInteraction, implementInteractions,
   installInteractions, projectInteractions, type InteractionInstallation,
 } from "@foxworth/boundary";
-import { createGrantRegistry, createHarnessServer, createTokenOwnerAuth, type ServerFetch } from "../src/core";
+import { createGrantRegistry, createHarnessServer, grantAccess, ownerAccess, createTokenOwnerAuth, type ServerFetch } from "../src/core";
 import { createHarnessMcpHandler } from "../src/mcp";
 import { runHarnessCli } from "../src/node";
 import { createTestRequestContribution } from "./helpers/request-fixture";
@@ -41,8 +41,8 @@ async function records() {
   const { grant } = await grants.createGrant({ label: "Guest", interactions: ["records.save"], modes: ["request"] });
   const { grant: writer } = await grants.createGrant({ label: "Writer", interactions: ["records.save"], modes: ["direct"] });
   const server = createHarnessServer({
-    app: "records", version: "1", binding: bound.binding, grants,
-    owner: { mode: "authenticated", authenticate: createTokenOwnerAuth("owner", "author") },
+    app: "records", version: "1", binding: bound.binding,
+    access: [ownerAccess(createTokenOwnerAuth("owner", "author")), grantAccess(grants)],
     context: () => { if (revoke) grants.revokeGrant(writer.grantId); },
     discovery: { names: { save: "records_save" } },
   });

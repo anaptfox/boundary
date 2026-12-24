@@ -135,9 +135,15 @@ export {
 } from "./server";
 
 export {
-  type HarnessOwnerAccess,
+  grantAccess,
+  ownerAccess,
+  trustedLocalAccess,
+  type HarnessAccess,
+  type HarnessAccessRequest,
+  type HarnessAccessResolver,
+  type HarnessOperation,
   type HarnessOwnerIdentity,
-} from "./owner";
+} from "./access";
 
 export {
   createHarnessClient,

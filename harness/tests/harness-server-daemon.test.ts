@@ -24,6 +24,8 @@ import {
   createGrantRegistry,
   createHarnessClient,
   createHarnessServer,
+  grantAccess,
+  ownerAccess,
   createMessagePortFetch,
   createRevisionStore,
   createTokenOwnerAuth,
@@ -36,7 +38,6 @@ import {
   type GrantAuthorizer,
 } from "../src/core/index";
 import { createTestRequestContribution } from "./helpers/request-fixture";
-import { authenticatedOwner } from "./helpers/owner";
 import {
   compareSemver,
   createFileSpillSink,
@@ -119,15 +120,14 @@ describe("Boundary Harness ServerFetch, MessagePort, XDG leader election, JobLed
         app: "demo-app",
         version: "0.3.0",
         binding: host.bindings.main,
-        owner: authenticatedOwner((req) =>
+        access: [ownerAccess((req) =>
           req.headers.get("x-owner-secret") === "owner-ok" ? { principal: "demo-owner" } : null,
-        ),
+        ), grantAccess(grants)],
         context: (info) => ({
           location: info.location ?? "default",
           multimodal: info.capabilities.multimodal,
         }),
         discovery: { core: ["demo.echo"] },
-        grants,
         surface,
         spillSink: createFileSpillSink({ dir: spillDir }),
         hooks: [
@@ -406,8 +406,7 @@ describe("Boundary Harness ServerFetch, MessagePort, XDG leader election, JobLed
       app: "secure-app",
       version: "0.5.0",
       binding: host.bindings.main,
-      owner: authenticatedOwner(createTokenOwnerAuth(ownerToken, "secure-owner")),
-      grants,
+      access: [ownerAccess(createTokenOwnerAuth(ownerToken, "secure-owner")), grantAccess(grants)],
       surface,
       context: (info) => ({
         location: info.location ?? "none",
@@ -557,7 +556,7 @@ describe("Boundary Harness ServerFetch, MessagePort, XDG leader election, JobLed
       app: "secure-app",
       version: "0.5.0",
       binding: host.bindings.main,
-      owner: authenticatedOwner(createTokenOwnerAuth(ownerToken, "secure-owner")),
+      access: ownerAccess(createTokenOwnerAuth(ownerToken, "secure-owner")),
       allowedOrigins: ["http://localhost:5173"],
       context: () => ({ location: "none", multimodal: false }),
     });
@@ -773,8 +772,7 @@ describe("Boundary Harness ServerFetch, MessagePort, XDG leader election, JobLed
       app: "demo",
       version: "1.0.0",
       binding: bound.binding,
-      owner: authenticatedOwner(createTokenOwnerAuth(ownerToken, "demo-owner")),
-      grants: asyncHashAuthorizer,
+      access: [ownerAccess(createTokenOwnerAuth(ownerToken, "demo-owner")), grantAccess(asyncHashAuthorizer)],
       discovery: {
         core: ["demo.echo", "demo.dump"],
         ownerOnly: ["demo.admin"],
@@ -954,7 +952,7 @@ describe("Boundary Harness ServerFetch, MessagePort, XDG leader election, JobLed
         location: info.location ?? "/default",
         multimodal: info.capabilities.multimodal,
       }),
-      owner: authenticatedOwner(createTokenOwnerAuth(ownerToken, "pin-owner")),
+      access: ownerAccess(createTokenOwnerAuth(ownerToken, "pin-owner")),
     });
 
     // 1. Zero-port server.createClient() with valid expectedBindingDigest succeeds.

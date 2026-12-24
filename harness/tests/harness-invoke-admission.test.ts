@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   bearerTokenFrom,
   createHarnessServer,
+  ownerAccess,
   createTokenOwnerAuth,
   type CreateHarnessServerOptions,
 } from "../src/core";
-import { authenticatedOwner } from "./helpers/owner";
 
 const ping = defineInteraction({ id: "door.ping", output: b.string(), reads: [], changes: ["door"] });
 const refuse = defineInteraction({
@@ -25,7 +25,7 @@ function door(options: Pick<CreateHarnessServerOptions, "mapDeclaredError"> = {}
   });
   const server = createHarnessServer({
     app: "door", version: "1", binding: host.bindings.main, context: () => undefined,
-    owner: authenticatedOwner(createTokenOwnerAuth("secret", "alice")), ...options,
+    access: ownerAccess(createTokenOwnerAuth("secret", "alice")), ...options,
   });
   const invoke = async (body: unknown, token: string | undefined = "secret") => {
     const response = await server.fetch(new Request("http://harness.local/invoke", {

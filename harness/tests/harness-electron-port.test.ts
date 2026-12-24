@@ -15,9 +15,9 @@ import {
   createMessagePortFetch,
   createHarnessClient,
   createHarnessServer,
+  trustedLocalAccess,
 } from "../src/core/index";
 import { fakeElectron } from "./helpers/electron";
-import { trustedLocalOwner } from "./helpers/owner";
 
 const ping = defineInteraction({
   id: "desktop.ping",
@@ -65,7 +65,7 @@ describe("Electron single-MessagePort sender-validated binder (@foxworth/boundar
       app: "desktop-app",
       version: "1.0.0",
       binding: host.bindings.main,
-      owner: trustedLocalOwner("desktop-owner"),
+      access: trustedLocalAccess("desktop-owner"),
       context: () => undefined,
     });
 

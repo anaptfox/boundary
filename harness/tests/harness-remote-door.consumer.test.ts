@@ -6,7 +6,6 @@ import { b, createHost, defineInteraction } from "@foxworth/boundary";
 import { describe, expect, it } from "vitest";
 import * as core from "../dist/index.js";
 import * as node from "../dist/node.js";
-import { authenticatedOwner } from "./helpers/owner";
 
 const ping = defineInteraction({
   id: "consumer.ping", input: b.object({ text: b.string() }),
@@ -68,8 +67,7 @@ describe("built remote door consumer", () => {
       app: "consumer",
       version: "1.0.0",
       binding,
-      owner: authenticatedOwner(() => null),
-      grants,
+      access: core.grantAccess(grants),
       routes: async (request, info) => {
         if (request.method === "POST" && new URL(request.url).pathname.endsWith("/decide")) {
           decisionPosts++;

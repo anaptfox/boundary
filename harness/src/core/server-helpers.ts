@@ -7,32 +7,14 @@ import {
   httpStatusForRejectionCode,
   statusForRemoteResult,
   type HandoffDispatcher,
-  type HandoffExecutable,
   type HandoffLimits,
   type HandoffRejection,
 } from "@foxworth/boundary/handoff";
 import type { InteractionMode, JsonValue } from "@foxworth/boundary/program";
-import {
-  bearerTokenFrom,
-  jsonResponse,
-  statusForEnvelope,
-  unauthorizedResponse,
-} from "./capabilities";
+import { jsonResponse } from "./capabilities";
+import type { HarnessOperation } from "./access";
 import type { TypedToolOutput } from "./discovery";
 import { createRequestId, errorEnvelope } from "./envelopes";
-import type { AuthenticatedGrant, GrantAuthorizer } from "./grants";
-import { resolveHarnessOwner, type HarnessOwnerAccess } from "./owner";
-
-export type { HarnessOwnerAccess, HarnessOwnerIdentity } from "./owner";
-
-export type HarnessCallerIdentity =
-  | Readonly<{ kind: "owner"; principal: string }>
-  | Readonly<{ kind: "grant"; grant: AuthenticatedGrant }>
-  | Readonly<{ kind: "anonymous" }>;
-
-export type AuthOutcome =
-  | Readonly<{ ok: true; caller: HarnessCallerIdentity; binding?: HandoffExecutable }>
-  | Readonly<{ ok: false; response: Response }>;
 
 export function isTypedToolOutput(value: unknown): value is TypedToolOutput<JsonValue> {
   return (
@@ -48,42 +30,6 @@ export function isTypedToolOutput(value: unknown): value is TypedToolOutput<Json
 export function isEmptyInput(input: JsonValue | undefined): boolean {
   return input === undefined || input === null ||
     (typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0);
-}
-
-export async function authenticateHarnessCaller(
-  request: Request,
-  options: Readonly<{
-    owner: HarnessOwnerAccess;
-    grants?: GrantAuthorizer;
-    location: string | undefined;
-    requestId: string;
-  }>,
-): Promise<AuthOutcome> {
-  const token = bearerTokenFrom(request);
-  const owner = await resolveHarnessOwner(request, options.owner);
-  if (owner) {
-    return {
-      ok: true,
-      caller: Object.freeze({ kind: "owner" as const, principal: owner.principal }),
-    };
-  }
-
-  if (token && options.grants) {
-    const grantAuth = await options.grants.authenticateGrant({
-      token,
-      location: options.location,
-      requestId: options.requestId,
-    });
-    if (!grantAuth.ok) {
-      return { ok: false, response: jsonResponse(grantAuth, statusForEnvelope(grantAuth)) };
-    }
-    return {
-      ok: true,
-      caller: Object.freeze({ kind: "grant" as const, grant: grantAuth.grant }),
-      ...(grantAuth.binding ? { binding: grantAuth.binding } : {}),
-    };
-  }
-  return { ok: false, response: unauthorizedResponse(options.requestId) };
 }
 
 export type ParsedInvokeBody = Readonly<{
@@ -258,7 +204,10 @@ export async function handleProtocolRequest<Context>(
     dispatcher: HandoffDispatcher<Context>;
     path: string;
     limits?: Partial<HandoffLimits>;
-    context: () => Promise<Context>;
+    /** Refuses an operation outside the caller's access before it is dispatched. */
+    permit: (operation: HarnessOperation) => Promise<Response | null>;
+    /** Checks access again and supplies the context, or refuses, immediately before execution. */
+    context: (operation: HarnessOperation) => Promise<Context | Response>;
   }>,
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
@@ -287,7 +236,22 @@ export async function handleProtocolRequest<Context>(
     } catch (error) {
       return protocolErrorResponse(error);
     }
-    const result = await options.dispatcher.dispatch(invocation, options.context);
+    const { interactionId, mode } = (invocation ?? {}) as Record<string, unknown>;
+    // A malformed invocation names no operation; the dispatcher rejects it without executing.
+    const operation = typeof interactionId === "string" && (mode === "direct" || mode === "request")
+      ? { interactionId, mode } as const
+      : undefined;
+    let refused = operation ? await options.permit(operation) : null;
+    if (refused) return refused;
+    const result = await options.dispatcher.dispatch(invocation, async () => {
+      const context = operation && await options.context(operation);
+      if (!operation || context instanceof Response) {
+        refused = context instanceof Response ? context : null;
+        throw new Error("access refused");
+      }
+      return context as Context;
+    });
+    if (refused) return refused;
     return result.kind === "outcome"
       ? jsonResponse(result.outcome, statusForRemoteResult(result.outcome))
       : protocolRejectionResponse(result.rejection);

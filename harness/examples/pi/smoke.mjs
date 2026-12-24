@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { b, createHost, defineInteraction } from "@foxworth/boundary";
-import { createHarnessServer } from "../../dist/index.js";
+import { createHarnessServer, trustedLocalAccess } from "../../dist/index.js";
 import { piTools } from "./tools.ts";
 
 const pi = await import(process.argv[2] ? pathToFileURL(resolve(process.argv[2])).href : "@earendil-works/pi-coding-agent");
@@ -19,7 +19,7 @@ const host = createHost({ ping }, {
 });
 const server = createHarnessServer({
   app: "demo", version: "1", binding: host.bindings.demo,
-  owner: { mode: "trusted-local", principal: "demo" }, context: () => undefined,
+  access: trustedLocalAccess("demo"), context: () => undefined,
 });
 const tools = piTools(server.discovery, server.createClient({ expectedBindingDigest: server.discovery.bindingDigest }));
 const cwd = await mkdtemp(join(tmpdir(), "harness-pi-"));
