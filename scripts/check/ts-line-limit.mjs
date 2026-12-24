@@ -2,7 +2,7 @@
 // Production TypeScript files may not exceed the 500-line limit the Rust
 // architecture gate enforces. Tests are excluded. Files already over the limit
 // are listed with their current size as a ceiling: they may shrink, never grow,
-// and a file that drops under the limit must leave the list. Every entry below
+// and a file that drops under the limit must leave the list. Unless noted, an entry
 // has one job (type declarations, or one record family), so its size is
 // accepted rather than owed; split a file when it gains a second job.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -15,6 +15,10 @@ const oversized = new Map([
   ["packages/core/control/types.ts", 623],
   ["packages/core/host/types.ts", 568],
   ["packages/core/control/records.ts", 505],
+  // Harness arrived with these. remote-door.ts holds both the door and its
+  // client, so unlike the entries above it is owed a split.
+  ["harness/src/core/remote-door.ts", 1239],
+  ["harness/src/core/server.ts", 607],
 ]);
 const failures = [];
 
@@ -46,6 +50,7 @@ for (const group of ["core", "discovery", "guests", "callers", "adapters"]) {
 if (existsSync(join(root, "telemetry", "src"))) {
   walk(join(root, "telemetry", "src"));
 }
+walk(join(root, "harness", "src"));
 for (const file of oversized.keys()) {
   if (!existsSync(join(root, file))) failures.push(`${file}: listed as oversized but no longer exists`);
 }

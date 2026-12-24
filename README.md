@@ -161,7 +161,7 @@ The document review runs with Boundary alone. Add these libraries as needed.
 
 | Goal | Library |
 | --- | --- |
-| Serve a Binding through a local daemon or TypeScript MCP server with scoped grants and discovery | [Harness](./docs/reference/adapters.md#typescript-mcp-serving) (`@foxworth/harness`, `@foxworth/harness/mcp`) |
+| Serve a Binding through a local daemon or TypeScript MCP server with scoped grants and discovery | [Harness](./harness/README.md) (`@foxworth/harness`, `@foxworth/harness/mcp`) |
 | Run a WebAssembly component from a TypeScript host | [Sigil component adapter](./docs/guides/plugins.md) (`@foxworth/sigil-component`) |
 | Read an Automerge snapshot in a Float application | [Float integration](./docs/guides/local-consumers.md#upgrading-integrations) (`@foxworth/float/automerge`) |
 

@@ -23,7 +23,12 @@ function markdownUnder(dir) {
 const docs = markdownUnder("docs").sort();
 const corpus = ["README.md", ...docs];
 const markdownFiles = corpus.map((path) => resolve(root, path));
-const linkedFiles = markdownFiles;
+const linkedFiles = [
+  ...markdownFiles,
+  resolve(root, "harness/README.md"),
+  ...["harness/docs", "harness/examples"].flatMap((dir) =>
+    markdownUnder(dir).map((file) => resolve(root, file))),
+];
 
 function parseFrontMatter(source) {
   if (!source.startsWith("---\n")) return undefined;

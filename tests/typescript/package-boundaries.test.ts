@@ -47,13 +47,13 @@ describe("SDK module dependency rules", () => {
     return !relative.startsWith("..") && groups.includes(group!) && module ? `${group}/${module}` : undefined;
   };
   const files: { file: string; module: string; imports: { specifier: string; target: string | undefined }[] }[] = [];
-  function collect(directory: string) {
+  function collect(directory: string, into = files) {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name !== "node_modules") collect(file);
+        if (entry.name !== "node_modules") collect(file, into);
       } else if (/\.tsx?$/u.test(entry.name)) {
-        files.push({
+        into.push({
           file: path.relative(root, file),
           module: moduleOf(file)!,
           imports: moduleSpecifiers(file).map((specifier: string) => {
@@ -123,6 +123,23 @@ describe("SDK module dependency rules", () => {
         catch { return undefined; }
       }));
     expect(runtimeTargets.some((target) => target && moduleOf(target) === "core/host")).toBe(false);
+  });
+
+  it("keeps the SDK and Telemetry independent of Harness", () => {
+    const name = "@foxworth/harness";
+    const independent = [...files];
+    collect(path.join(process.cwd(), "telemetry", "src"), independent);
+    expect(independent.length).toBeGreaterThan(files.length);
+    const harnessRoot = path.join(process.cwd(), "harness") + path.sep;
+    expect(independent.flatMap(({ file, imports }) => imports
+      .filter(({ specifier, target }) => specifier === name || specifier.startsWith(`${name}/`) || target?.startsWith(harnessRoot))
+      .map(({ specifier }) => `${file}: ${specifier}`))).toEqual([]);
+    for (const directory of ["packages", "telemetry"]) {
+      const sdk = JSON.parse(readFileSync(path.join(process.cwd(), directory, "package.json"), "utf8"));
+      for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+        expect(sdk[field] ?? {}).not.toHaveProperty([name]);
+      }
+    }
   });
 
   it("keeps package-private helpers out of the public surface", async () => {

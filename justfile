@@ -1,7 +1,7 @@
 # Boundary command runner — https://just.systems
 #
 # Gate ladder (nested deps dedupe): quick ⊂ check ⊂ gate ⊂ ci ⊂ e2e
-#   L1 quick  — docs + version family + TS types + Rust format/compile
+#   L1 quick  — docs + version family + TS types + Harness build/types + Rust format/compile
 #   L2 check  — TS/Rust tests + direct package build; agent done / pre-commit
 #   L3 gate   — packed consumers + framework builds + strict Rust; pre-PR
 #   L4 ci     — localhost transports + Rust docs + wasm core + reviewed vectors; acceptance
@@ -388,11 +388,11 @@ example-todo:
 # =============================================================================
 
 # L1 — agent inner loop after an edit batch
-quick: docs-check typecheck lint rust-quick
+quick: docs-check typecheck lint harness-quick rust-quick
     @echo "✓ quick"
 
 # L2 — agent done / pre-commit (does not build the full fixture matrix)
-check: quick test-unit test-scripts build api-surface rust-check ts-line-limit
+check: quick harness-check test-unit test-scripts build api-surface rust-check ts-line-limit
     @echo "✓ check — pre-PR: just gate"
 
 # Production TypeScript stays under the same 500-line limit Rust enforces
@@ -405,14 +405,14 @@ test-scripts:
 
 # JavaScript and TypeScript lint (oxlint; rules in .oxlintrc.json)
 lint:
-    pnpm exec oxlint --deny-warnings packages scripts tests examples
+    pnpm exec oxlint --deny-warnings packages scripts tests examples harness
 
 # The built public API matches tests/fixtures/api-surface.json (review diffs, then --write)
 api-surface: build
     node ./scripts/check/api-surface.mjs
 
 # L3 — pre-PR: packed artifacts + real framework builds + strict Rust
-gate: check rust-mcp-modern-smoke native-abi-smoke pack-smoke adapter-independence framework-smoke rust-gate test-cross-language
+gate: check harness-packed rust-mcp-modern-smoke native-abi-smoke pack-smoke adapter-independence framework-smoke rust-gate test-cross-language
     @echo "✓ gate — pre-merge: just ci"
 
 # L4 — full acceptance, including localhost transport proofs
@@ -423,8 +423,38 @@ ci: gate test-live rust-ci wasm-core-targets fixtures-verify vectors-verify
 # workerd, and a Next build. These are outside `ci` because a machine without
 # those runtimes cannot run them, and a suite that cannot run must not be
 # reported as one that passed.
-e2e: ci wasm-guest-smoke framework-native-smoke framework-demo-smoke portable-smoke example-todo-test inspector-browser-e2e
+e2e: ci harness-electron wasm-guest-smoke framework-native-smoke framework-demo-smoke portable-smoke example-todo-test inspector-browser-e2e
     @echo "✓ e2e — real runtimes proved"
+
+# =============================================================================
+# Harness (optional serving package)
+# =============================================================================
+# Harness resolves its Boundary peers through their built declarations
+
+# Build the Boundary and Telemetry peers Harness compiles against
+harness-deps: build
+    pnpm --dir telemetry exec tsdown
+
+# Harness L1: build and types, including tests and examples (root `lint` covers its lint)
+harness-quick: harness-deps
+    pnpm --dir harness build
+    pnpm --dir harness typecheck
+
+# Harness L2: adds loopback tests and the Node workerd export condition
+harness-check: harness-quick
+    pnpm --dir harness exec vitest run
+    pnpm --dir harness test:workerd
+
+# Harness L3: install the packed archives outside the workspace and run the standalone example
+harness-packed: harness-deps pack
+    mkdir -p dist/boundary-telemetry
+    pnpm --dir telemetry pack --pack-destination ../dist/boundary-telemetry
+    pnpm --dir harness pack:dist
+    cd harness && node tests/process/packed-consumer.mjs
+
+# Harness L5: real Electron main-process ports with an injected receiver
+harness-electron: harness-deps
+    pnpm --dir harness test:electron-port
 
 # =============================================================================
 # Local packaging and release tooling

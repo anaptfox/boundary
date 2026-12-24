@@ -1,0 +1,91 @@
+{
+  "name": "@foxworth/harness",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "Taron Foxworth",
+  "description": "Portable multi-door agent and application harness over @foxworth/boundary — ServerFetch, progressive discovery, scoped grants, local daemons, MCP, and Electron MessagePort.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/anaptfox/boundary.git",
+    "directory": "harness"
+  },
+  "bugs": {
+    "url": "https://github.com/anaptfox/boundary/issues"
+  },
+  "files": [
+    "dist",
+    "!dist/*.tgz",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "node": "./dist/node.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "import": "./dist/mcp.js"
+    },
+    "./electron": {
+      "types": "./dist/electron.d.ts",
+      "import": "./dist/electron.js"
+    },
+    "./telemetry": {
+      "types": "./dist/telemetry.d.ts",
+      "import": "./dist/telemetry.js"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "pack:dist": "pnpm build && pnpm pack --pack-destination ../dist/harness",
+    "test:packed": "just --justfile ../justfile harness-packed",
+    "lint": "oxlint --config ../.oxlintrc.json --deny-warnings src tests examples",
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm build && vitest run",
+    "test:electron-port": "pnpm build && env -u ELECTRON_RUN_AS_NODE electron tests/process/electron-port.cjs",
+    "test:workerd": "node --import tsx --conditions=workerd tests/process/mcp-workerd-schema.mjs",
+    "check": "pnpm lint && pnpm build && pnpm typecheck && vitest run && pnpm test:workerd"
+  },
+  "peerDependencies": {
+    "@foxworth/boundary": "^0.3.0",
+    "@foxworth/boundary-telemetry": "^0.3.0",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "electron": ">=33.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@foxworth/boundary-telemetry": {
+      "optional": true
+    },
+    "@modelcontextprotocol/server": {
+      "optional": true
+    },
+    "electron": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@arethetypeswrong/core": "0.18.5",
+    "@foxworth/boundary": "workspace:*",
+    "@foxworth/boundary-telemetry": "workspace:*",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@types/node": "^26.6.11",
+    "electron": "^45.8.2",
+    "oxlint": "1.95.0",
+    "publint": "0.3.25",
+    "tsdown": "0.23.4",
+    "tsx": "^4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2",
+    "zod": "4.6.7"
+  },
+  "engines": {
+    "node": ">=24.21"
+  }
+}

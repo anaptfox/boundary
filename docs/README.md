@@ -43,7 +43,7 @@ For browser tools use [WebMCP](../examples/snippets/typescript/webmcp-adapter.ts
 For native Rust stdio use [`boundary-mcp`](../crates/boundary-mcp/README.md).
 Separate libraries provide the following TypeScript integrations.
 
-- [Serve MCP tools with Harness](./reference/adapters.md#typescript-mcp-serving) — expose a Binding through `@foxworth/harness/mcp`.
+- [Serve MCP tools with Harness](../harness/docs/serving.md) — expose a Binding through `@foxworth/harness/mcp`.
 - [Load a WebAssembly component with Sigil](./guides/plugins.md) — implement `images.makeThumbnail` with the `@foxworth/sigil-component` adapter.
 - [Migrate snapshot readers](./guides/local-consumers.md#upgrading-integrations) — use Float for Automerge snapshots.
 

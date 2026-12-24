@@ -5,6 +5,7 @@ Boundary is one mixed-language monorepo with two native implementations:
 - `packages/` is the single `@foxworth/boundary` TypeScript SDK. Its source
   modules are grouped under `core/`, `discovery/`, `callers/`, and
   `adapters/`. Each public subpath points directly to its owning module.
+- `harness/` is the optional serving package with its own tests and examples. Keep Boundary independent of Harness.
 - `tests/typescript/` contains TypeScript in-process tests.
 - `crates/` and `examples/concepts/rust/` contain the native Rust
   implementation and executable proofs. Rust tests live in `crates/*/tests/`.
@@ -103,6 +104,10 @@ and `pnpm pack` applies `publishConfig`. `just build` stages the packed result
 in `dist/boundary`. Publishing straight from `packages/` is refused. Applications and proofs remain in
 example and test roots. Source modules own capabilities; directory grouping
 and optional SDK subpaths do not imply separate publication or maturity.
+
+`harness/` (`@foxworth/harness`) peers on Boundary and compiles against its built
+declarations. While editing it, use `just harness-quick`, then `just harness-check`;
+the ladder runs both. Read `harness/AGENTS.md` before changing it.
 
 The pure sibling telemetry package lives at `telemetry/package.json`
 (`@foxworth/boundary-telemetry`) with a one-way peer dependency on
