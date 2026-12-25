@@ -196,6 +196,11 @@ pub(super) fn actual_program<C: Sync + ?Sized>(
     projection: &Projection,
     installation: &Installation<C>,
 ) -> Result<Program, String> {
+    // Successful resolution pins every distinct selection to an installed ID.
+    let installed = installation.manifest().program();
+    if projection.manifest().interactions().len() == installed.interactions().len() {
+        return Ok(installed.clone());
+    }
     let mut builder = ProgramBuilder::default();
     for selected in projection.manifest().interactions() {
         let descriptor = installation

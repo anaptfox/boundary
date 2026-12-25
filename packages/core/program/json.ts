@@ -407,10 +407,15 @@ function canonical(value: JsonValue): string {
   return out.join("");
 }
 
+/** Internal hash input. Unlike a public clone, this may share owned subtrees. */
+export function snapshotForHash(value: unknown): JsonValue {
+  return normalize(value, "$", true);
+}
+
 /** Stable JSON for identity and language-neutral conformance vectors. */
 export function canonicalJson(value: JsonValue): string {
   const owned = value !== null && typeof value === "object" && OwnedJson.has(value);
-  return canonical(owned ? value : normalize(value, "$", true));
+  return canonical(owned ? value : snapshotForHash(value));
 }
 
 export function cloneJson<T extends JsonValue>(value: T, path = "$"): T {

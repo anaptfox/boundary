@@ -232,6 +232,7 @@ fn rebuild_projection(
     let program: Program = builder.finish()?;
     let projection_digest = projection_digest(&program, &interactions)?;
     Ok(Projection {
+        token: std::sync::Arc::new(()),
         manifest: ProjectionManifest {
             version: 1,
             projection_digest,

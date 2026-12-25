@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::BTreeMap,
+    fmt::{self, Write},
+};
 
 use serde::{
     Deserialize, Deserializer,
@@ -20,7 +23,7 @@ use super::{ProgramError, ProgramErrorCode};
 /// portable f64 number domain.
 pub fn canonical_json(value: &Value) -> Result<String, ProgramError> {
     let mut output = String::new();
-    write_value(value, "$", &mut output)?;
+    write_value(value, &mut String::from("$"), &mut output)?;
     Ok(output)
 }
 
@@ -83,14 +86,25 @@ pub(super) fn parse_strict_json(source: &str) -> Result<Value, ProgramError> {
     normalize_value(value.0)
 }
 
-fn write_value(value: &Value, path: &str, output: &mut String) -> Result<(), ProgramError> {
+fn write_string(value: &str, path: &str, output: &mut String) -> Result<(), ProgramError> {
+    if value.bytes().any(|b| b < 0x20 || matches!(b, b'"' | b'\\')) {
+        output.push_str(
+            &serde_json::to_string(value).map_err(|error| invalid_json(path, error.to_string()))?,
+        );
+    } else {
+        output.push('"');
+        output.push_str(value);
+        output.push('"');
+    }
+    Ok(())
+}
+
+fn write_value(value: &Value, path: &mut String, output: &mut String) -> Result<(), ProgramError> {
     match value {
         Value::Null => output.push_str("null"),
         Value::Bool(true) => output.push_str("true"),
         Value::Bool(false) => output.push_str("false"),
-        Value::String(value) => output.push_str(
-            &serde_json::to_string(value).map_err(|error| invalid_json(path, error.to_string()))?,
-        ),
+        Value::String(value) => write_string(value, path, output)?,
         Value::Number(number) => output.push_str(&format_number(number, path)?),
         Value::Array(values) => {
             output.push('[');
@@ -98,7 +112,10 @@ fn write_value(value: &Value, path: &str, output: &mut String) -> Result<(), Pro
                 if index > 0 {
                     output.push(',');
                 }
-                write_value(child, &format!("{path}[{index}]"), output)?;
+                let end = path.len();
+                let _ = write!(path, "[{index}]");
+                write_value(child, path, output)?;
+                path.truncate(end);
             }
             output.push(']');
         }
@@ -110,12 +127,13 @@ fn write_value(value: &Value, path: &str, output: &mut String) -> Result<(), Pro
                 if index > 0 {
                     output.push(',');
                 }
-                output.push_str(
-                    &serde_json::to_string(key)
-                        .map_err(|error| invalid_json(path, error.to_string()))?,
-                );
+                write_string(key, path, output)?;
                 output.push(':');
-                write_value(child, &format!("{path}.{key}"), output)?;
+                let end = path.len();
+                path.push('.');
+                path.push_str(key);
+                write_value(child, path, output)?;
+                path.truncate(end);
             }
             output.push('}');
         }

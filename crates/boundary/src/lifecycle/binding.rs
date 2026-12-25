@@ -16,6 +16,8 @@ mod coordination;
 mod description;
 mod manifest;
 mod outcome;
+mod prepared;
+pub(super) use prepared::PreparedSlot;
 mod resolve;
 mod restriction;
 mod revocation;
@@ -173,49 +175,55 @@ where
     C: Sync + ?Sized + 'static,
     A: Admission<C>,
 {
-    let projection_manifest = projection.manifest();
-    let installation_manifest = installation.manifest();
     if installation.is_revoked() {
         return BindResult::Unrealized(revoked_installation_report(projection, installation));
     }
-    let (interactions, issues) = resolve_interactions(projection, installation);
-    if !issues.is_empty() {
-        return BindResult::Unrealized(UnrealizedReport::new(
-            projection_manifest.clone(),
-            installation_manifest.installation_id().clone(),
-            issues,
-        ));
-    }
-
-    let actual_program = match actual_program(projection, installation) {
-        Ok(program) => program,
-        Err(message) => {
-            return BindResult::Unrealized(artifact_report(projection, installation, message));
-        }
-    };
-    let actual_catalog = match actual_catalog(projection, installation, &actual_program) {
-        Ok(catalog) => catalog,
-        Err(message) => {
-            return BindResult::Unrealized(artifact_report(projection, installation, message));
-        }
-    };
-    let manifest = match BindingManifest::new(
-        projection_manifest.projection_digest().clone(),
-        installation_manifest.installation_id().clone(),
-        installation_manifest.installation_digest().clone(),
-        projection_manifest.program().clone(),
-        actual_program,
-        actual_catalog,
-        interactions,
-    ) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            return BindResult::Unrealized(artifact_report(
-                projection,
-                installation,
-                error.to_string(),
+    let manifest = if let Some(prepared) = installation.prepared.get(projection) {
+        prepared
+    } else {
+        let projection_manifest = projection.manifest();
+        let installation_manifest = installation.manifest();
+        let (interactions, issues) = resolve_interactions(projection, installation);
+        if !issues.is_empty() {
+            return BindResult::Unrealized(UnrealizedReport::new(
+                projection_manifest.clone(),
+                installation_manifest.installation_id().clone(),
+                issues,
             ));
         }
+
+        let actual_program = match actual_program(projection, installation) {
+            Ok(program) => program,
+            Err(message) => {
+                return BindResult::Unrealized(artifact_report(projection, installation, message));
+            }
+        };
+        let actual_catalog = match actual_catalog(projection, installation, &actual_program) {
+            Ok(catalog) => catalog,
+            Err(message) => {
+                return BindResult::Unrealized(artifact_report(projection, installation, message));
+            }
+        };
+        let manifest = match BindingManifest::new(
+            projection_manifest.projection_digest().clone(),
+            installation_manifest.installation_id().clone(),
+            installation_manifest.installation_digest().clone(),
+            projection_manifest.program().clone(),
+            actual_program,
+            actual_catalog,
+            interactions,
+        ) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                return BindResult::Unrealized(artifact_report(
+                    projection,
+                    installation,
+                    error.to_string(),
+                ));
+            }
+        };
+        installation.prepared.remember(projection, &manifest);
+        manifest
     };
     if installation.is_revoked() {
         return BindResult::Unrealized(revoked_installation_report(projection, installation));

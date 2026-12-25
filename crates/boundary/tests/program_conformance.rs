@@ -109,3 +109,22 @@ fn shared_v1_vectors_are_stable() {
         );
     }
 }
+
+#[test]
+fn canonical_keys_and_strings_preserve_json_escaping() {
+    for text in [
+        "",
+        "simple",
+        "日本語🙂",
+        "\\\"",
+        "\n\r\t",
+        "\u{0000}\u{001f}",
+        "a/b",
+    ] {
+        let value = serde_json::json!({(text): [text]});
+        assert_eq!(
+            canonical_json(&value).expect("valid JSON"),
+            value.to_string()
+        );
+    }
+}

@@ -770,3 +770,53 @@ fn reviewed_empty_root_binding_requires_a_live_installation() -> Result<(), Box<
     }
     Ok(())
 }
+
+#[test]
+fn repeated_root_binds_share_only_durable_data() -> Result<(), Box<dyn Error>> {
+    let read = compile_interaction::<Read>()?;
+    let projection = project([select("get", &read, ProjectionModes::Direct)?])?;
+    let installed = install(
+        InstallationId::new("reuse:installation")?,
+        [direct_realization(
+            &read,
+            RealizationId::new("reuse:get")?,
+            ReadHandler,
+        )],
+    )?;
+    let installation = &installed.installation;
+    let first = bound(bind(&projection, installation, admit_all()))?;
+    let second = bound(bind(
+        &projection.clone(),
+        installation,
+        RecordingAdmission {
+            name: "second",
+            allow: false,
+            calls: Arc::default(),
+        },
+    ))?;
+    assert_eq!(first.binding.manifest(), second.binding.manifest());
+    assert!(first.controller.revoke());
+    assert!(!second.controller.revoked());
+    let handle = projection.handles().get("get", &read)?;
+    let context = AppContext::default();
+    let request = || Read {
+        value: "test".to_owned(),
+    };
+    assert!(matches!(
+        block_on(second.binding.caller().call(&context, &handle, request())),
+        Err(CallerError::Denied { .. })
+    ));
+    assert_eq!(context.dispatches.load(Ordering::SeqCst), 0);
+    let third = bound(bind(&projection, installation, admit_all()))?;
+    block_on(third.binding.caller().call(&context, &handle, request()))?;
+    assert_eq!(context.dispatches.load(Ordering::SeqCst), 1);
+    let renamed = project([select("other", &read, ProjectionModes::Direct)?])?;
+    let replacement = bound(bind(&renamed, installation, admit_all()))?;
+    assert_ne!(replacement.binding.manifest(), first.binding.manifest());
+    assert!(installed.controller.revoke());
+    assert!(matches!(
+        bind(&renamed, installation, admit_all()),
+        BindResult::Unrealized(_)
+    ));
+    Ok(())
+}

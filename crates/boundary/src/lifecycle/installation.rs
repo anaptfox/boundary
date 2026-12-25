@@ -201,6 +201,7 @@ struct PendingInteraction {
 
 /// One immutable live installation. Bindings pin its exact allocation.
 pub struct Installation<C: Sync + ?Sized = ()> {
+    pub(super) prepared: super::binding::PreparedSlot,
     inner: Arc<InstallationInner<C>>,
 }
 
@@ -366,6 +367,7 @@ where
     });
     Ok(Installed {
         installation: Installation {
+            prepared: super::binding::PreparedSlot::default(),
             inner: Arc::clone(&inner),
         },
         controller: InstallationController { inner },

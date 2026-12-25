@@ -294,6 +294,8 @@ impl<'de> Deserialize<'de> for ProjectionManifest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct Projection {
+    #[serde(skip)]
+    pub(super) token: std::sync::Arc<()>,
     manifest: ProjectionManifest,
 }
 
@@ -360,6 +362,7 @@ pub fn project(
     let interactions = by_alias.into_values().collect::<Vec<_>>();
     let projection_digest = projection_digest(&program, &interactions)?;
     Ok(Projection {
+        token: std::sync::Arc::new(()),
         manifest: ProjectionManifest {
             version: 1,
             projection_digest,

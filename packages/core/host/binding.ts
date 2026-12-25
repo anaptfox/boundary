@@ -17,18 +17,18 @@ import {
   type SnapshottedAuditSink,
   type TapTiming,
 } from "./seam-tap";
-import { createCatalog, createProgram, hashJson, type CatalogEntry, type JsonObject } from "@foxworth/boundary/program";
+import { prepareBindingManifest } from "./binding-manifest";
 import { stampDiagnosticProvenance } from "#program/internal";
 import { compareUtf8 } from "#program/internal";
 import { HostError } from "./errors";
 import { metadataForInstallation } from "./install";
 import { metadataForProjection } from "./projection";
-import type { Admission, BindResult, BindingController, BindingInvocation, InteractionInstallation, InteractionMode, Projection, ProjectionBinding, ProjectionBindingManifest, ProjectionBindingInteraction, ProjectionSelections, ResolvedBindingMode, ResolvedBindingInteraction, UnrealizedIssue } from "./types";
+import type { Admission, BindResult, BindingController, BindingInvocation, InteractionInstallation, InteractionMode, Projection, ProjectionBinding, ProjectionSelections, ResolvedBindingMode, ResolvedBindingInteraction, UnrealizedIssue } from "./types";
 import { BindingMetadata, InteractionResolution, ModeEntry, ModeResolution, bindingMetadata, bindingRevoked, metadataForBinding, resolvedMetadata, validateFaultListener, validateRevocationPredicate } from "./binding-state";
 import { createCaller } from "./caller";
 import { rawInvoke } from "./dispatch";
 
-export const PROJECTION_BINDING_DOMAIN = "boundary.projection-binding/v1";
+export { PROJECTION_BINDING_DOMAIN } from "./binding-manifest";
 
 export function assertProjectionBinding(value: unknown): void {
   metadataForBinding(value, "INVALID_ARTIFACT", "binding", "an authentic successful ProjectionBinding is required");
@@ -247,84 +247,8 @@ function constructBinding<Selections extends ProjectionSelections, Context>(
   const projectionMeta = metadataForProjection(projection);
   const installationMeta = metadataForInstallation(installation);
 
-  const actualDescriptors = [
-    ...new Map(
-      modeEntries.map((entry) => [
-        entry.actual.descriptor.contract.id,
-        entry.actual.descriptor,
-      ]),
-    ).values(),
-  ];
-  const actualProgram = createProgram(actualDescriptors);
-  const actualAvailability: CatalogEntry[] = [];
-  for (const descriptor of actualProgram.interactions) {
-    const entries = modeEntries.filter(
-      (entry) => entry.actual.contract.id === descriptor.contract.id,
-    );
-    const direct = entries.find((entry) => entry.mode === "direct");
-    const request = entries.find((entry) => entry.mode === "request");
-    actualAvailability.push({
-      interactionId: descriptor.contract.id,
-      ...(direct === undefined
-        ? {}
-        : { direct: { realizationId: direct.realizationId } }),
-      ...(request === undefined
-        ? {}
-        : {
-            request: {
-              realizationId: request.realizationId,
-              controlDigest: request.actual.request!.controlDigest,
-              previewSchema: request.actual.request!.previewSchema,
-            },
-          }),
-    });
-  }
-  const actualCatalog = createCatalog(actualProgram, actualAvailability);
-  const manifestInteractions: ProjectionBindingInteraction[] = modeEntries
-    .map((entry) =>
-      Object.freeze({
-        alias: entry.alias,
-        interactionId: entry.actual.contract.id,
-        expectedContractDigest: entry.expected.contractDigest,
-        actualContractDigest: entry.actual.descriptor.contractDigest,
-        inputArity: entry.actual.inputArity,
-        mode: entry.mode,
-        realizationId: entry.realizationId,
-        ...(entry.mode === "request"
-          ? {
-              request: Object.freeze({
-                controlDigest: entry.actual.request!.controlDigest,
-                previewSchema: entry.actual.request!.previewSchema,
-              }),
-            }
-          : {}),
-      }),
-    )
-    .sort((left, right) => {
-      const alias = compareUtf8(left.alias, right.alias);
-      return alias === 0 ? compareUtf8(left.mode, right.mode) : alias;
-    });
-  const identity = Object.freeze({
-    version: 1,
-    projectionDigest: projection.projectionDigest,
-    installationId: installation.installationId,
-    installationDigest: installation.manifest.installationDigest,
-    expectedProgramDigest: projection.program.programDigest,
-    actualProgramDigest: actualProgram.programDigest,
-    expectedProgram: projection.program,
-    actualProgram,
-    actualCatalog,
-    interactions: Object.freeze(manifestInteractions),
-  });
-  const bindingDigest = hashJson(
-    PROJECTION_BINDING_DOMAIN,
-    identity as unknown as JsonObject,
-  );
-  const manifest: ProjectionBindingManifest = Object.freeze({
-    ...identity,
-    version: 1,
-    bindingDigest,
-  });
+  const manifest = prepareBindingManifest(projection, installation, modeEntries, parent === undefined);
+  const manifestInteractions = manifest.interactions;
 
   if (installationMeta.state.revoked || (parent !== undefined && bindingRevoked(parent))) {
     const reason = installationMeta.state.revoked

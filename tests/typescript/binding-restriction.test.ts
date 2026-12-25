@@ -5,7 +5,7 @@ import {
   implementInteractions, installInteractions, pickProjection, projectInteractions,
   restrictBinding, type Admission, type AdmissionRequest,
 } from "@foxworth/boundary";
-import { portableSchema, type InvocationObservation } from "@foxworth/boundary/program";
+import { createProgram, hashJson, portableSchema, type InvocationObservation, type JsonObject } from "@foxworth/boundary/program";
 import { createControlRequestContributions } from "../../packages/core/host/control";
 
 const Input = portableSchema<{ readonly value: string }>({
@@ -54,6 +54,73 @@ function assertBound<T extends { status: string }>(result: T): asserts result is
   expect(result.status).toBe("bound");
   if (result.status !== "bound") throw new Error("expected bound");
 }
+
+describe("Repeated root bindings", () => {
+  it("reuses only immutable preparation while keeping policy, observation and lineage local", async () => {
+    const events: InvocationObservation[] = [];
+    const source = await fixture(admitAll, events);
+    const { projection, installation } = source;
+    const denied = bindProjection(projection, installation, {
+      admit: () => ({ decision: "deny", reason: "second caller" }),
+    });
+    assertBound(denied);
+    // Internal reuse check. The live capabilities must still be independent.
+    expect(denied.binding.manifest).toBe(source.binding.manifest);
+    expect(denied.binding).not.toBe(source.binding);
+    const child = restrictBinding(denied.binding, { projection, admit: admitAll });
+    assertBound(child);
+    const invoke = (binding: typeof source.binding) =>
+      binding.connect().call(projection.handles.get, { value: "ok" }, { marker: {} });
+    for (const binding of [denied.binding, child.binding]) {
+      await expect(invoke(binding)).rejects.toMatchObject({ cause: "denied" });
+    }
+    denied.controller.revoke();
+    await expect(invoke(child.binding)).rejects.toMatchObject({ cause: "revoked" });
+    expect(events).toHaveLength(0);
+    await expect(invoke(source.binding)).resolves.toBe("ok");
+    expect(events).toHaveLength(1);
+    expect(source.dispatched).toHaveLength(1);
+    source.installationController.revoke();
+    expect(bindProjection(projection, installation, { admit: admitAll }).status).toBe("unrealized");
+    await expect(invoke(source.binding)).rejects.toMatchObject({ cause: "revoked" });
+  });
+
+  it("keeps installations with identical portable identity independently wired", async () => {
+    const first = await fixture();
+    const second = await fixture();
+    const rebound = bindProjection(first.projection, second.installation, { admit: admitAll });
+    assertBound(rebound);
+    expect(rebound.binding.manifest).toEqual(first.binding.manifest);
+    first.installationController.revoke();
+    await expect(rebound.binding.connect().call(first.projection.handles.get, { value: "other" }, { marker: {} }))
+      .resolves.toBe("other");
+    expect(first.dispatched).toHaveLength(0);
+    expect(second.dispatched).toHaveLength(1);
+  });
+
+  it("matches a rebuilt program and canonical digest for empty, partial and reordered selections", async () => {
+    const { installation, compiled, projection } = await fixture();
+    const { get, save } = compiled.handles;
+    const renamed = projectInteractions(compiled, { renamed: { interaction: get, modes: ["direct"] } });
+    const reversed = projectInteractions(compiled, {
+      aSave: { interaction: save, modes: ["direct"] },
+      zGet: { interaction: get, modes: ["direct"] },
+    });
+    for (const selected of [projection, renamed, reversed, projectInteractions(compiled, {})]) {
+      const result = bindProjection(selected, installation, { admit: admitAll });
+      assertBound(result);
+      const { bindingDigest, ...identity } = result.binding.manifest;
+      const ids = new Set(selected.manifest.interactions.map(entry => entry.interactionId));
+      const actualProgram = createProgram(installation.manifest.program.interactions.filter(d => ids.has(d.contract.id)));
+      expect(identity.actualProgram).toEqual(actualProgram);
+      expect(identity.actualProgramDigest).toBe(actualProgram.programDigest);
+      expect(identity.projectionDigest).toBe(selected.projectionDigest);
+      expect(bindingDigest).toBe(hashJson("boundary.projection-binding/v1", {
+        ...identity, actualProgram,
+      } as unknown as JsonObject));
+    }
+  });
+});
 
 describe("Binding restriction", () => {
   it("independently consumes the reviewed admission and subset laws", async () => {
