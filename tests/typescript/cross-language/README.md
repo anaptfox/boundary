@@ -7,7 +7,7 @@ TypeScript compilation still checks its sources and generated type assertions.
 It exercises the current
 `compile_interaction` / Installation / Binding / checked Handoff and TypeScript
 Host / ProjectionClient / Control APIs. The Rust program lives under
-`crates/boundary-core/examples/cross_language_todo` to reuse the crate's existing
+`crates/boundary/examples/cross_language_todo` to reuse the crate's existing
 development dependencies. It is test infrastructure, not a recommended public
 application example. Neither production implementation embeds the other.
 
@@ -58,7 +58,7 @@ the production TypeScript client.
 After a deliberate Rust declaration change, build the fixture and run:
 
 ```console
-cargo build -p boundary-core --example cross_language_todo --features derive
+cargo build -p boundary --example cross_language_todo --features derive
 node tests/typescript/cross-language/generate.mjs --write
 just test-cross-language
 ```

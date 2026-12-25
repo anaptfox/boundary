@@ -74,7 +74,7 @@ The script above is already usable. Choose an integration only when the caller n
 | Browser tools | Register `@foxworth/boundary/webmcp` on the page. |
 | Electron renderer | Authenticate [Electron IPC](./electron-native.md) in the main process. |
 | TypeScript MCP client calling your application | Serve the Binding with [Harness](../reference/adapters.md#typescript-mcp-serving). |
-| Native Rust MCP host | Serve over stdio with [`boundary-mcp`](../../crates/boundary-mcp/README.md). |
+| Native Rust MCP host | Serve over stdio with [`boundary::mcp`](../../crates/boundary/docs/mcp.md). |
 
 [Boundary adapters present the entire Binding](../spec/04-projections-handoffs-and-conformance.md#adapter-law).
 For the nightly script, bind only `makeThumbnail`. A Harness server can further

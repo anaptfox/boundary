@@ -1,4 +1,4 @@
-#![doc = "Optional derives for `boundary-core`."]
+#![doc = "Optional derives for `boundary`."]
 #![forbid(unsafe_code)]
 
 use proc_macro::TokenStream;
@@ -124,7 +124,7 @@ fn documentation(input: &DeriveInput) -> (LitStr, LitStr) {
     )
 }
 
-/// Derives `boundary_core::Interaction` from explicit `#[interaction(...)]` metadata.
+/// Derives `boundary::Interaction` from explicit `#[interaction(...)]` metadata.
 #[proc_macro_derive(Interaction, attributes(interaction))]
 pub fn derive_interaction(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -177,18 +177,18 @@ fn expand_interaction(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStre
         args.reads
     };
     let arity = if args.no_input {
-        quote!(::boundary_core::InputArity::Zero)
+        quote!(::boundary::InputArity::Zero)
     } else {
-        quote!(::boundary_core::InputArity::One)
+        quote!(::boundary::InputArity::One)
     };
     let input_codec = if args.no_input {
-        quote!(::boundary_core::EmptyObjectCodec<Self>)
+        quote!(::boundary::EmptyObjectCodec<Self>)
     } else {
-        quote!(::boundary_core::JsonCodec<Self>)
+        quote!(::boundary::JsonCodec<Self>)
     };
     let (error_type, error_codec) = if let Some(error) = args.error {
         let codec = args.error_codec.map_or_else(
-            || quote!(::boundary_core::JsonCodec<#error>),
+            || quote!(::boundary::JsonCodec<#error>),
             |codec| quote!(#codec),
         );
         (quote!(#error), codec)
@@ -199,40 +199,37 @@ fn expand_interaction(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStre
                 "BOUNDARY_INTERACTION_ERROR_CODEC: `error_codec` requires `error = Type`",
             ));
         }
-        (
-            quote!(::boundary_core::NoError),
-            quote!(::boundary_core::NoError),
-        )
+        (quote!(::boundary::NoError), quote!(::boundary::NoError))
     };
     let (effect, footprint) = if changes.is_empty() {
         (
-            quote!(::boundary_core::ReadOnly),
-            quote!(::boundary_core::ReadFootprint::new(&[#(#reads),*])),
+            quote!(::boundary::ReadOnly),
+            quote!(::boundary::ReadFootprint::new(&[#(#reads),*])),
         )
     } else {
         (
-            quote!(::boundary_core::ChangesState),
-            quote!(::boundary_core::ChangeFootprint::new(&[#(#reads),*], &[#(#changes),*])),
+            quote!(::boundary::ChangesState),
+            quote!(::boundary::ChangeFootprint::new(&[#(#reads),*], &[#(#changes),*])),
         )
     };
 
     Ok(quote! {
-        impl #impl_generics ::boundary_core::Interaction for #name #type_generics #where_clause {
-            const ID: ::boundary_core::StaticInteractionId = ::boundary_core::interaction_id!(#id);
-            const INPUT_ARITY: ::boundary_core::InputArity = #arity;
+        impl #impl_generics ::boundary::Interaction for #name #type_generics #where_clause {
+            const ID: ::boundary::StaticInteractionId = ::boundary::interaction_id!(#id);
+            const INPUT_ARITY: ::boundary::InputArity = #arity;
             type Output = #output;
             type Error = #error_type;
             type Effect = #effect;
             type InputCodec = #input_codec;
-            type OutputCodec = ::boundary_core::JsonCodec<Self::Output>;
+            type OutputCodec = ::boundary::JsonCodec<Self::Output>;
             type ErrorCodec = #error_codec;
 
-            fn footprint() -> <Self::Effect as ::boundary_core::EffectClass>::Footprint {
+            fn footprint() -> <Self::Effect as ::boundary::EffectClass>::Footprint {
                 #footprint
             }
 
-            fn docs() -> ::boundary_core::InteractionDocs {
-                ::boundary_core::InteractionDocs {
+            fn docs() -> ::boundary::InteractionDocs {
+                ::boundary::InteractionDocs {
                     summary: #summary,
                     description: #description,
                 }
@@ -326,7 +323,7 @@ fn expand_fault(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let is_envelope = envelope.is_envelope();
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
-        impl #impl_generics ::boundary_core::PortableFault for #name #type_generics #where_clause {
+        impl #impl_generics ::boundary::PortableFault for #name #type_generics #where_clause {
             const ENVELOPE: bool = #is_envelope;
 
             fn code(&self) -> &'static str {

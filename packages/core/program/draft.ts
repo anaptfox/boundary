@@ -21,7 +21,7 @@
  * for shape here.
  *
  * This is a from-scratch TypeScript port of the algorithm in
- * `crates/boundary-core/src/program/draft.rs`. It must produce byte-identical
+ * `crates/boundary/src/program/draft.rs`. It must produce byte-identical
  * digests for the same input; the shared conformance vector is the check,
  * not this comment.
  */
@@ -109,7 +109,7 @@ function isLeapYear(year: number): boolean {
  * `YYYY-MM-DDTHH:MM:SS[.f+](Z|(+|-)HH:MM)`, with calendar-aware
  * day-of-month bounds and a leap-second allowance on the seconds field.
  *
- * This is a from-scratch port of `crates/boundary-core/src/program/timestamp.rs`.
+ * This is a from-scratch port of `crates/boundary/src/program/timestamp.rs`.
  */
 export function isValidDraftTimestamp(value: string): boolean {
   const match = TIMESTAMP_PATTERN.exec(value);

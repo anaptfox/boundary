@@ -20,7 +20,7 @@ Ask one question about an action:
 
 ### 1. Application & library authors (TypeScript or Rust)
 
-In TypeScript, define actions with the built-in `b.*` schemas or the optional [Zod adapter](../guides/portable-schemas.md). Connect callers with `createHost` and handle typed outcomes with `host.tryCallers`. In Rust, start with [`boundary-core`](../reference/rust.md#start-here). Both let you check caller contracts before invoking handlers.
+In TypeScript, define actions with the built-in `b.*` schemas or the optional [Zod adapter](../guides/portable-schemas.md). Connect callers with `createHost` and handle typed outcomes with `host.tryCallers`. In Rust, start with [`boundary`](../reference/rust.md#start-here). Both let you check caller contracts before invoking handlers.
 
 Start with [Build a thumbnail tool](../guides/getting-started.md) or [Concise native authoring](../guides/concise-authoring.md).
 

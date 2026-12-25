@@ -19,6 +19,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 - **Breaking:** one npm package. `@foxworth/harness` is now `@foxworth/boundary/harness`, with `/harness/node`, `/harness/mcp`, `/harness/electron` and `/harness/telemetry`. `@foxworth/boundary-telemetry` is now `@foxworth/boundary/telemetry`. Exported names are unchanged. See [Migrating to 0.5](./guides/harness.md#migrating-to-05).
+- **Breaking (Rust):** one crate. `boundary-core` is now `boundary`, and the other crates are its optional modules: `boundary_reach` is `boundary::reach` behind the `reach` feature, and likewise `bus`, `mcp`, `plugin`, `telemetry` and `ffi`. The old `client` feature is `reach-client`. `cli` builds the `boundary` command. `boundary-macros` stays separate because Rust requires it; keep using it through `derive`.
+- **Breaking (Rust):** the minimum Rust version is 1.98 for everything. The core crate supported 1.88.
+- **Breaking (C):** the native library is `libboundary` instead of `libboundary_ffi`. The header, symbols and ABI version are unchanged.
 - `@modelcontextprotocol/server` is an optional peer of `@foxworth/boundary`. Only `/harness/mcp` loads it.
 - The reviewed API surface now covers Harness and Telemetry.
 

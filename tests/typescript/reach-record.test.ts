@@ -4,7 +4,7 @@
  * A Reach record is the answer to "where is this Binding", asked without
  * reopening what the Binding pinned. These tests hold the record to one
  * reviewed identity so a TypeScript host and a Rust host issue records the
- * other can read. Mirrors `crates/boundary-reach/tests/reach_conformance.rs`.
+ * other can read. Mirrors `crates/boundary/tests/reach_conformance.rs`.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const pins = JSON.parse(readFileSync(join(root, "config", "wasm-versions.json"), "utf8"));
-const tiers = JSON.parse(readFileSync(join(root, "config", "rust-crate-tiers.json"), "utf8"));
+const architecture = JSON.parse(readFileSync(join(root, "config", "rust-architecture.json"), "utf8"));
 const strict = process.argv.includes("--strict");
 const install = process.argv.includes("--install");
 
@@ -69,7 +69,7 @@ for (const target of pins.rust.targets) {
   console.log(`  ${present ? "✓" : "○"} rust target ${target}`);
 }
 
-console.log(`\n  wasmtime crate pin ${pins.rust.wasmtime} (needs Rust >=${tiers.tiers.composition.rustVersion}; the pure tier stays at ${tiers.tiers.pure.rustVersion})`);
+console.log(`\n  wasmtime crate pin ${pins.rust.wasmtime} (needs Rust >=${architecture.rustVersion})`);
 
 if (install) {
   console.log("\nInstalling missing or mismatched tools…");

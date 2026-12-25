@@ -24,5 +24,5 @@ Start reading at `build_runtime` in `src/main.rs`, then `run`.
 ## Related
 
 - [Rust lifecycle and conformance](../../../../docs/reference/rust.md)
-- [`boundary-core`](../../../../crates/boundary-core/README.md) and [`boundary-macros`](../../../../crates/boundary-macros/README.md)
-- The test-only cross-language Todo, used by `just test-cross-language`, lives at [`crates/boundary-core/examples/cross_language_todo`](../../../../crates/boundary-core/examples/cross_language_todo). It is a proof fixture, not a second example of the same host.
+- [`boundary`](../../../../crates/boundary/README.md) and [`boundary-macros`](../../../../crates/boundary-macros/README.md)
+- The test-only cross-language Todo, used by `just test-cross-language`, lives at [`crates/boundary/examples/cross_language_todo`](../../../../crates/boundary/examples/cross_language_todo). It is a proof fixture, not a second example of the same host.

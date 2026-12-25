@@ -1,8 +1,8 @@
 # Native C and C++ consumers
 
 These two files are the consumers that `just native-abi-smoke` builds against
-the staged public header and the `boundary-ffi` library. They prove that the
-hand-written [`boundary.h`](../../../crates/boundary-ffi/include/boundary.h)
+the staged public header and the library built with the `ffi` feature. They prove that the
+hand-written [`boundary.h`](../../../crates/boundary/include/boundary.h)
 compiles and links from C11 and C++17, and that the ABI behaves as documented.
 
 - [`native-host.c`](native-host.c) is a host with one selected Binding. It checks:

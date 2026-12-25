@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-boundary-core = { workspace = true, features = ["schemars", "derive", "test-util"] }
+boundary = { workspace = true, features = ["schemars", "derive", "test-util"] }
 schemars.workspace = true
 serde.workspace = true
 

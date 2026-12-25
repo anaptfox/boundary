@@ -1,11 +1,11 @@
 # boundary-macros
 
-Derives `Interaction` and `Fault` for `boundary-core`.
+Derives `Interaction` and `Fault` for `boundary`.
 
-- **Tier:** pure · **Minimum Rust:** 1.88 · **Publishing:** not published (`publish = false`)
+- **Minimum Rust:** 1.98 · **Publishing:** not published (`publish = false`)
 - **TypeScript counterpart:** `defineInteraction` from `@foxworth/boundary`
 
-Do not depend on this crate directly. Enable the `derive` feature of `boundary-core`, which re-exports both macros as `boundary_core::{Interaction, Fault}`.
+Do not depend on this crate directly. Enable the `derive` feature of `boundary`, which re-exports both macros as `boundary::{Interaction, Fault}`.
 
 ## Attributes
 

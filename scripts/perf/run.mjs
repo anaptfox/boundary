@@ -22,7 +22,7 @@ if (!Number.isSafeInteger(options.rounds) || options.rounds < 1 ||
 ensurePerfDir();
 if (options.label && existsSync(resolve(perfDir, `${options.label}.json`))) throw new Error(`immutable report already exists: ${options.label}.json`);
 const commands = [{ command: "pnpm", args: ["exec", "vitest", "run", "--config", "config/vitest.perf.config.ts"] }];
-if (options.mode !== "ts-only") commands.push({ command: "cargo", args: ["bench", "-p", "boundary-core", "--bench", "baseline", "--features", "derive"] });
+if (options.mode !== "ts-only") commands.push({ command: "cargo", args: ["bench", "-p", "boundary", "--bench", "baseline", "--features", "derive"] });
 const machine = machineMeta(), provenance = sourceProvenance(options.mode), runtime = runtimeMeta(commands);
 const reports = [], processReports = [], prefix = options.label ?? `run-${Date.now()}`;
 for (let round = 1; round <= options.rounds; round++) {

@@ -13,10 +13,8 @@ its public Interface. Test Handoff and Control separately at their own seams.
 Use the Node version in `.node-version`, the pnpm version in `package.json`,
 and the Rust toolchain and components in `rust-toolchain.toml`. `just install`
 installs the workspace dependencies. CI
-uses `pnpm install --frozen-lockfile`. The pure Rust libraries support 1.88.0;
-the composition libraries and CLI require 1.98.0 for Wasmtime 52. CI runs the
-whole repository at the composition minimum and checks the pure tier separately
-at 1.88.0.
+uses `pnpm install --frozen-lockfile`. The Rust workspace requires 1.98.0, and
+CI runs the whole repository at that minimum.
 
 The root justfile owns the cumulative ladder. The pnpm aliases use the same
 names and run the same tier:
@@ -24,7 +22,7 @@ names and run the same tier:
 | Tier | Commands | Adds |
 | --- | --- | --- |
 | L1 | `just quick` / `pnpm run quick` | Documentation checks, TypeScript types, oxlint, Rust formatting and compilation |
-| L2 | `just check` / `pnpm run check` | TypeScript tests (including SDK module dependency rules), TypeScript 500-line limit, the reviewed public API surface, Rust default features plus Control tests, public package builds, Harness loopback tests |
+| L2 | `just check` / `pnpm run check` | TypeScript tests (including SDK module dependency rules), TypeScript 500-line limit, the reviewed public API surface, every Rust module's tests, public package builds, Harness loopback tests |
 | L3 | `just gate` / `pnpm run gate` | Release crash/recovery and synthetic npm loopback tests, packed consumer, the packed Harness entries, native C ABI smoke, Hono/Worker/Durable Object/generated Next harnesses, Rust/TypeScript Todo process proof, modern MCP SDK/Rust stdio wire proof, strict Rust lint, feature matrix, architecture checks |
 | L4 | `just ci` / `pnpm run ci` | Vite and Electron localhost transports, composition over TCP, warning-denied Rust docs, the pure core on both wasm targets, and re-derivation of the reviewed vectors and import-check fixtures |
 | L5 | `just e2e` | The WebAssembly guest matrix (Zig, Rust, JavaScript, Python, Go); native Next, Worker, Durable Object, Vite, and Electron smokes; Harness Electron ports; Bun packed consumers; the persistent-bot and native WebSocket room workflows; and the in-process Todo fixture |
@@ -68,9 +66,9 @@ write shared output directories.
 Use `pnpm run ci` for the quality ladder: bare `pnpm ci` is pnpm's dependency
 reinstall command.
 
-`just rust-quick` also checks the Reach client as a production library in a
-separate Cargo invocation, so test-only dependency features cannot mask its
-compile failures. Run `just rust-reach-client-compile` for that check alone.
+`just rust-quick` also compiles each optional Rust module on its own, so a feature
+that another module turns on cannot mask a compile failure. Run
+`just rust-features-compile` for that check alone.
 
 For a focused check:
 
@@ -175,10 +173,8 @@ declared-error gap](../../tests/typescript/cross-language/README.md). This is
 experimental test infrastructure, not a published client generator or a claim
 of complete native contract parity.
 
-CI runs the PR gate or main acceptance at the composition Rust minimum.
-`just rust-msrv` repeats all-feature tests and strict lint for the published
-pure tier (`boundary-core` and `boundary-macros`) at Rust 1.88.0. Composition
-crates declare a higher floor; see `config/rust-crate-tiers.json`. Local
+CI runs the PR gate or main acceptance at the Rust minimum.
+`just rust-msrv` repeats all-feature tests and strict lint at Rust 1.98.0. Local
 default Rust otherwise follows `rust-toolchain.toml`.
 
 `just wasm-tools-status` compares installed component tools with

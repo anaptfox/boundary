@@ -1,34 +1,24 @@
 [workspace]
 members = [
-    "crates/boundary-cli",
-    "crates/boundary-core",
-    "crates/boundary-telemetry",
-    "crates/boundary-ffi",
+    "crates/boundary",
     "crates/boundary-macros",
-    "crates/boundary-bus",
-    "crates/boundary-mcp",
-    "crates/boundary-reach",
-    "crates/boundary-plugin",
     "examples/concepts/rust/controlled-mutation",
     "examples/concepts/rust/todo",
 ]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.98"
 license = "Apache-2.0"
 authors = ["Taron Foxworth"]
 publish = false
 
 [workspace.dependencies]
+boundary = { path = "crates/boundary", version = "0.5.0", default-features = false }
+boundary-macros = { path = "crates/boundary-macros", version = "0.5.0" }
 futures = "0.3"
-boundary-bus = { path = "crates/boundary-bus", version = "0.4.0" }
-boundary-core = { path = "crates/boundary-core", version = "0.4.0", default-features = false }
-boundary-macros = { path = "crates/boundary-macros", version = "0.4.0" }
-boundary-mcp = { path = "crates/boundary-mcp", version = "0.4.0" }
-boundary-reach = { path = "crates/boundary-reach", version = "0.4.0" }
 proc-macro2 = "1"
 proptest = "1"
 quote = "1"
@@ -43,7 +33,9 @@ thiserror = "2"
 trybuild = "1"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# `forbid` cannot be lifted for the C interface. Every crate root but
+# boundary's adds its own `forbid`; boundary's does whenever `ffi` is off.
+unsafe_code = "deny"
 missing_docs = "warn"
 unreachable_pub = "warn"
 

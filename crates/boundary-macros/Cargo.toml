@@ -1,6 +1,6 @@
 [package]
 name = "boundary-macros"
-description = "Optional derives for the boundary-core Rust library"
+description = "Optional derives for the boundary Rust library"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,7 +17,7 @@ quote.workspace = true
 syn.workspace = true
 
 [dev-dependencies]
-boundary-core.workspace = true
+boundary.workspace = true
 trybuild.workspace = true
 
 [lints]

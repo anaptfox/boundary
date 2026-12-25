@@ -82,19 +82,21 @@ awaited. The document workspace does not enable Cache Components, so Next runs
 unpatched; rerun its native action proof under `just e2e` after a Next change.
 
 Use the Node version in `.node-version` and pnpm version in `package.json`.
-CI installs the frozen pnpm graph and checks the whole Rust workspace at the
-runtime minimum, with a separate pure-library MSRV job. Local Rust follows
+CI installs the frozen pnpm graph and checks the Rust workspace at its minimum
+version. Local Rust follows
 `rust-toolchain.toml`. Report a failed prerequisite
 or unavailable runtime as a blocked check, not a passed tier.
 
 ## Rust contract
 
-Rust uses edition 2024. `boundary-core` and `boundary-macros` retain MSRV 1.88;
-composition and binary crates use the higher runtime floor recorded in
-`config/rust-crate-tiers.json`. Verify each tier at its declared minimum. Library code
-forbids unsafe code, unwrap/expect, and panic. Keep public modules deep, types
-validated at construction, and transports/frameworks out of `boundary-core`.
-`just rust-gate` rejects common server/runtime dependencies and production Rust
+Rust uses edition 2024 with one minimum version, 1.98. `crates/boundary` is the
+only public crate; `boundary-macros` exists because Rust requires derives to live
+apart. The crate root holds the portable laws and no runtime or transport. Optional
+modules (`telemetry`, `reach`, `bus`, `mcp`, `plugin`, `ffi`) each sit behind a
+feature of the same name. `config/rust-architecture.json` records which may use each
+other and which features may pull in a runtime; change it deliberately. Library code
+forbids unwrap/expect and panic. Keep public modules deep and types validated at
+construction. `just rust-gate` enforces the module rules and rejects production Rust
 source files over 500 lines.
 
 ## TypeScript contract
@@ -132,6 +134,7 @@ registry publishing are deferred. Never add an npm token or run a real
 
 ## Native C ABI exception
 
-`boundary-ffi` alone may use unsafe code for C ABI exports and pointer/length
+`boundary::ffi` alone may use unsafe code, for C ABI exports and pointer/length
 conversion. Its safety contracts belong in the public header and each unsafe
-operation. Core and other Rust libraries continue to forbid unsafe code.
+operation. The crate denies unsafe code everywhere else and forbids it when the
+`ffi` feature is off.

@@ -19,7 +19,7 @@
  * signs.
  *
  * This is a from-scratch TypeScript port of the algorithm in
- * `crates/boundary-reach/src/record.rs`. It must produce byte-identical
+ * `crates/boundary/src/reach/record.rs`. It must produce byte-identical
  * digests for the same input; the shared conformance vector is the check,
  * not this comment.
  */

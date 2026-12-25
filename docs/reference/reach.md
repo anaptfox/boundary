@@ -53,7 +53,7 @@ This is not authentication against a determined local attacker, who can still
 race the real application to a port. It removes the free case: squatting now
 means serving a valid manifest for a Binding you do not have.
 
-The TypeScript client is `@foxworth/boundary/bus`. The Rust client is `boundary_bus`.
+The TypeScript client is `@foxworth/boundary/bus`. The Rust client is `boundary::bus`.
 
 ## Discover and select an interaction
 
@@ -86,7 +86,7 @@ refusal proves dispatch never began, including admission failures on 401,
 
 Version 1 Handoff HTTP framing is specified in
 [section 6](../spec/06-http-framing.md). `boundary call` speaks `http://` and
-`https://`. HTTPS is TLS in `boundary-reach`; it is never a silent downgrade
+`https://`. HTTPS is TLS in `boundary::reach`; it is never a silent downgrade
 to plaintext. Response bodies, chunk sizes, and lengthless streams above 8 MiB
 are refused before a buffer of the claimed size is allocated, and header lines
 above 16 KiB are refused too.

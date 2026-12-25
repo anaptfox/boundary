@@ -145,7 +145,7 @@ export async function proposeDraft(
  * self-consistent Draft filed under someone else's digest verifies perfectly
  * well. Both are faults rather than declared errors, and mirror
  * `DraftFault::InvalidDraft` and `DraftFault::DraftSubstituted` in
- * `crates/boundary-core/src/lifecycle/drafts.rs`.
+ * `crates/boundary/src/lifecycle/drafts.rs`.
  */
 async function requireDraft(
   store: DraftStore,

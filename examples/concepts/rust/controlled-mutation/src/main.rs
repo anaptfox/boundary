@@ -2,13 +2,13 @@
 
 use std::error::Error;
 
-use boundary_core::control::{
+use boundary::control::{
     Actor, AllowAll, ApplyFailure, ApplyPermit, ApplyResult, ApprovalDecision, ControlFault,
     ControlInteractionRef, ControlOutcome, ControlledEffect, ControlledHandler, DeterministicIds,
     DurationMillis, InMemoryControlStore, InteractionIdempotencyKey, ManualClock, NormalizedInput,
     ReconcileContext, Reconciliation, Verification,
 };
-use boundary_core::{Interaction, Program};
+use boundary::{Interaction, Program};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

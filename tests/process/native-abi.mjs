@@ -13,9 +13,9 @@ const system = process.platform;
 if (system !== 'darwin' && system !== 'linux') throw new Error(`blocked: native ABI proof does not yet support ${system}`);
 const cc = process.env.CC || 'cc';
 const cxx = process.env.CXX || 'c++';
-const library = system === 'darwin' ? 'libboundary_ffi.dylib' : 'libboundary_ffi.so';
-const archive = 'libboundary_ffi.a';
-for (const file of [path.join(target, library), path.join(target, archive), path.join(root, 'crates/boundary-ffi/include/boundary.h')]) {
+const library = system === 'darwin' ? 'libboundary.dylib' : 'libboundary.so';
+const archive = 'libboundary.a';
+for (const file of [path.join(target, library), path.join(target, archive), path.join(root, 'crates/boundary/include/boundary.h')]) {
   if (!existsSync(file)) throw new Error(`blocked: ${file} missing; run just native-abi-build`);
 }
 const temp = mkdtempSync(path.join(tmpdir(), 'boundary-native-abi-'));
@@ -26,7 +26,7 @@ const run = (cmd, args, options = {}) => execFileSync(cmd, args, { stdio: 'inher
 try {
   for (const directory of ['include', 'lib', 'bin', 'src']) mkdirSync(path.join(prefix, directory), { recursive: true });
   for (const [src, dest] of [
-    [path.join(root, 'crates/boundary-ffi/include/boundary.h'), 'include/boundary.h'],
+    [path.join(root, 'crates/boundary/include/boundary.h'), 'include/boundary.h'],
     [path.join(target, library), `lib/${library}`],
     [path.join(target, archive), `lib/${archive}`],
     [path.join(root, 'examples/concepts/c/native-host.c'), 'src/native-host.c'],
@@ -51,8 +51,8 @@ try {
   }
   const common = ['-Wall', '-Wextra', '-Werror', '-I', path.join(prefix, 'include')];
   const rpath = system === 'darwin' ? '@loader_path/../lib' : '$ORIGIN/../lib';
-  run(cc, ['-std=c11', ...common, path.join(prefix, 'src/native-host.c'), '-L', path.join(prefix, 'lib'), '-lboundary_ffi', `-Wl,-rpath,${rpath}`, '-o', path.join(prefix, 'bin/dynamic-host')]);
-  run(cxx, ['-std=c++17', ...common, path.join(prefix, 'src/header-cxx.cpp'), '-L', path.join(prefix, 'lib'), '-lboundary_ffi', `-Wl,-rpath,${rpath}`, '-o', path.join(prefix, 'bin/cxx-host')]);
+  run(cc, ['-std=c11', ...common, path.join(prefix, 'src/native-host.c'), '-L', path.join(prefix, 'lib'), '-lboundary', `-Wl,-rpath,${rpath}`, '-o', path.join(prefix, 'bin/dynamic-host')]);
+  run(cxx, ['-std=c++17', ...common, path.join(prefix, 'src/header-cxx.cpp'), '-L', path.join(prefix, 'lib'), '-lboundary', `-Wl,-rpath,${rpath}`, '-o', path.join(prefix, 'bin/cxx-host')]);
   if (system === 'darwin') {
     for (const name of ['dynamic-host', 'cxx-host']) {
       const dependencies = execFileSync('otool', ['-L', path.join(prefix, 'bin', name)], { encoding: 'utf8' });
@@ -73,7 +73,7 @@ try {
   const env = { ...process.env };
   delete env.DYLD_LIBRARY_PATH; delete env.DYLD_FALLBACK_LIBRARY_PATH; delete env.LD_LIBRARY_PATH; delete env.LD_PRELOAD;
   for (const executable of ['dynamic-host', 'cxx-host', 'static-host']) run(path.join(moved, 'bin', executable), [], { cwd: temp, env });
-  const sanitizer = spawnSync(cc, ['-std=c11', ...common.map(arg => arg === path.join(prefix, 'include') ? path.join(moved, 'include') : arg), '-fsanitize=address,undefined', '-fno-omit-frame-pointer', path.join(moved, 'src/native-host.c'), '-L', path.join(moved, 'lib'), '-lboundary_ffi', `-Wl,-rpath,${rpath}`, '-o', path.join(moved, 'bin/sanitized-host')], { encoding: 'utf8', timeout: 120_000 });
+  const sanitizer = spawnSync(cc, ['-std=c11', ...common.map(arg => arg === path.join(prefix, 'include') ? path.join(moved, 'include') : arg), '-fsanitize=address,undefined', '-fno-omit-frame-pointer', path.join(moved, 'src/native-host.c'), '-L', path.join(moved, 'lib'), '-lboundary', `-Wl,-rpath,${rpath}`, '-o', path.join(moved, 'bin/sanitized-host')], { encoding: 'utf8', timeout: 120_000 });
   if (sanitizer.error) throw sanitizer.error;
   if (sanitizer.status !== 0) throw new Error(`blocked: C compiler could not build ASan/UBSan consumer: ${sanitizer.stderr}`);
   run(path.join(moved, 'bin/sanitized-host'), [], { cwd: temp, env });

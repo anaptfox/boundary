@@ -56,11 +56,15 @@ rust-format-check:
 rust-compile:
     cargo check --workspace --all-targets --all-features --locked
 
-# The Reach client alone, so features unified from test dependencies cannot mask its compile failures
-rust-reach-client-compile:
-    cargo check -p boundary-reach --lib --features client --locked
+# Each optional module alone, so a feature another one turns on cannot mask a compile failure
+rust-features-compile:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for feature in telemetry reach reach-client bus mcp plugin ffi; do
+      cargo check -p boundary --lib --no-default-features --features "$feature" --locked
+    done
 
-# Rust default-feature tests plus the optional Control lifecycle
+# The crate as a host gets it with no features chosen
 rust-test-default:
     cargo test --workspace
 
@@ -68,28 +72,26 @@ rust-test-default:
 rust-clippy:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-# Rust all-feature tests
+# Every module: the main Rust test run
 rust-test-all-features:
     cargo test --workspace --all-features
 
 # Core Rust laws without Schemars or derive conveniences
 rust-test-no-default:
-    cargo test -p boundary-core --no-default-features
+    cargo test -p boundary --no-default-features
 
-# Rust crate tiers, dependency direction, per-tier MSRV, and module size limit
+# Rust module direction, per-feature dependencies, unsafe code, MSRV, and module size limit
 rust-architecture:
     node ./scripts/check/rust-architecture.mjs
 
-# Verify the declared MSRV of the published pure tier only. Composition crates
-# embed a WebAssembly runtime and sockets and declare their own higher floor;
 # Warning-denied Rust documentation
 rust-docs:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 
-# Verify the declared Rust 1.88 MSRV (opt-in; rustup may install it)
+# Verify the declared Rust 1.98 MSRV (opt-in; rustup may install it)
 rust-msrv:
-    cargo +1.88.0 test -p boundary-core -p boundary-macros --all-features
-    cargo +1.88.0 clippy -p boundary-core -p boundary-macros --all-targets --all-features -- -D warnings
+    cargo +1.98.0 test -p boundary -p boundary-macros --all-features
+    cargo +1.98.0 clippy -p boundary -p boundary-macros --all-targets --all-features -- -D warnings
 
 # =============================================================================
 # WebAssembly component toolchain
@@ -97,8 +99,8 @@ rust-msrv:
 
 # The pure core must keep compiling for both WebAssembly targets unchanged.
 wasm-core-targets:
-    cargo check -p boundary-core --features derive --target wasm32-unknown-unknown
-    cargo check -p boundary-core --features derive --target wasm32-wasip1
+    cargo check -p boundary --features derive --target wasm32-unknown-unknown
+    cargo check -p boundary --features derive --target wasm32-wasip1
     @echo "✓ core compiles for wasm32-unknown-unknown and wasm32-wasip1"
 
 # Report the pinned component toolchain and whether each tool is present
@@ -207,9 +209,9 @@ vectors-verify:
     set -euo pipefail
     status=0
     check() {
-      local package="$1" example="$2" vector="$3"
+      local feature="$1" example="$2" vector="$3"
       local emitted
-      emitted=$(cargo run -q -p "$package" --example "$example")
+      emitted=$(cargo run -q -p boundary --features "$feature" --example "$example")
       if ! node -e '
         const fs = require("node:fs");
         // Compare by value, not by key order: a vector is pretty-printed for
@@ -235,9 +237,9 @@ vectors-verify:
         status=1
       fi
     }
-    check boundary-plugin emit-vector-cases wasm-projection.json
-    check boundary-reach emit-reach-cases reach.json
-    check boundary-core emit-draft-cases draft.json
+    check plugin emit-vector-cases wasm-projection.json
+    check reach emit-reach-cases reach.json
+    check schemars emit-draft-cases draft.json
     if [ "$status" -ne 0 ]; then
       echo "a generator drifted from its reviewed vector; reconcile deliberately"
       exit 1
@@ -250,19 +252,19 @@ vectors-verify:
 
 # Build the boundary command
 boundary-build:
-    cargo build -p boundary-cli
+    cargo build -p boundary --bin boundary --features cli
     @echo "✓ built target/debug/boundary — try: ./target/debug/boundary --help"
 
 # Rust-only cumulative ladder
-rust-quick: rust-format-check rust-compile rust-reach-client-compile
+rust-quick: rust-format-check rust-compile rust-features-compile
     @echo "✓ rust quick"
 
-# Rust L2: format, compile, and the default-feature test suite
-rust-check: rust-quick rust-test-default
+# Rust L2: format, compile, and the tests of every module
+rust-check: rust-quick rust-test-all-features
     @echo "✓ rust check"
 
-# Rust L3: adds strict lint, every feature combination, and the tier rules
-rust-gate: rust-check rust-clippy rust-test-all-features rust-test-no-default rust-architecture
+# Rust L3: adds strict lint, the smaller feature sets, and the module rules
+rust-gate: rust-check rust-clippy rust-test-default rust-test-no-default rust-architecture
     @echo "✓ rust gate"
 
 # Rust L4: adds warning-denied documentation
@@ -330,7 +332,7 @@ test-transports:
     pnpm test:transports
 
 # Localhost transport acceptance (requires loopback sockets)
-test-live: framework-live test-transports
+test-live: boundary-build framework-live test-transports
     @echo "✓ transports over real loopback sockets"
 
 # Opt-in local timings. Not a gate, not a published claim.
@@ -347,19 +349,20 @@ bench-guests label="run" rounds="2":
 
 # Test-only TypeScript caller and native Rust host over framed stdio
 rust-mcp-modern-smoke:
-    cargo build -p boundary-mcp --example protocol_fixture
+    cargo build -p boundary --features mcp --example protocol_fixture
     node ./tests/process/rust-mcp-modern.mjs
 
 # Build the standalone native C ABI library (shared and static).
 native-abi-build:
-    cargo build -p boundary-ffi
+    cargo rustc -p boundary --lib --features ffi --crate-type staticlib
+    cargo rustc -p boundary --lib --features ffi --crate-type cdylib -- {{ if os() == "macos" { "-C link-arg=-Wl,-install_name,@rpath/libboundary.dylib" } else { "" } }}
 
 # Stage and relocate the public header and libraries; run native C/C++ consumers.
 native-abi-smoke: native-abi-build
     node ./tests/process/native-abi.mjs
 
 test-cross-language:
-    cargo build -p boundary-core --example cross_language_todo --features derive
+    cargo build -p boundary --example cross_language_todo --features derive
     node ./tests/typescript/cross-language/generate.mjs
     pnpm exec vitest run --config config/vitest.cross-language.config.ts
 

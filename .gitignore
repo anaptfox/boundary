@@ -11,8 +11,8 @@ playwright-report/
 test-results/
 
 # packed artifacts (also land under publish/)
-boundary-core-*.tgz
-boundary-core-*.tgz.receipt.json
+boundary-*.tgz
+boundary-*.tgz.receipt.json
 
 # fixtures
 **/.next/

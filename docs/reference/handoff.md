@@ -271,7 +271,7 @@ Neither adapter retries the interaction.
 
 ## Native Rust Handoff surface
 
-The `boundary_core::lifecycle` module implements the same boundary without loading
+The `boundary::lifecycle` module implements the same boundary without loading
 TypeScript:
 
 ```rust

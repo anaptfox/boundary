@@ -11,36 +11,46 @@ interface. It does not embed TypeScript, and TypeScript does not load the Rust
 crates. The crates are unpublished (`publish = false`) until a separate release
 decision and acceptance gate.
 
-## Crates
+## One crate
 
-| Crate | Job | Tier | Min Rust | TypeScript counterpart |
-| --- | --- | --- | --- | --- |
-| [`boundary-core`](../../crates/boundary-core/README.md) | Interactions, Program contracts, Projection, Installation, Binding, Handoff, Control, observations | pure | 1.88 | `@foxworth/boundary`, `/program`, `/handoff`, `/control`, `/observations`, `/drafts` |
-| [`boundary-macros`](../../crates/boundary-macros/README.md) | `#[derive(Interaction)]` and `#[derive(Fault)]`, behind the `derive` feature of `boundary-core` | pure | 1.88 | `defineInteraction` from `@foxworth/boundary` |
-| `boundary-telemetry` | Pure bounded telemetry aggregation and completeness-bounded debt reports | pure | 1.88 | `@foxworth/boundary/telemetry` |
-| [`boundary-cli`](../../crates/boundary-cli/README.md) | The `boundary` command: local bus and interaction discovery | binary | 1.98 | none (`/bus` and `@foxworth/boundary/harness/mcp` are the library counterparts) |
-| [`boundary-ffi`](../../crates/boundary-ffi/README.md) | Synchronous C ABI over the checked lifecycle | composition | 1.98 | none (Rust and C only) |
-| [`boundary-bus`](../../crates/boundary-bus/README.md) | Per-user local bus that resolves Reach records | composition | 1.98 | `@foxworth/boundary/bus` |
-| [`boundary-reach`](../../crates/boundary-reach/README.md) | Reach records, HTTP framing, and the blocking client (`client` feature) | composition | 1.98 | `@foxworth/boundary/reach`, `/http` |
-| [`boundary-mcp`](../../crates/boundary-mcp/README.md) | Model Context Protocol server over reachable interactions | composition | 1.98 | `@foxworth/boundary/harness/mcp` |
-| [`boundary-plugin`](../../crates/boundary-plugin/README.md) | WASM guest realizations run by wasmtime | composition | 1.98 | `@foxworth/sigil-component` |
+`boundary` is the whole native implementation. Its root needs no runtime or
+transport. Each optional module sits behind a feature of the same name, so a host
+compiles only what it asks for.
 
-The tiers and minimum versions come from
-[`config/rust-crate-tiers.json`](../../config/rust-crate-tiers.json). Pure crates
-must not depend on runtimes, transports, or frameworks. Composition crates may
-depend on the pure tier, and the binary crate only wires composition crates
-together. The two example crates are executable proofs with no MSRV promise.
+| Feature | Adds | TypeScript counterpart |
+| --- | --- | --- |
+| none | Interactions, Program contracts, Projection, Installation, Binding, Handoff, Control, observations, plans ([README](../../crates/boundary/README.md)) | `@foxworth/boundary`, `/program`, `/handoff`, `/control`, `/observations`, `/drafts`, `/plan` |
+| `schemars` (default) | The Schemars codec | schema adapters |
+| `derive` | [`#[derive(Interaction)]` and `#[derive(Fault)]`](../../crates/boundary-macros/README.md) | `defineInteraction` from `@foxworth/boundary` |
+| `telemetry` | `boundary::telemetry`: bounded outcome counts and debt reports | `@foxworth/boundary/telemetry` |
+| `reach` | [`boundary::reach`](../../crates/boundary/docs/reach.md): Reach records and HTTP framing | `@foxworth/boundary/reach`, `/http` |
+| `reach-client` | The blocking HTTP, TLS and Unix-socket client in `boundary::reach` | `@foxworth/boundary/client` |
+| `bus` | [`boundary::bus`](../../crates/boundary/docs/bus.md): per-user local bus that resolves Reach records | `@foxworth/boundary/bus` |
+| `mcp` | [`boundary::mcp`](../../crates/boundary/docs/mcp.md): Model Context Protocol server over reachable interactions | `@foxworth/boundary/harness/mcp` |
+| `plugin` | [`boundary::plugin`](../../crates/boundary/docs/plugin.md): WASM guest realizations run by wasmtime | `@foxworth/sigil-component` |
+| `plugin-parallel` | Multithreaded guest compilation | none |
+| `ffi` | [`boundary::ffi`](../../crates/boundary/docs/ffi.md): synchronous C ABI over the checked lifecycle | none (Rust and C only) |
+| `cli` | The [`boundary` command](../../crates/boundary/docs/cli.md): local bus and interaction discovery | none |
+| `test-util` | In-memory Control fakes and contract checks | `@foxworth/boundary/testing` |
+
+`boundary-macros` is a second package only because Rust requires derive macros to
+live in their own crate. Never depend on it directly.
+
+Every feature needs Rust 1.98.
+[`config/rust-architecture.json`](../../config/rust-architecture.json) records
+which modules may use each other and which features may pull in a runtime.
+`just rust-architecture` enforces it.
 
 ## Start here
 
-Depend on a crate by path from a checkout. Crates are not on crates.io. A git
+Depend on `boundary` by path from a checkout. It is not on crates.io. A git
 source (`git = "https://github.com/anaptfox/boundary"`) follows the same Cargo
 form but is not exercised by this repository's checks. Enable `derive` for the
 `#[derive(Interaction)]` and `#[derive(Fault)]` macros:
 
 ```toml
 [dependencies]
-boundary-core = { path = "/path/to/boundary/crates/boundary-core", features = ["derive"] }
+boundary = { path = "/path/to/boundary/crates/boundary", features = ["derive"] }
 ```
 
 Run the native Todo host from the repository root:
@@ -54,30 +64,30 @@ Its [README](../../examples/concepts/rust/todo/README.md) walks through the code
 ## Where things live
 
 Public paths are what a Rust host imports. Source paths are under
-`crates/boundary-core/src/` unless a row says otherwise.
+`crates/boundary/src/`.
 
 | Capability | Public path | Source |
 | --- | --- | --- |
-| Interaction, footprints, `Handler` | `boundary_core::{Interaction, Handler, ReadOnly, ChangesState}` | `interaction.rs` |
-| Wire codecs, portable faults | `boundary_core::{WireCodec, JsonCodec, PortableFault, NoError}` | `codec.rs` |
-| Program, contracts, digests, changes | `boundary_core::{Program, InteractionContract, ContractDigest, contract_changes, contract_compatibility}` | `program.rs`, `program/` |
-| Draft (inert proposal) | `boundary_core::Draft`, `boundary_core::lifecycle::{propose, accept, reject}` | `program/draft.rs`, `lifecycle/drafts.rs` |
-| Compiled interaction | `boundary_core::lifecycle::{compile_interaction, CompiledInteraction}` | `lifecycle/compiled.rs` |
-| Projection | `boundary_core::lifecycle::{project, select, Projection, ProjectionHandle}` | `lifecycle/projection.rs` |
-| Installation and realizations | `boundary_core::lifecycle::{install, direct_realization, request_realization, dispatch_realization, declared_interaction, observed_read_realization, RealizationId, InstallationId}` | `lifecycle/installation.rs`, `installation/adapter.rs`, `installation/observed.rs`, `installation/native.rs` |
-| Binding and Caller | `boundary_core::lifecycle::{bind, BindResult, Binding, Caller, CallerError, AdmitAll, admit_all, restrict_binding, coordinate_binding}` | `lifecycle/binding.rs`, `lifecycle/binding/` |
-| Presentation | `boundary_core::lifecycle::present_projection` | `lifecycle/presentation.rs` |
-| Invocation observation | `boundary_core::lifecycle::InvocationObservation` | `lifecycle/observation.rs` |
-| Seam facts, taps, and audit sinks | `boundary_core::lifecycle::{SeamTap, AuditSink, AuditWhen, AuditError, SeamFact, OwnedSeamFact, SeamOutcome, OwnedSeamOutcome, SeamIdentityHeader, SeamMissReason, DeclaredEffectClass, TrustTier, MonotonicClock, SystemMonotonicClock, tap_binding, audit_binding}` | `lifecycle/seam.rs`, `lifecycle/binding/seam_hooks.rs` |
-| Handoff and structural bounds | `boundary_core::handoff::{checked_handoff, checked_handoff_with_limits, CheckedHandoff, HandoffTransport, RemoteCaller, HandoffInvocation, HandoffOutcome, HandoffLimits, HandoffBoundsError, guard_raw_wire_bytes, guard_raw_wire_str, guard_untrusted_value, parse_bounded_json}` | `handoff.rs`, `handoff/` |
-| Control | `boundary_core::control::{ControlledHandler, ControlledEffect}` | `control/` |
-| Observed reads | `boundary_core::observations::{SnapshotSource, ObservationSnapshot, ReadEvaluator, ObservedReadOptions, ReadReuse}` | `observations/` |
-| Execution evidence | `boundary_core::evidence` | `evidence.rs` |
-| Reach records | `boundary_reach::{ReachRecord, Transport}` | `crates/boundary-reach/src/record.rs` |
-| HTTP framing and client | `boundary_reach::{resolve, status_for_result}`; `fetch_manifest` and `invoke` need the `client` feature on Unix | `crates/boundary-reach/src/framing.rs`, `client/` |
-| Local bus | `boundary_bus::{BusServer, BusClient}` | `crates/boundary-bus/src/socket.rs` |
-| MCP server | `boundary_mcp::{serve, tools_from_manifest, merge}` | `crates/boundary-mcp/src/` |
-| WASM plugins | `boundary_plugin::{PluginComponent, HostImports, HostFunctions, project_wit}` | `crates/boundary-plugin/src/` |
+| Interaction, footprints, `Handler` | `boundary::{Interaction, Handler, ReadOnly, ChangesState}` | `interaction.rs` |
+| Wire codecs, portable faults | `boundary::{WireCodec, JsonCodec, PortableFault, NoError}` | `codec.rs` |
+| Program, contracts, digests, changes | `boundary::{Program, InteractionContract, ContractDigest, contract_changes, contract_compatibility}` | `program.rs`, `program/` |
+| Draft (inert proposal) | `boundary::Draft`, `boundary::lifecycle::{propose, accept, reject}` | `program/draft.rs`, `lifecycle/drafts.rs` |
+| Compiled interaction | `boundary::lifecycle::{compile_interaction, CompiledInteraction}` | `lifecycle/compiled.rs` |
+| Projection | `boundary::lifecycle::{project, select, Projection, ProjectionHandle}` | `lifecycle/projection.rs` |
+| Installation and realizations | `boundary::lifecycle::{install, direct_realization, request_realization, dispatch_realization, declared_interaction, observed_read_realization, RealizationId, InstallationId}` | `lifecycle/installation.rs`, `installation/adapter.rs`, `installation/observed.rs`, `installation/native.rs` |
+| Binding and Caller | `boundary::lifecycle::{bind, BindResult, Binding, Caller, CallerError, AdmitAll, admit_all, restrict_binding, coordinate_binding}` | `lifecycle/binding.rs`, `lifecycle/binding/` |
+| Presentation | `boundary::lifecycle::present_projection` | `lifecycle/presentation.rs` |
+| Invocation observation | `boundary::lifecycle::InvocationObservation` | `lifecycle/observation.rs` |
+| Seam facts, taps, and audit sinks | `boundary::lifecycle::{SeamTap, AuditSink, AuditWhen, AuditError, SeamFact, OwnedSeamFact, SeamOutcome, OwnedSeamOutcome, SeamIdentityHeader, SeamMissReason, DeclaredEffectClass, TrustTier, MonotonicClock, SystemMonotonicClock, tap_binding, audit_binding}` | `lifecycle/seam.rs`, `lifecycle/binding/seam_hooks.rs` |
+| Handoff and structural bounds | `boundary::handoff::{checked_handoff, checked_handoff_with_limits, CheckedHandoff, HandoffTransport, RemoteCaller, HandoffInvocation, HandoffOutcome, HandoffLimits, HandoffBoundsError, guard_raw_wire_bytes, guard_raw_wire_str, guard_untrusted_value, parse_bounded_json}` | `handoff.rs`, `handoff/` |
+| Control | `boundary::control::{ControlledHandler, ControlledEffect}` | `control/` |
+| Observed reads | `boundary::observations::{SnapshotSource, ObservationSnapshot, ReadEvaluator, ObservedReadOptions, ReadReuse}` | `observations/` |
+| Execution evidence | `boundary::evidence` | `evidence.rs` |
+| Reach records | `boundary::reach::{ReachRecord, Transport}` | `reach/record.rs` |
+| HTTP framing and client | `boundary::reach::{resolve, status_for_result}`; `fetch_manifest` and `invoke` need the `reach-client` feature on Unix | `reach/framing.rs`, `client/` |
+| Local bus | `boundary::bus::{BusServer, BusClient}` | `bus/socket.rs` |
+| MCP server | `boundary::mcp::{serve, tools_from_manifest, merge}` | `mcp/` |
+| WASM plugins | `boundary::plugin::{PluginComponent, HostImports, HostFunctions, project_wit}` | `plugin/` |
 
 ## Shared evidence
 
@@ -88,31 +98,30 @@ vector.
 
 | Vector | Laws it backs | Rust test | TypeScript test |
 | --- | --- | --- | --- |
-| `program.json` | canonical JSON, contract and Program identity | `boundary-core/tests/program_conformance.rs` | `tests/typescript/cross-language-conformance.test.ts` |
-| `contract-compatibility.json` | directional `contractCompatibility` | `boundary-core/tests/program_compatibility.rs` | `tests/typescript/program-compatibility.test.ts` |
-| `host-lifecycle.json` | Projection, atomic Binding, pinned manifest, four certainties | `boundary-core/tests/host_lifecycle_conformance.rs` | `tests/typescript/host-lifecycle-conformance.test.ts` |
-| `host-request.json` | derived digest for a host's own request function | `boundary-core/tests/host_lifecycle_conformance.rs` | `tests/typescript/host-requests.test.ts` |
-| `composition.json` | empty surfaces, observation envelope, presentation digest | `boundary-core/tests/composition.rs` | `tests/typescript/model-composition.test.ts` |
-| `binding-restriction.json` | subset selection, admission order, revocation lineage | `boundary-core/tests/binding_restriction.rs` | `tests/typescript/binding-restriction.test.ts` |
-| `invocation-coordination.json` | invocation coordination | `boundary-core/tests/binding_coordination.rs` | `tests/typescript/native-dispatch.test.ts` |
-| `observed-reads.json` | point and query evidence validation | `boundary-core/tests/observed_reads.rs` | `tests/typescript/observed-reads.test.ts` |
-| `handoff-response.json` | seven response identity fields | `boundary-core/tests/handoff_v1.rs` | `tests/typescript/handoff-response-laws.test.ts` |
-| `draft.json` | Draft proposal identity | `boundary-core/tests/draft_conformance.rs` | `tests/typescript/program-draft.test.ts` |
-| `execution-evidence.json` | causal evidence envelope | `boundary-core/tests/execution_evidence.rs` | `tests/typescript/execution-evidence.test.ts` |
-| `nullable-authoring.json` | normalized nullable schema values | `boundary-core/tests/nullable_authoring.rs` | `tests/typescript/nullable-authoring-conformance.test.ts` |
-| `control-recovery.json` | Control recovery traces: apply suppression | `boundary-core/tests/control_lifecycle.rs` | `tests/typescript/control-durable-crash.test.ts` |
-| `reach.json` | Reach record shape | `boundary-reach/tests/reach_conformance.rs` | `tests/typescript/reach-record.test.ts` |
-| `http-framing.json` | HTTP framing of Handoff | `boundary-reach/tests/http_framing_conformance.rs` | `tests/typescript/http-framing-conformance.test.ts` |
-| `wasm-projection.json` | WIT projection of a Program | `boundary-plugin/tests/wasm_projection_conformance.rs` | Sigil component `tests/typescript/plugin-wit.test.ts` |
-| `wasm-import-subset.json` | bind-time guest import refusal | `boundary-plugin/tests/wasm_import_subset.rs` | Sigil component `tests/typescript/wasm-import-subset.test.ts` |
+| `program.json` | canonical JSON, contract and Program identity | `program_conformance.rs` | `tests/typescript/cross-language-conformance.test.ts` |
+| `contract-compatibility.json` | directional `contractCompatibility` | `program_compatibility.rs` | `tests/typescript/program-compatibility.test.ts` |
+| `host-lifecycle.json` | Projection, atomic Binding, pinned manifest, four certainties | `host_lifecycle_conformance.rs` | `tests/typescript/host-lifecycle-conformance.test.ts` |
+| `host-request.json` | derived digest for a host's own request function | `host_lifecycle_conformance.rs` | `tests/typescript/host-requests.test.ts` |
+| `composition.json` | empty surfaces, observation envelope, presentation digest | `composition.rs` | `tests/typescript/model-composition.test.ts` |
+| `binding-restriction.json` | subset selection, admission order, revocation lineage | `binding_restriction.rs` | `tests/typescript/binding-restriction.test.ts` |
+| `invocation-coordination.json` | invocation coordination | `binding_coordination.rs` | `tests/typescript/native-dispatch.test.ts` |
+| `observed-reads.json` | point and query evidence validation | `observed_reads.rs` | `tests/typescript/observed-reads.test.ts` |
+| `handoff-response.json` | seven response identity fields | `handoff_v1.rs` | `tests/typescript/handoff-response-laws.test.ts` |
+| `draft.json` | Draft proposal identity | `draft_conformance.rs` | `tests/typescript/program-draft.test.ts` |
+| `execution-evidence.json` | causal evidence envelope | `execution_evidence.rs` | `tests/typescript/execution-evidence.test.ts` |
+| `nullable-authoring.json` | normalized nullable schema values | `nullable_authoring.rs` | `tests/typescript/nullable-authoring-conformance.test.ts` |
+| `control-recovery.json` | Control recovery traces: apply suppression | `control_lifecycle.rs` | `tests/typescript/control-durable-crash.test.ts` |
+| `reach.json` | Reach record shape | `reach_conformance.rs` | `tests/typescript/reach-record.test.ts` |
+| `http-framing.json` | HTTP framing of Handoff | `http_framing_conformance.rs` | `tests/typescript/http-framing-conformance.test.ts` |
+| `wasm-projection.json` | WIT projection of a Program | `wasm_projection_conformance.rs` | Sigil component `tests/typescript/plugin-wit.test.ts` |
+| `wasm-import-subset.json` | bind-time guest import refusal | `wasm_import_subset.rs` | Sigil component `tests/typescript/wasm-import-subset.test.ts` |
 
-Paths under `boundary-core/`, `boundary-reach/`, and `boundary-plugin/` are
-relative to `crates/`.
+Rust tests are in `crates/boundary/tests/`.
 
 Control is Rust-only except for recovery traces. `control-recovery.json` covers
 apply suppression on recovery, and both suites read it. Proposals, approvals,
 grants, attempts, and receipts have no shared vector; the Rust checks for them
-live in `boundary-core/tests/control_lifecycle.rs`. The vectors do not establish publication, full feature
+live in `control_lifecycle.rs`. The vectors do not establish publication, full feature
 parity, semantic equivalence, policy quality, or production readiness.
 
 ## Checks
@@ -120,22 +129,21 @@ parity, semantic equivalence, policy quality, or production readiness.
 | Command | Adds |
 | --- | --- |
 | `just rust-quick` | format check and `cargo check` over every target |
-| `just rust-check` | the default-feature test suite |
-| `just rust-gate` | strict clippy, all-feature and no-default-feature tests, and the tier rules (`scripts/check/rust-architecture.mjs`) |
+| `just rust-check` | the tests of every module |
+| `just rust-gate` | strict clippy, default and no-default-feature tests, and the module rules (`scripts/check/rust-architecture.mjs`) |
 | `just rust-ci` | warning-denied `cargo doc` |
 | `just gate` | `rust-gate`, plus `rust-mcp-modern-smoke`, `native-abi-smoke`, and `test-cross-language` |
 | `just ci` | `rust-ci`, plus the rest of the repository ladder |
-| `just bus-test` | `boundary-bus` and `boundary-reach` tests |
-| `just rust-msrv` | opt-in Rust 1.88 check for `boundary-core` and `boundary-macros` |
+| `just rust-msrv` | opt-in check at the Rust 1.98 minimum |
 
 Report a missing toolchain or runtime as a blocked check, not a passed one.
 
 ## C ABI
 
-`boundary-ffi` exposes the checked native lifecycle as a C ABI. It is the only
-crate that may use `unsafe`, for export and pointer conversion. The public
+The `ffi` feature exposes the checked native lifecycle as a C ABI. It is the only
+module that may use `unsafe`, for export and pointer conversion. The public
 header is the hand-written
-[`crates/boundary-ffi/include/boundary.h`](../../crates/boundary-ffi/include/boundary.h).
+[`crates/boundary/include/boundary.h`](../../crates/boundary/include/boundary.h).
 `just native-abi-smoke` checks that every exported `boundary_*` symbol is
 declared in it, and that every declaration is exported. ABI version 1 reports
 capability bits for direct (1) and request (2) modes.
@@ -210,8 +218,8 @@ interactions or modes are not filled with optional handlers or a mutable global
 registry.
 
 Request-mode contributions use `RequestCapability` from
-`boundary_core::lifecycle`. Version 1 Handoff lives in `boundary_core::handoff`. The
-standalone Control model is `boundary_core::control`. It is always compiled, is
+`boundary::lifecycle`. Version 1 Handoff lives in `boundary::handoff`. The
+standalone Control model is `boundary::control`. It is always compiled, is
 not on the crate root, and the lifecycle module neither installs it nor grants it
 authority. A request realization creates public request data; it does not apply
 the interaction.
@@ -260,7 +268,7 @@ Without Control, derive one with
 `RequestIdentity::for_host(save_interaction.descriptor(), &save_request_id, preview_schema)?`.
 TypeScript derives the same digest from the same values. `HostBuilder` delegates to the existing atomic `install` and `bind`
 paths; it does not invent a request realization or share handler state between
-hosts. The focused consumer example is `crates/boundary-core/tests/native_builder.rs`.
+hosts. The focused consumer example is `crates/boundary/tests/native_builder.rs`.
 
 Only the host-held controller can revoke the live Binding; code receiving the
 Binding cannot. Its serializable version 1 manifest pins the
@@ -344,7 +352,7 @@ The portable contract and Program domains remain
 Projection, Installation, and version 1 Binding artifacts.
 
 Rust exposes the complete transport-neutral version 1 Handoff boundary from
-`boundary_core::handoff`:
+`boundary::handoff`:
 
 - `checked_handoff(&binding)` creates a server boundary over one exact live
   Binding. `invoke(invocation, &context)` validates every Binding,
@@ -396,7 +404,7 @@ Changing executable behavior requires fresh host identity in both implementation
 
 ### Zero-payload `SeamTap`, sovereign `AuditSink`, and `SeamFact`
 
-`boundary_core::lifecycle` provides the native Rust seam telemetry and audit
+`boundary::lifecycle` provides the native Rust seam telemetry and audit
 surface without changing portable Binding identity:
 
 ```rust

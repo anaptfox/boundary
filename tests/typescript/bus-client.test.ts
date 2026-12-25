@@ -1,7 +1,7 @@
 /**
  * TypeScript bus client against a live Unix socket.
  *
- * The mock server speaks the same line protocol as boundary-bus so the
+ * The mock server speaks the same line protocol as `boundary::bus` so the
  * client is proven at the socket, not against an in-memory double of itself.
  */
 import { createServer, type Server } from "node:net";

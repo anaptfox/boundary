@@ -6,7 +6,7 @@
  * precisely to cross a boundary.
  *
  * This is a from-scratch TypeScript port of the algorithm in
- * `crates/boundary-reach/src/record.rs`. It must sort and validate
+ * `crates/boundary/src/reach/record.rs`. It must sort and validate
  * byte-identically to the Rust implementation; the shared conformance vector
  * is the check, not this comment.
  */

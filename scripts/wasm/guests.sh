@@ -40,7 +40,7 @@ run_zig() {
   command -v wasm-tools >/dev/null || block zig "the Zig guest requires wasm-tools on PATH"
   ( cd examples/guests/thumbnail/zig && zig build )
   wasm-tools validate --features component-model examples/guests/thumbnail/zig/zig-out/thumbnail.component.wasm
-  cargo test -p boundary-plugin --test zig_guest_end_to_end -- --ignored
+  cargo test -p boundary --features plugin-parallel --test zig_guest_end_to_end -- --ignored
   pass zig "zig guest component built and executed"
 }
 
@@ -50,7 +50,7 @@ run_rust() {
   ( cd examples/guests/thumbnail/rust && cargo component build --release --target wasm32-unknown-unknown )
   wasm-tools validate --features component-model \
     examples/guests/thumbnail/rust/target/wasm32-unknown-unknown/release/boundary_thumbnail_guest.wasm
-  cargo test -p boundary-plugin --test rust_guest_end_to_end --test plugin_binding -- --ignored
+  cargo test -p boundary --features plugin-parallel --test rust_guest_end_to_end --test plugin_binding -- --ignored
   pass rust "rust guest component built and executed"
 }
 
@@ -82,7 +82,7 @@ run_js() {
   fi
   wasm-tools validate --features component-model examples/guests/thumbnail/javascript/thumbnail.component.wasm
   cache_record js "$key" "$tool_identity"
-  cargo test -p boundary-plugin --test js_guest_end_to_end -- --ignored --test-threads=1
+  cargo test -p boundary --features plugin-parallel --test js_guest_end_to_end -- --ignored --test-threads=1
   pass js "javascript guest component built and executed"
 }
 
@@ -105,7 +105,7 @@ run_python() {
   fi
   wasm-tools validate --features component-model examples/guests/thumbnail/python/thumbnail.component.wasm
   cache_record python "$key" "$tool_identity"
-  cargo test -p boundary-plugin --test python_guest_end_to_end -- --ignored --test-threads=1
+  cargo test -p boundary --features plugin-parallel --test python_guest_end_to_end -- --ignored --test-threads=1
   pass python "python guest component built and executed"
 }
 
@@ -132,7 +132,7 @@ run_go() {
   fi
   wasm-tools validate --features component-model examples/guests/thumbnail/go/thumbnail.component.wasm
   cache_record go "$key" "$tool_identity"
-  cargo test -p boundary-plugin --test go_guest_end_to_end -- --ignored
+  cargo test -p boundary --features plugin-parallel --test go_guest_end_to_end -- --ignored
   pass go "go guest component built and executed"
 }
 

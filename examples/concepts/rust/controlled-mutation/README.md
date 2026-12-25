@@ -18,10 +18,10 @@ It prints `completed:` with attempt, receipt, and apply counts. The program asse
 
 ## Test-only parts
 
-The example enables the `test-util` feature of `boundary-core`. That provides `InMemoryControlStore`, `ManualClock`, and `DeterministicIds`. They are for tests and demos, not a production journal or clock. A real host supplies its own `ExecutionJournal`, `AuthorityStore`, and `Clock`.
+The example enables the `test-util` feature of `boundary`. That provides `InMemoryControlStore`, `ManualClock`, and `DeterministicIds`. They are for tests and demos, not a production journal or clock. A real host supplies its own `ExecutionJournal`, `AuthorityStore`, and `Clock`.
 
 ## Related
 
 - [Rust lifecycle and conformance](../../../../docs/reference/rust.md), in the Control section
-- [`boundary-core`](../../../../crates/boundary-core/README.md)
+- [`boundary`](../../../../crates/boundary/README.md)
 - The TypeScript durable Control concept, [`control-durable`](../../typescript/control-durable/README.md)

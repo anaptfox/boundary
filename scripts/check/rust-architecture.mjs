@@ -1,191 +1,129 @@
 #!/usr/bin/env node
-// Rust architectural boundaries.
+// Rust architectural boundaries inside the one `boundary` crate.
 //
-// Replaces an inline shell check that banned runtime dependencies across every
-// crate under `crates/`. That was correct while every crate was a published
-// library law. The composition crates deliberately embed a WebAssembly runtime,
-// sockets, and an HTTP transport, so the ban now applies per tier and the tier
-// list is reviewed data in config/rust-crate-tiers.json.
+// Separate crates used to enforce these by construction. Modules do not, so
+// this check reads the reviewed rules in config/rust-architecture.json.
 //
 // Invariants:
-//   1. Every workspace member appears in exactly one tier.
-//   2. A tier's banned dependencies are absent from its members.
-//   3. Dependency direction follows the tier's `mayDependOn`. The pure tier
-//      never depends on a crate that embeds a runtime.
-//   4. A tier with a declared MSRV has members that inherit it.
+//   1. The workspace holds exactly the listed crates, all on one MSRV.
+//   2. Core never names an optional module, and an optional module names only
+//      the ones it may use. Each is compiled behind its own feature.
+//   3. Runtime and transport crates appear only under the features that may
+//      hold them, by Cargo's own resolved graph.
+//   4. Unsafe code is allowed in one module, and forbidden when it is off.
 //   5. No production source file exceeds the line limit.
 //   6. No production source file re-exports with `pub use …::*`: every public
 //      name is listed where it is exported, so a submodule cannot widen the API.
 //   7. The Rust workspace version equals the npm package version: one release family.
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const tiersPath = join(root, "config", "rust-crate-tiers.json");
-const config = JSON.parse(readFileSync(tiersPath, "utf8"));
+const configPath = join(root, "config", "rust-architecture.json");
+const config = JSON.parse(readFileSync(configPath, "utf8"));
+const rules = (section) => Object.fromEntries(Object.entries(section).filter(([key]) => key !== "$comment"));
+const modules = rules(config.modules);
+const runtimeDependencies = rules(config.runtimeDependencies);
 const failures = [];
+const cargo = (...args) => execFileSync("cargo", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 
-/** Minimal TOML reads for the exact fields this check needs. */
-function packageName(toml) {
-  return toml.match(/^\s*name\s*=\s*"([^"]+)"/m)?.[1] ?? null;
+// 1. Workspace members and MSRV.
+const metadata = JSON.parse(cargo("metadata", "--no-deps", "--format-version", "1", "--locked"));
+const expected = new Set([...config.crates, ...config.examples]);
+for (const { name, rust_version: rustVersion } of metadata.packages) {
+  if (!expected.delete(name)) failures.push(`${name}: not listed in config/rust-architecture.json`);
+  if (rustVersion !== config.rustVersion) failures.push(`${name}: rust-version is ${rustVersion}, expected ${config.rustVersion}`);
 }
+for (const name of expected) failures.push(`${name}: listed but absent from the workspace`);
 
-function declaresWorkspaceRustVersion(toml) {
-  return /^\s*rust-version\s*\.\s*workspace\s*=\s*true/m.test(toml);
-}
-
-function explicitRustVersion(toml) {
-  return toml.match(/^\s*rust-version\s*=\s*"([^"]+)"/m)?.[1] ?? null;
-}
-
-/** Dependency table entries, ignoring `[workspace.dependencies]` in the root. */
-function dependencyNames(toml) {
-  const names = new Set();
-  const sections = toml.split(/^\[/m);
-  for (const section of sections) {
-    if (!/^(dependencies|dev-dependencies|build-dependencies|target\.[^\]]*\.dependencies)\]/.test(section)) {
-      continue;
-    }
-    const body = section.slice(section.indexOf("]") + 1);
-    for (const line of body.split("\n")) {
-      const match = line.match(/^\s*([A-Za-z0-9_-]+)\s*[=.]/);
-      if (match) names.add(match[1]);
-    }
-  }
-  return names;
-}
-
-function workspaceMembers() {
-  const toml = readFileSync(join(root, "Cargo.toml"), "utf8");
-  const block = toml.match(/members\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? "";
-  return [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-}
-
-const tierOf = new Map();
-for (const [tier, spec] of Object.entries(config.tiers)) {
-  for (const member of spec.members) {
-    if (tierOf.has(member)) {
-      failures.push(`${member}: listed in both ${tierOf.get(member)} and ${tier}`);
-    }
-    tierOf.set(member, tier);
-  }
-}
-
-const crates = new Map();
-for (const memberPath of workspaceMembers()) {
-  const manifestPath = join(root, memberPath, "Cargo.toml");
-  const toml = readFileSync(manifestPath, "utf8");
-  const name = packageName(toml);
-  if (!name) {
-    failures.push(`${memberPath}: no package name`);
-    continue;
-  }
-  crates.set(name, { memberPath, toml, deps: dependencyNames(toml) });
-}
-
-// 1. Every member is classified, and every classification is a real member.
-for (const name of crates.keys()) {
-  if (!tierOf.has(name)) {
-    failures.push(
-      `${name}: not classified in config/rust-crate-tiers.json. Add it to a tier before adding it to the workspace.`,
-    );
-  }
-}
-for (const name of tierOf.keys()) {
-  if (!crates.has(name)) {
-    failures.push(`${name}: classified in a tier but absent from the workspace members`);
-  }
-}
-
-for (const [name, crate] of crates) {
-  const tier = tierOf.get(name);
-  if (!tier) continue;
-  const spec = config.tiers[tier];
-
-  // 2. Banned dependencies for this tier.
-  for (const banned of spec.bannedDependencies) {
-    if (crate.deps.has(banned)) {
-      failures.push(`${name} (${tier}): forbidden dependency "${banned}"`);
-    }
-  }
-
-  // 3. Dependency direction between tiers.
-  for (const dep of crate.deps) {
-    const depTier = tierOf.get(dep);
-    if (!depTier) continue;
-    if (!spec.mayDependOn.includes(depTier)) {
-      failures.push(`${name} (${tier}): may not depend on ${dep} (${depTier})`);
-    }
-  }
-
-  // 4. MSRV inheritance. The pure tier inherits the workspace value; any tier
-  //    with a different declared MSRV must say so explicitly in its manifest.
-  if (spec.rustVersion) {
-    const explicit = explicitRustVersion(crate.toml);
-    const inherits = declaresWorkspaceRustVersion(crate.toml);
-    const workspaceRust = config.tiers.pure.rustVersion;
-    if (spec.rustVersion === workspaceRust) {
-      if (!inherits && explicit !== workspaceRust) {
-        failures.push(`${name} (${tier}): must declare rust-version.workspace = true`);
-      }
-    } else if (explicit !== spec.rustVersion) {
-      failures.push(
-        `${name} (${tier}): must declare rust-version = "${spec.rustVersion}", found ${explicit ?? "workspace inheritance"}`,
-      );
-    }
-  }
-}
-
-// 5. Deep-module size limit across production sources.
 function sourceFiles(dir) {
-  const out = [];
-  for (const entry of readdirSync(dir)) {
-    const full = join(dir, entry);
-    if (statSync(full).isDirectory()) {
-      if (entry === "target") continue;
-      out.push(...sourceFiles(full));
-    } else if (entry.endsWith(".rs")) {
-      out.push(full);
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) return sourceFiles(full);
+    return entry.name.endsWith(".rs") ? [full] : [];
+  });
+}
+
+const crateRoot = join(root, "crates", "boundary", "src");
+const lib = readFileSync(join(crateRoot, "lib.rs"), "utf8");
+const names = Object.keys(modules);
+/** Source without line comments, so prose and doc links are not dependencies. */
+const code = (source) => source.replace(/\/\/.*$/gmu, "");
+
+// 2. Module direction.
+for (const name of names) {
+  if (!new RegExp(`#\\[cfg\\(feature = "${name}"\\)\\]\\n(?:#\\[[^\\n]*\\]\\n)*pub mod ${name};`, "u").test(lib)) {
+    failures.push(`lib.rs: \`pub mod ${name}\` must be gated by the "${name}" feature`);
+  }
+}
+for (const file of sourceFiles(crateRoot)) {
+  const [owner] = relative(crateRoot, file).split("/");
+  // The binary uses the public API like any other consumer.
+  if (owner === "bin") continue;
+  const allowed = owner in modules ? [owner, ...modules[owner]] : [];
+  const text = code(readFileSync(file, "utf8"));
+  const used = new Set([...text.matchAll(/\b(?:crate|boundary)::(\w+)/gu)].map((match) => match[1]));
+  for (const group of text.matchAll(/\b(?:crate|boundary)::\{([\s\S]*?)\};/gu)) {
+    for (const match of group[1].matchAll(/(?:^|,|\{)\s*(\w+)/gu)) used.add(match[1]);
+  }
+  for (const name of names) {
+    if (used.has(name) && !allowed.includes(name)) failures.push(`${relative(root, file)}: may not use the optional module "${name}"`);
+  }
+}
+
+// 3. Runtime dependencies per feature.
+const boundary = metadata.packages.find(({ name }) => name === "boundary");
+for (const feature of ["", ...Object.keys(boundary.features)]) {
+  const tree = cargo("tree", "-p", "boundary", "-e", "normal", "--prefix", "none", "--format", "{p}", "--locked",
+    "--no-default-features", ...(feature ? ["--features", feature] : []));
+  const present = new Set(tree.split("\n").map((line) => line.split(" ")[0]));
+  for (const [dependency, features] of Object.entries(runtimeDependencies)) {
+    if (present.has(dependency) && !features.includes(feature)) {
+      failures.push(`feature "${feature || "(none)"}" pulls in "${dependency}"`);
     }
   }
-  return out;
 }
 
-const cratesDir = join(root, "crates");
-for (const file of sourceFiles(cratesDir)) {
-  // Production sources only. Relative, because the checkout itself may live
-  // under a path containing "src".
-  const rel = relative(root, file);
-  if (!rel.split("/").includes("src")) continue;
-  const source = readFileSync(file, "utf8");
-  const lines = source.split("\n").length;
-  if (lines > config.lineLimit) {
-    failures.push(`${rel}: ${lines} lines exceeds ${config.lineLimit}`);
-  }
-  for (const match of source.matchAll(/^\s*pub(?:\([^)]*\))?\s+use\s+[^;]*::\*\s*;/gmu)) {
-    const line = source.slice(0, match.index).split("\n").length;
-    failures.push(`${rel}:${line}: glob re-export; list the exported names`);
+// 4. Unsafe code.
+if (!lib.includes(`#![cfg_attr(not(feature = "${config.unsafeModule}"), forbid(unsafe_code))]`) || !lib.includes("#![deny(unsafe_code)]")) {
+  failures.push(`lib.rs: must deny unsafe code, and forbid it unless "${config.unsafeModule}" is on`);
+}
+for (const file of sourceFiles(join(root, "crates"))) {
+  const allowances = [...code(readFileSync(file, "utf8")).matchAll(/(?:allow|expect|warn)\([^)]*\bunsafe_code\b[^)]*\)\]\s*(?:#\[[^\n]*\]\s*)*([^\n]*)/gu)];
+  for (const [, item] of allowances) {
+    if (file !== join(crateRoot, "lib.rs") || item !== `pub mod ${config.unsafeModule};`) {
+      failures.push(`${relative(root, file)}: only \`pub mod ${config.unsafeModule}\` may lift the unsafe ban`);
+    }
   }
 }
 
-{
-  const workspaceVersion = /\[workspace\.package\][^[]*?\nversion\s*=\s*"([^"]+)"/u.exec(readFileSync(join(root, "Cargo.toml"), "utf8"))?.[1];
-  const npmVersion = JSON.parse(readFileSync(join(root, "packages", "package.json"), "utf8")).version;
-  if (workspaceVersion !== npmVersion) {
-    failures.push(`Cargo workspace version ${workspaceVersion} differs from @foxworth/boundary ${npmVersion}`);
+// 5 and 6. Deep-module size limit and explicit exports across production sources.
+for (const crate of config.crates) {
+  for (const file of sourceFiles(join(root, "crates", crate, "src"))) {
+    const rel = relative(root, file);
+    const source = readFileSync(file, "utf8");
+    const lines = source.split("\n").length;
+    if (lines > config.lineLimit) failures.push(`${rel}: ${lines} lines exceeds ${config.lineLimit}`);
+    for (const match of source.matchAll(/^\s*pub(?:\([^)]*\))?\s+use\s+[^;]*::\*\s*;/gmu)) {
+      const line = source.slice(0, match.index).split("\n").length;
+      failures.push(`${rel}:${line}: glob re-export; list the exported names`);
+    }
   }
+}
+
+// 7. One version.
+const npmVersion = JSON.parse(readFileSync(join(root, "packages", "package.json"), "utf8")).version;
+if (boundary.version !== npmVersion) {
+  failures.push(`Cargo workspace version ${boundary.version} differs from @foxworth/boundary ${npmVersion}`);
 }
 
 if (failures.length > 0) {
   console.error("Rust architecture check failed:\n");
   for (const failure of failures) console.error(`  ✗ ${failure}`);
-  console.error(`\n${failures.length} violation(s). Tiers: ${tiersPath}`);
+  console.error(`\n${failures.length} violation(s). Rules: ${configPath}`);
   process.exit(1);
 }
-
-const counts = Object.entries(config.tiers)
-  .map(([tier, spec]) => `${spec.members.length} ${tier}`)
-  .join(", ");
-console.log(`✓ rust architecture — ${crates.size} crates (${counts})`);
+console.log(`✓ rust architecture — ${config.crates.length} crates, ${names.length} optional modules, ${Object.keys(boundary.features).length} features`);

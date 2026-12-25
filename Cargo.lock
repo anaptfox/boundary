@@ -179,66 +179,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "boundary-bus"
-version = "0.4.0"
-dependencies = [
- "boundary-reach",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "boundary-cli"
-version = "0.4.0"
-dependencies = [
- "boundary-bus",
- "boundary-core",
- "boundary-mcp",
- "boundary-reach",
- "serde_json",
-]
-
-[[package]]
-name = "boundary-controlled-mutation-example"
-version = "0.4.0"
-dependencies = [
- "boundary-core",
- "schemars",
- "serde",
-]
-
-[[package]]
-name = "boundary-core"
-version = "0.4.0"
+name = "boundary"
+version = "0.5.0"
 dependencies = [
  "boundary-macros",
  "futures",
  "proptest",
+ "rcgen",
  "regress",
+ "rustls",
  "ryu-js",
  "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.2",
+ "socket2",
  "thiserror",
  "trybuild",
+ "ureq",
+ "wasmparser 0.263.0",
+ "wasmtime",
 ]
 
 [[package]]
-name = "boundary-ffi"
-version = "0.4.0"
+name = "boundary-controlled-mutation-example"
+version = "0.5.0"
 dependencies = [
- "boundary-core",
- "futures",
- "serde_json",
+ "boundary",
+ "schemars",
+ "serde",
 ]
 
 [[package]]
 name = "boundary-macros"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
- "boundary-core",
+ "boundary",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -246,58 +222,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "boundary-mcp"
-version = "0.4.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "boundary-plugin"
-version = "0.4.0"
-dependencies = [
- "boundary-core",
- "futures",
- "schemars",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "thiserror",
- "wasmparser 0.263.0",
- "wasmtime",
-]
-
-[[package]]
-name = "boundary-reach"
-version = "0.4.0"
-dependencies = [
- "boundary-core",
- "rcgen",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "socket2",
- "thiserror",
- "ureq",
-]
-
-[[package]]
-name = "boundary-telemetry"
-version = "0.4.0"
-dependencies = [
- "boundary-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "boundary-todo-example"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
- "boundary-core",
+ "boundary",
  "futures",
  "schemars",
  "serde",

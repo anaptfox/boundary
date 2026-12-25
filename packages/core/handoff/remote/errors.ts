@@ -63,7 +63,7 @@ export type RemoteProtocolRejectionOptions = Readonly<{
 
 /**
  * Single source of truth for the conflict rule in `docs/spec/04`, `docs/spec/06`,
- * `tests/conformance/v1/handoff-rejection.json`, and Rust `boundary-reach`.
+ * `tests/conformance/v1/handoff-rejection.json`, and Rust `boundary::reach`.
  */
 export function isConflictRejectionCode(code: string): boolean {
   return (

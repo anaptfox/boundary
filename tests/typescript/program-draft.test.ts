@@ -4,7 +4,7 @@
  * A Draft proposes a full interaction contract that does not exist yet. These
  * tests hold it to one reviewed identity so a TypeScript host and a Rust
  * host issue drafts the other can read. Mirrors
- * `crates/boundary-core/tests/draft_conformance.rs`.
+ * `crates/boundary/tests/draft_conformance.rs`.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

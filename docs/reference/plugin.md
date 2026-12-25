@@ -11,7 +11,7 @@ guest is the runtime instance created from it. Neither one becomes the source
 of interaction meaning or authority.
 
 TypeScript hosts use the separate `@foxworth/sigil-component` package. The
-independent `boundary-plugin` Rust crate remains workspace-private. The examples below describe the checked-in APIs;
+independent Rust `boundary::plugin` module is unpublished. The examples below describe the checked-in APIs;
 they are not a publication or support promise.
 
 ```text
@@ -211,13 +211,13 @@ not establish domain correctness or behavioral parity.
 
 ## Rust
 
-The independent native crate is `boundary-plugin`. Its public component
+The independent native module is `boundary::plugin`, behind the `plugin` feature. Its public component
 surface is `PluginComponent`, `PluginError`, and `PluginLifetime`; runtime
 support remains `GuestInstance`, `GuestOutcome`, `HostImports`, and
 `HostReply`:
 
 ```rust
-use boundary_plugin::{
+use boundary::plugin::{
     guest_engine, GuestInstance, GuestLimits, HostImports, HostReply,
     PluginComponent, PluginLifetime,
 };

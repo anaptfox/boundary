@@ -1,0 +1,234 @@
+[package]
+name = "boundary"
+description = "Native Rust foundations for interaction-first programs, runtimes, handoffs, and controlled effects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+default-run = "boundary"
+
+# The root module needs none of these. Each one adds the module of the same
+# name; config/rust-architecture.json records what each may pull in.
+[features]
+default = ["schemars"]
+schemars = ["dep:schemars"]
+derive = ["schemars", "dep:boundary-macros"]
+test-util = []
+telemetry = []
+reach = ["schemars"]
+reach-client = ["reach", "dep:socket2", "dep:ureq"]
+bus = ["reach-client"]
+mcp = []
+plugin = ["schemars", "dep:wasmtime"]
+# Compile guests on several threads. Hosts choose; the test suite turns it on.
+plugin-parallel = ["plugin", "wasmtime/parallel-compilation"]
+ffi = ["schemars", "dep:futures"]
+cli = ["bus", "mcp"]
+
+[[bin]]
+name = "boundary"
+path = "src/bin/boundary/main.rs"
+required-features = ["cli"]
+
+[dependencies]
+boundary-macros = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+regress.workspace = true
+ryu-js.workspace = true
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# Safe timed nonblocking Unix connect; qualified against the exact release.
+socket2 = { version = "=0.6.7", optional = true }
+thiserror.workspace = true
+# Exact pin: the Unix connector uses ureq's explicitly unversioned transport seam.
+# Cookies and decompression are absent; Boundary owns the response byte limit.
+ureq = { version = "=3.6.0", optional = true, default-features = false, features = ["rustls"] }
+wasmtime = { version = "52.0.0", optional = true, default-features = false, features = [
+    "component-model",
+    "cranelift",
+    "runtime",
+    "std",
+] }
+
+[dev-dependencies]
+futures.workspace = true
+proptest.workspace = true
+rcgen = "0.14"
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
+schemars.workspace = true
+socket2 = { version = "=0.6.7", features = ["all"] }
+trybuild.workspace = true
+# Independent import oracle. 0.264 rejects the component-argument vector before extraction.
+wasmparser = "=0.263.0"
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "baseline"
+harness = false
+required-features = ["schemars"]
+
+[[test]]
+name = "authorized_context"
+required-features = ["schemars"]
+
+[[test]]
+name = "binding_coordination"
+required-features = ["schemars"]
+
+[[test]]
+name = "binding_restriction"
+required-features = ["schemars"]
+
+[[test]]
+name = "declared_error_conformance"
+required-features = ["schemars"]
+
+[[test]]
+name = "handoff_rejection_conformance"
+required-features = ["schemars"]
+
+[[test]]
+name = "handoff_v1"
+required-features = ["schemars"]
+
+[[test]]
+name = "lifecycle"
+required-features = ["schemars"]
+
+[[test]]
+name = "observed_binding_integration"
+required-features = ["schemars"]
+
+[[test]]
+name = "rebind"
+required-features = ["schemars"]
+
+[[test]]
+name = "control_test_util"
+required-features = ["test-util"]
+
+[[test]]
+name = "testing_harness"
+required-features = ["schemars", "test-util"]
+
+[[test]]
+name = "waist_safety_conformance"
+required-features = ["schemars", "test-util"]
+
+[[test]]
+name = "telemetry_conformance"
+required-features = ["schemars", "telemetry"]
+
+[[test]]
+name = "http_framing_conformance"
+required-features = ["reach"]
+
+[[test]]
+name = "reach_conformance"
+required-features = ["reach"]
+
+[[test]]
+name = "http_client_conformance"
+required-features = ["reach-client"]
+
+[[test]]
+name = "bus_socket_lifecycle"
+required-features = ["bus"]
+
+[[test]]
+name = "mcp_protocol"
+required-features = ["mcp"]
+
+[[test]]
+name = "call_cli"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_discovery"
+required-features = ["cli"]
+
+[[test]]
+name = "fuel_refresh"
+required-features = ["plugin"]
+
+[[test]]
+name = "go_guest_end_to_end"
+required-features = ["plugin"]
+
+[[test]]
+name = "guest_runtime"
+required-features = ["plugin"]
+
+[[test]]
+name = "import_absence"
+required-features = ["plugin"]
+
+[[test]]
+name = "js_guest_end_to_end"
+required-features = ["plugin"]
+
+[[test]]
+name = "plugin_binding"
+required-features = ["plugin"]
+
+[[test]]
+name = "plugin_import_abi"
+required-features = ["plugin"]
+
+[[test]]
+name = "python_guest_end_to_end"
+required-features = ["plugin"]
+
+[[test]]
+name = "rust_guest_end_to_end"
+required-features = ["plugin"]
+
+[[test]]
+name = "wasm_import_subset"
+required-features = ["plugin"]
+
+[[test]]
+name = "wasm_projection_conformance"
+required-features = ["plugin"]
+
+[[test]]
+name = "wit_projection"
+required-features = ["plugin"]
+
+[[test]]
+name = "zig_guest_end_to_end"
+required-features = ["plugin"]
+
+[[example]]
+name = "cross_language_todo"
+required-features = ["derive"]
+
+[[example]]
+name = "announce"
+required-features = ["bus"]
+
+[[example]]
+name = "register"
+required-features = ["bus"]
+
+[[example]]
+name = "emit-reach-cases"
+required-features = ["reach"]
+
+[[example]]
+name = "protocol_fixture"
+required-features = ["mcp"]
+
+[[example]]
+name = "emit-vector-cases"
+required-features = ["plugin"]
+
+[[example]]
+name = "emit-wit"
+required-features = ["plugin"]

@@ -43,7 +43,7 @@ The Rust examples are not part of the MSRV promise. See the
 [`guests/thumbnail`](guests/thumbnail) contains Rust, JavaScript, Go, Python,
 and Zig realizations of the same thumbnail guest world. The Rust crate in
 [`guests/thumbnail/rust`](guests/thumbnail/rust/README.md) is a WebAssembly guest
-run by the `boundary-plugin` host. It is not a host example and is not a Cargo
+run by the `boundary::plugin` host. It is not a host example and is not a Cargo
 workspace member. Run `just wasm-guest-smoke`; its summary reports unavailable
 toolchains as blocked rather than passed.
 

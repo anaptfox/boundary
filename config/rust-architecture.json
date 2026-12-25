@@ -1,0 +1,34 @@
+{
+  "$comment": "What each part of the Rust workspace may contain. Adding a crate, module, or runtime dependency means editing this file, so it is a deliberate reviewed act. Enforced by scripts/check/rust-architecture.mjs via `just rust-architecture`.",
+  "version": 2,
+  "lineLimit": 500,
+  "rustVersion": "1.98",
+  "crates": ["boundary", "boundary-macros"],
+  "examples": ["boundary-controlled-mutation-example", "boundary-todo-example"],
+  "modules": {
+    "$comment": "Optional modules of `boundary`, each behind the feature of the same name, and the optional modules each may use. Every other source file is core and may use none of them.",
+    "telemetry": [],
+    "reach": [],
+    "bus": ["reach"],
+    "mcp": [],
+    "plugin": [],
+    "ffi": []
+  },
+  "runtimeDependencies": {
+    "$comment": "Runtime and transport crates, and the features whose dependency graph may hold them. Any other feature, and the default, must not.",
+    "wasmtime": ["plugin", "plugin-parallel"],
+    "ureq": ["reach-client", "bus", "cli"],
+    "socket2": ["reach-client", "bus", "cli"],
+    "rustls": ["reach-client", "bus", "cli"],
+    "askama": [],
+    "axum": [],
+    "clap": [],
+    "hyper": [],
+    "reqwest": [],
+    "rmcp": [],
+    "tokio": [],
+    "tower": [],
+    "wasmtime-wasi": []
+  },
+  "unsafeModule": "ffi"
+}

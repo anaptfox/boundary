@@ -1,6 +1,5 @@
 // Synchronous fixture handlers retain the async authoring form used by hosts.
-// unknown_lints keeps this new Clippy allowance compatible with the Rust 1.88 floor.
-#![allow(unknown_lints, clippy::unused_async_trait_impl)]
+#![allow(clippy::unused_async_trait_impl)]
 
 //! Seven native Todo interactions through one durable Projection and live Binding.
 
@@ -9,7 +8,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use boundary_core::{
+use boundary::{
     Fault, Handler, Interaction, PortableFault,
     lifecycle::{
         AdmitAll, BindResult, Bound, CompiledInteraction, InstallationId, Installed, Projection,

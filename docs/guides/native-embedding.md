@@ -12,8 +12,8 @@ contracts, identities, inputs and outcomes. A manifest describes a selection;
 it does not authorize an invocation or promise that it will succeed.
 
 Build the shared and static libraries with `just native-abi-build`. The public
-header is `crates/boundary-ffi/include/boundary.h`. Compile against that header
-and link the produced `boundary_ffi` library, using your platform's ordinary
+header is `crates/boundary/include/boundary.h`. Compile against that header
+and link the produced `boundary` library, using your platform's ordinary
 native linker and loader. `just native-abi-smoke` stages a header and library
 in an isolated prefix, compiles C11 and C++ consumers, moves the prefix and
 runs both shared and static links. It also exercises a sanitizer-instrumented
@@ -25,15 +25,15 @@ For example, on macOS, stage and link without installing anything system-wide:
 
 ```sh
 mkdir -p /tmp/boundary-native/include /tmp/boundary-native/lib /tmp/boundary-native/bin
-cp crates/boundary-ffi/include/boundary.h /tmp/boundary-native/include/
-cp target/debug/libboundary_ffi.dylib /tmp/boundary-native/lib/
+cp crates/boundary/include/boundary.h /tmp/boundary-native/include/
+cp target/debug/libboundary.dylib /tmp/boundary-native/lib/
 cc -std=c11 -Wall -Wextra -Werror -I/tmp/boundary-native/include \
-  examples/concepts/c/native-host.c -L/tmp/boundary-native/lib -lboundary_ffi \
+  examples/concepts/c/native-host.c -L/tmp/boundary-native/lib -lboundary \
   -Wl,-rpath,@loader_path/../lib -o /tmp/boundary-native/bin/host
 /tmp/boundary-native/bin/host
 ```
 
-On Linux, stage `libboundary_ffi.so` instead and use
+On Linux, stage `libboundary.so` instead and use
 `-Wl,-rpath,'$ORIGIN/../lib'`. A consuming application's packaging and signing
 remain its responsibility.
 

@@ -270,7 +270,7 @@ describe("Draft Projection presets", () => {
  * because it really is a valid Draft — just not the one that was reviewed.
  *
  * Mirrors `accept_refuses_a_draft_substituted_under_an_approved_digest` in
- * `crates/boundary-core/tests/draft_workflow.rs`.
+ * `crates/boundary/tests/draft_workflow.rs`.
  */
 const widenedContract: InteractionContract = Object.freeze({
   ...sampleContract,

@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 futures.workspace = true
-boundary-core = { workspace = true, features = ["schemars", "derive"] }
+boundary = { workspace = true, features = ["schemars", "derive"] }
 schemars.workspace = true
 serde.workspace = true
 thiserror.workspace = true

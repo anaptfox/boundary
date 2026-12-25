@@ -11,7 +11,7 @@ the document and its review rules. Boundary checks which actions each caller
 can reach, whether the handlers are compatible, and who may invoke them.
 
 For TypeScript, try [`createHost`](./guides/concise-authoring.md). For Rust,
-start with [`boundary-core`](./reference/rust.md#start-here). Both run in process.
+start with [`boundary`](./reference/rust.md#start-here). Both run in process.
 
 ## 1. Build the intuition (recommended path)
 
@@ -33,14 +33,14 @@ Want to check fit or release posture first? Read [Who Boundary is for](./concept
 - [Run a checked review](./guides/humans-and-agents.md#run-a-checked-review) — discover a request-only tool, approve its preview, and find the receipt after a lost reply
 - [Native dispatch](./guides/native-dispatch.md) — connect an existing framework or library dispatcher directly
 - [Inspect and invoke a Binding in the browser](./guides/interaction-inspector.md) — browser inspector UI over a selected Binding
-- [Embed Boundary in a native C or C++ host](./guides/native-embedding.md) — C ABI via `boundary-ffi`
+- [Embed Boundary in a native C or C++ host](./guides/native-embedding.md) — C ABI via the `ffi` feature
 - [Use Boundary locally](./guides/local-consumers.md) — pack, vendor, and verify a local snapshot
-- [Boundary Telemetry](./spec/08-seam-facts-and-bounds.md#completeness-bounded-telemetry-debt-reports) — count outcomes and track dropped observations with the optional `@foxworth/boundary/telemetry` package or `boundary-telemetry` crate
+- [Boundary Telemetry](./spec/08-seam-facts-and-bounds.md#completeness-bounded-telemetry-debt-reports) — count outcomes and track dropped observations with `@foxworth/boundary/telemetry` or the Rust `telemetry` feature
 
 ## Optional integrations
 
 For browser tools use [WebMCP](../examples/snippets/typescript/webmcp-adapter.ts).
-For native Rust stdio use [`boundary-mcp`](../crates/boundary-mcp/README.md).
+For native Rust stdio use [`boundary::mcp`](../crates/boundary/docs/mcp.md).
 Separate libraries provide the following TypeScript integrations.
 
 - [Serve MCP tools with Harness](./guides/harness.md) — expose a Binding through `@foxworth/boundary/harness/mcp`.
@@ -92,6 +92,6 @@ Import the subpath that owns the capability you need. The TypeScript entry point
 | `@foxworth/boundary/cloudflare` and `@foxworth/boundary/electron` | Platform integrations | [Adapters](./reference/adapters.md) |
 | `@foxworth/boundary/reach` and `@foxworth/boundary/bus` | Reach records and the local bus client | [Reach](./reference/reach.md) |
 
-The [Rust reference](./reference/rust.md) covers the independent native Rust crate (`boundary-core`). The [normative specification](./spec/README.md) defines exact cross-language laws and conformance vectors.
+The [Rust reference](./reference/rust.md) covers the independent native Rust crate (`boundary`). The [normative specification](./spec/README.md) defines exact cross-language laws and conformance vectors.
 
 The [SDK README](../packages/README.md#subpath-ownership) maps every subpath to its source module.

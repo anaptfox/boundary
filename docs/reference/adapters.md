@@ -158,7 +158,7 @@ Keep the [same Boundary instance](../guides/local-consumers.md#single-instance-p
 in the application and Harness. Test discovery, denial, cancellation and shutdown.
 
 Browser tools use `@foxworth/boundary/webmcp` directly. For a native Rust
-stdio server, see [`boundary-mcp`](../../crates/boundary-mcp/README.md).
+stdio server, see [`boundary::mcp`](../../crates/boundary/docs/mcp.md).
 
 ## WebMCP — `@foxworth/boundary/webmcp`
 
