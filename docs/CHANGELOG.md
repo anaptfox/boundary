@@ -5,7 +5,7 @@ description: Notable changes to Boundary across TypeScript, Rust, telemetry, ada
 
 # Changelog
 
-All notable changes to Boundary (`@foxworth/boundary`, `@foxworth/boundary-telemetry`, and the Rust `boundary-*` workspace) are documented in this file.
+All notable changes to Boundary (the `@foxworth/boundary` npm package and the `boundary` Rust crate) are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to Semantic Versioning once `1.0.0` is released.
 
@@ -24,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Breaking (C):** the native library is `libboundary` instead of `libboundary_ffi`. The header, symbols and ABI version are unchanged.
 - `@modelcontextprotocol/server` is an optional peer of `@foxworth/boundary`. Only `/harness/mcp` loads it.
 - The reviewed API surface now covers Harness and Telemetry.
+
+### Removed
+- **Breaking:** 23 internal runtime exports from `@foxworth/boundary/control`: the input and output schemas behind Control's own interactions (`CONTROL_*_INPUT_SCHEMA`, `CONTROL_STATUS_ERROR_SCHEMA`, `PUBLIC_*_SCHEMA`), `controlPartOptions`, `isControlPart`, `listControl`, `pageControl`, `statusControl`, `publicGrant`, `validateControlHook`, `validateIdempotencyKey`, `validatePreconditions` and `validateRevocationKey`. Read Control state through `createControlReader` or `createControlAdmin`.
+- **Breaking:** 8 internal runtime exports from `@foxworth/boundary/handoff`: `compileExposure`, `compileProjectionResolution`, `executeExposedInteraction`, `faultResult`, `invokePreparedInteraction`, `prepareExposedInteraction`, `sanitizedInternalResult` and `validatePortableValue`. Use `compileHandoffExposure` with `createHandoffDispatcher`. No exported types were removed.
 
 ---
 

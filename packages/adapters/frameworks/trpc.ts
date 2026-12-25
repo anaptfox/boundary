@@ -16,17 +16,19 @@ import {
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { AdapterError } from "@foxworth/boundary/handoff";
 import type { HttpHandler } from "@foxworth/boundary/http";
+import type {
+  HandoffResult,
+  InteractionInput,
+  InteractionOutput,
+  RemoteCallResult,
+} from "@foxworth/boundary/handoff";
 import {
   compileExposure,
   faultResult,
   invokePreparedInteraction,
   prepareExposedInteraction,
   sanitizedInternalResult,
-  type HandoffResult,
-  type InteractionInput,
-  type InteractionOutput,
-  type RemoteCallResult,
-} from "@foxworth/boundary/handoff";
+} from "#handoff/internal";
 import {
   modeForHandle,
   interactionKey,

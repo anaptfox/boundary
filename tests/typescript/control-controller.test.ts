@@ -4,7 +4,6 @@ import {
   control,
   createControlCapabilities,
   installControlPart,
-  isControlPart,
   type Approval,
   type AttemptRecord,
   type ControlHook,
@@ -15,6 +14,7 @@ import {
   type ProposalRecord,
   type ReceiptRecord,
 } from "../../packages/core/control/index";
+import { isControlPart } from "../../packages/core/control/controller";
 import {
   MemoryJournal,
   TestClock,

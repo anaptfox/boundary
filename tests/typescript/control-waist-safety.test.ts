@@ -19,7 +19,6 @@ import {
 } from "../../packages/core/program/index";
 import {
   CONTROL_RECEIPT_DOMAIN,
-  PUBLIC_PROPOSAL_SCHEMA,
   computeReceiptDigest,
   controlled,
   createControlCapabilities,
@@ -27,8 +26,6 @@ import {
   digestControlRealization,
   proposalDigest,
   publicProposal,
-  validateIdempotencyKey,
-  validateRevocationKey,
   verifyProposalIntegrity,
   verifyReceiptChain,
   type ControlHook,
@@ -41,6 +38,9 @@ import {
   type ProposalRecord,
   type ReceiptRecord,
 } from "../../packages/core/control/index";
+import { PUBLIC_PROPOSAL_SCHEMA } from "../../packages/core/control/records";
+import { validateIdempotencyKey } from "../../packages/core/control/idempotency";
+import { validateRevocationKey } from "../../packages/core/control/revocation";
 import {
   contributeControlRequests,
   type RequestInvocationMeta,

@@ -7,14 +7,10 @@ import {
   AdapterError,
   DEFAULT_HANDOFF_LIMITS,
   HandoffError,
-  compileExposure,
   createCheckedHandoff,
   createHandoffInvocation,
-  faultResult,
   guardRawWireBytes,
   guardUntrustedPayload,
-  invokePreparedInteraction,
-  sanitizedInternalResult,
   statusForRemoteResult,
   validateHandoffLimits,
   type HandoffDiagnosticCode,
@@ -24,6 +20,12 @@ import {
   type InteractionInput,
   type RemoteCallResult,
 } from "@foxworth/boundary/handoff";
+import {
+  compileExposure,
+  faultResult,
+  invokePreparedInteraction,
+  sanitizedInternalResult,
+} from "#handoff/internal";
 import {
   modeForHandle,
   interactionKey,

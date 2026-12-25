@@ -18,14 +18,8 @@ export {
 } from "./errors";
 
 export {
-  compileExposure,
   compileHandoffExposure,
-  executeExposedInteraction,
-  invokePreparedInteraction,
-  prepareExposedInteraction,
   executeSerializedInvocation,
-  faultResult,
-  sanitizedInternalResult,
   statusForRemoteResult,
   type ExposedInteraction,
   type Exposure,
@@ -38,7 +32,6 @@ export {
 
 export {
   compileBindingResolution,
-  compileProjectionResolution,
   modeForHandle,
   interactionKey,
   snapshotProjectedHandle,
@@ -49,4 +42,3 @@ export {
   type ResolvedProjectionInteraction,
 } from "./resolution";
 
-export { validatePortableValue } from "./schema";

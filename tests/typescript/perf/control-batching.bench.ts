@@ -1,9 +1,12 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import {
-  CONTROL_RECORD_VERSION, listControl, proposalDigest,
-  type ControlJournal, type ProposalRecord,
+  CONTROL_RECORD_VERSION,
+  proposalDigest,
+  type ControlJournal,
+  type ProposalRecord,
 } from "@foxworth/boundary/control";
+import { listControl } from "../../../packages/core/control/kernel-status";
 import { MemoryJournal } from "@foxworth/boundary/testing";
 import { measure, recordCase } from "./measure";
 

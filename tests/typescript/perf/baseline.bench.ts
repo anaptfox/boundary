@@ -19,10 +19,10 @@ import {
 import { portableSchema, validateSchemaValue } from "@foxworth/boundary/program";
 import {
   CONTROL_RECORD_VERSION,
-  listControl,
   proposalDigest,
   type ProposalRecord,
 } from "@foxworth/boundary/control";
+import { listControl } from "../../../packages/core/control/kernel-status";
 import { MemoryJournal } from "@foxworth/boundary/testing";
 import { createCompositeHttpHandler } from "@foxworth/boundary/http";
 import { createHttpHandler, route } from "@foxworth/boundary/http";

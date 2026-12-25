@@ -10,7 +10,11 @@ import {
 import type { InvocationCertainty, JsonObject, JsonSchema, InteractionDescriptor } from "@foxworth/boundary/program";
 import { AdapterError } from "@foxworth/boundary/handoff";
 import type { HttpRoute } from "./handler";
-import { compileBindingResolution, compileProjectionResolution, interactionKey } from "@foxworth/boundary/handoff";
+import {
+  compileBindingResolution,
+  interactionKey,
+} from "@foxworth/boundary/handoff";
+import { compileProjectionResolution } from "#handoff/internal";
 
 type OpenApiCommon = Readonly<{
   routes: readonly HttpRoute[];

@@ -13,9 +13,9 @@ import { validateProjectionBindingManifest } from "@foxworth/boundary/handoff";
 import { portableSchema, validateSchemaValue } from "@foxworth/boundary/program";
 import {
   CONTROL_RECORD_VERSION,
-  listControl,
   type ProposalRecord,
 } from "@foxworth/boundary/control";
+import { listControl } from "../../packages/core/control/kernel-status";
 import { MemoryJournal } from "@foxworth/boundary/testing";
 
 const Title = portableSchema<{ readonly title: string }>({

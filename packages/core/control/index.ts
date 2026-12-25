@@ -4,12 +4,10 @@ export {
 } from "./errors";
 
 export {
-  validateIdempotencyKey,
   type ControlIdempotencyScope,
 } from "./idempotency";
 
 export {
-  validatePreconditions,
   type PreconditionCheckArgs,
   type PreconditionCheckOutcome,
   type PreconditionPhase,
@@ -17,7 +15,6 @@ export {
 
 export {
   createRevocationFence,
-  validateRevocationKey,
   type RevocationFence,
   type RevocationFenceJournal,
   type RevocationFenceOptions,
@@ -34,18 +31,15 @@ export {
 
 export {
   control,
-  controlPartOptions,
   createControlAdmin,
   createControlCapabilities,
   createControlReader,
   createControlRequester,
   installControlPart,
-  isControlPart,
 } from "./controller";
 
 export {
   CONTROL_PROPOSAL_DOMAIN,
-  PUBLIC_PROPOSAL_SCHEMA,
   normalizePublicProposal,
   publicAttempt,
   publicProposal,
@@ -55,19 +49,6 @@ export {
 } from "./records";
 
 export {
-  CONTROL_APPROVE_INPUT_SCHEMA,
-  CONTROL_ATTEMPT_ID_INPUT_SCHEMA,
-  CONTROL_GRANT_ID_INPUT_SCHEMA,
-  CONTROL_LIST_INPUT_SCHEMA,
-  CONTROL_PROPOSAL_ID_INPUT_SCHEMA,
-  CONTROL_REQUEST_INPUT_SCHEMA,
-  CONTROL_STATUS_ERROR_SCHEMA,
-  PUBLIC_CONTROL_STATUS_LIST_SCHEMA,
-  PUBLIC_CONTROL_STATUS_SCHEMA,
-  PUBLIC_EFFECT_RESULT_SCHEMA,
-  PUBLIC_GRANT_SCHEMA,
-  PUBLIC_PROPOSAL_OUTPUT_SCHEMA,
-  publicGrant,
   type ControlApprovalDecision,
   type ControlListFilter,
   type ControlStatusError,
@@ -75,8 +56,6 @@ export {
   type PublicGrant,
   type PublicProposalJson,
 } from "./interaction-schemas";
-
-export { listControl, pageControl, statusControl } from "./kernel-status";
 
 export {
   getUncertainDiagnostic,
@@ -90,7 +69,6 @@ export {
   controlled,
   digestControlRealization,
   targetForControl,
-  validateControlHook,
   type ControlDigestIdentity,
   type ControlRealizationIdentity,
   type ControlRuntimeIdentity,

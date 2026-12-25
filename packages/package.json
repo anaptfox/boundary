@@ -60,6 +60,7 @@
   "imports": {
     "#program/internal": "./core/program/internal.ts",
     "#control/testing": "./core/control/testing.ts",
+    "#handoff/internal": "./core/handoff/internal.ts",
     "#host/control": "./core/host/control.ts"
   },
   "peerDependencies": {

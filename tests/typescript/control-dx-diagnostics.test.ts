@@ -17,7 +17,6 @@ import {
 } from "../../packages/core/program/index";
 import {
   ControlError,
-  PUBLIC_EFFECT_RESULT_SCHEMA,
   createControlCapabilities,
   digestControlRealization,
   getUncertainDiagnostic,
@@ -28,6 +27,7 @@ import {
   type ControlPolicy,
   type ControlTarget,
 } from "../../packages/core/control/index";
+import { PUBLIC_EFFECT_RESULT_SCHEMA } from "../../packages/core/control/interaction-schemas";
 import { contributeControlRequests } from "../../packages/core/control/host";
 import {
   MemoryJournal,

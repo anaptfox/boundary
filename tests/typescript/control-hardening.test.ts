@@ -7,13 +7,13 @@ import {
 } from "../../packages/core/program/index";
 import {
   CONTROL_REALIZATION_DOMAIN,
-  PUBLIC_PROPOSAL_SCHEMA,
   digestControlRealization,
   normalizePublicProposal,
-  validateControlHook,
   type ControlHook,
   type PublicProposal,
 } from "../../packages/core/control/index";
+import { PUBLIC_PROPOSAL_SCHEMA } from "../../packages/core/control/records";
+import { validateControlHook } from "../../packages/core/control/realization";
 
 const digest = (value: string): Sha256Digest =>
   `sha256:${value.repeat(64).slice(0, 64)}`;
