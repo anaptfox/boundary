@@ -15,6 +15,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.5.0] — not published
+
+### Changed
+- **Breaking:** one npm package. `@foxworth/harness` is now `@foxworth/boundary/harness`, with `/harness/node`, `/harness/mcp`, `/harness/electron` and `/harness/telemetry`. `@foxworth/boundary-telemetry` is now `@foxworth/boundary/telemetry`. Exported names are unchanged. See [Migrating to 0.5](./guides/harness.md#migrating-to-05).
+- `@modelcontextprotocol/server` is an optional peer of `@foxworth/boundary`. Only `/harness/mcp` loads it.
+- The reviewed API surface now covers Harness and Telemetry.
+
+---
+
 ## [0.4.0] — not published
 
 **Range:** `af8c04a..882e31f` (67 commits; 506 files changed, 62964 insertions(+), 10259 deletions(-))
@@ -60,10 +69,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 - Boundary, Telemetry and the Rust crates move to 0.4.0 together. Telemetry 0.4.0 needs Boundary 0.4.0. Harness 0.4.1 needs Boundary `^0.4.0`, and is otherwise the same as Harness 0.4.0.
+- **Breaking:** removed the `/mcp`, `/automerge`, `/yjs` and `/plugin` subpaths. [Upgrading integrations](./guides/local-consumers.md#upgrading-integrations) lists where each one lives now.
 - **Breaking (clean break):** `RemoteProtocolRejection` now takes an options object `{ code, path, issues?, httpStatus?, message? }` and extends `BoundaryErrorBase` directly instead of `AdapterError`. Client `createInvocationState` and React `describeInteractionError` updated accordingly.
 - **Breaking (Rust):** Removed unused `HandoffDiagnosticCode::InvalidEnvelope` variant in favor of `InvalidInvocation`, `UnsupportedVersion`, and `InvalidRequest`.
 - Split Rust `boundary-core` `control/handler.rs`, `control/stores.rs`, and `control/execution_records.rs` to stay under the 500-line production file cap.
-- Moved internal diagnostic provenance helpers off public `@foxworth/boundary/program` to `#program/internal` (public API surface: 33 subpaths, 963 exports).
+- Moved internal diagnostic provenance helpers off public `@foxworth/boundary/program` to `#program/internal`.
 
 ### Fixed
 - Fixed `installInteractions` silently dropping `direct` or `request` when a realization map entry supplied both.

@@ -16,7 +16,7 @@ const DIAGNOSTIC_PROVENANCE_REGISTRY_SYMBOL = Symbol.for(
   "@foxworth/boundary/instance-diagnostic-registry",
 );
 
-export const LOCAL_BOUNDARY_VERSION = "0.4.0";
+export const LOCAL_BOUNDARY_VERSION = "0.5.0";
 
 export type DiagnosticProvenance = Readonly<{
   readonly instanceId: string;

@@ -17,6 +17,7 @@
     {"source": "docs/guides/native-dispatch.md", "route": "docs/guides/native-dispatch", "group": "Guides", "order": 18},
     {"source": "docs/guides/local-consumers.md", "route": "docs/guides/local-consumers", "group": "Guides", "order": 19},
     {"source": "docs/guides/adding-a-caller.md", "route": "docs/guides/adding-a-caller", "group": "Guides", "order": 20},
+    {"source": "docs/guides/harness.md", "route": "docs/guides/harness", "group": "Guides", "order": 25},
     {"source": "docs/guides/controlled-effects.md", "route": "docs/guides/controlled-effects", "group": "Guides", "order": 30},
     {"source": "docs/guides/portable-schemas.md", "route": "docs/guides/portable-schemas", "group": "Guides", "order": 40},
     {"source": "docs/guides/testing.md", "route": "docs/guides/testing", "group": "Guides", "order": 50},

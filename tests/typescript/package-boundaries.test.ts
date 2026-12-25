@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { moduleSpecifiers, runtimeModuleSpecifiers, sourceResolver } from "../../scripts/check/module-graph.mjs";
 
 const root = path.join(process.cwd(), "packages");
-const groups = ["core", "discovery", "callers", "adapters"];
+const groups = ["core", "discovery", "callers", "adapters", "harness"];
 describe("SDK ownership boundaries", () => {
   it("publishes one SDK with explicit capability subpaths", () => {
     const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
@@ -44,6 +44,8 @@ describe("SDK module dependency rules", () => {
   const moduleOf = (file: string) => {
     const relative = path.relative(root, file);
     const [group, module] = relative.split(path.sep);
+    // Harness is one module: its folders are entries over a shared core.
+    if (group === "harness") return "harness";
     return !relative.startsWith("..") && groups.includes(group!) && module ? `${group}/${module}` : undefined;
   };
   const files: { file: string; module: string; imports: { specifier: string; target: string | undefined }[] }[] = [];
@@ -125,21 +127,21 @@ describe("SDK module dependency rules", () => {
     expect(runtimeTargets.some((target) => target && moduleOf(target) === "core/host")).toBe(false);
   });
 
-  it("keeps the SDK and Telemetry independent of Harness", () => {
-    const name = "@foxworth/harness";
-    const independent = [...files];
-    collect(path.join(process.cwd(), "telemetry", "src"), independent);
-    expect(independent.length).toBeGreaterThan(files.length);
-    const harnessRoot = path.join(process.cwd(), "harness") + path.sep;
-    expect(independent.flatMap(({ file, imports }) => imports
-      .filter(({ specifier, target }) => specifier === name || specifier.startsWith(`${name}/`) || target?.startsWith(harnessRoot))
-      .map(({ specifier }) => `${file}: ${specifier}`))).toEqual([]);
-    for (const directory of ["packages", "telemetry"]) {
-      const sdk = JSON.parse(readFileSync(path.join(process.cwd(), directory, "package.json"), "utf8"));
-      for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
-        expect(sdk[field] ?? {}).not.toHaveProperty([name]);
-      }
-    }
+  it("keeps Boundary independent of Harness and Telemetry", () => {
+    const dependentsOf = (module: string) =>
+      [...edges].filter(([, targets]) => targets.has(module)).map(([owner]) => owner);
+    expect(files.some(({ module }) => module === "harness")).toBe(true);
+    expect(dependentsOf("harness")).toEqual([]);
+    expect(dependentsOf("core/telemetry")).toEqual(["harness"]);
+  });
+
+  it("keeps Telemetry free of runtime imports", () => {
+    expect([...(edges.get("core/telemetry") ?? [])].toSorted()).toEqual(["core/host", "core/program"]);
+    const runtime = files
+      .filter(({ module }) => module === "core/telemetry")
+      .flatMap(({ file }) => runtimeModuleSpecifiers(path.join(root, file)))
+      .filter((specifier: string) => !specifier.startsWith("."));
+    expect(runtime).toEqual([]);
   });
 
   it("keeps package-private helpers out of the public surface", async () => {

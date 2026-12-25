@@ -178,7 +178,7 @@ Program, Handoff, and Control remain direct foundation packages. The Host root
 MUST have no Control runtime dependency. A host MAY contribute its own request
 functions through the Host root. Contribution from a Control plan belongs to
 `@foxworth/boundary/control/host`. Both have proposal-creation authority only. The
-`@foxworth/boundary/host/control` subpath is the narrow contribution seam used by that
+package-private `#host/control` import is the narrow contribution seam used by that
 bridge; it is not an application-author API.
 
 `@foxworth/boundary/observations` owns the optional observed-read helper under

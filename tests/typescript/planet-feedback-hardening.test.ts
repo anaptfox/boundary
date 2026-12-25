@@ -22,7 +22,7 @@ import {
   createTelemetryAggregator,
   isBoundaryDebtReport,
   UNTRUSTED_EXTERNAL_TIER,
-} from "../../telemetry/src/index";
+} from "@foxworth/boundary/telemetry";
 
 const DIGEST_A = `sha256:${"a".repeat(64)}` as const;
 const DIGEST_B = `sha256:${"b".repeat(64)}` as const;

@@ -132,7 +132,7 @@ the receipt and confirms `saved`. Without that receipt, the result stays `unknow
 - [Shared views](./docs/guides/humans-and-agents.md#make-shared-updates-truthful) use declared reads and changes to refresh affected views when your host delivers observations.
 - [Plans](./docs/spec/07-plans.md) check every step against a Binding before the first step runs.
 - [Handoff](./docs/reference/handoff.md) carries checked calls across processes. Start with [HTTP sessions](./docs/guides/remote-session.md) or supply a transport.
-- [Boundary Telemetry](./docs/spec/08-seam-facts-and-bounds.md#zero-payload-seam-facts-and-audit-separation) counts outcomes and reports gaps in coverage without collecting call inputs or outputs. Install it separately as `@foxworth/boundary-telemetry` or `boundary-telemetry`.
+- [Boundary Telemetry](./docs/spec/08-seam-facts-and-bounds.md#zero-payload-seam-facts-and-audit-separation) counts outcomes and reports gaps in coverage without collecting call inputs or outputs. Install it separately as `@foxworth/boundary/telemetry` or `boundary-telemetry`.
 
 ## TypeScript and Rust
 
@@ -161,7 +161,7 @@ The document review runs with Boundary alone. Add these libraries as needed.
 
 | Goal | Library |
 | --- | --- |
-| Serve a Binding through a local daemon or TypeScript MCP server with scoped grants and discovery | [Harness](./harness/README.md) (`@foxworth/harness`, `@foxworth/harness/mcp`) |
+| Serve a Binding through a local daemon or TypeScript MCP server with scoped grants and discovery | [Harness](./packages/harness/README.md) (`@foxworth/boundary/harness`, `@foxworth/boundary/harness/mcp`) |
 | Run a WebAssembly component from a TypeScript host | [Sigil component adapter](./docs/guides/plugins.md) (`@foxworth/sigil-component`) |
 | Read an Automerge snapshot in a Float application | [Float integration](./docs/guides/local-consumers.md#upgrading-integrations) (`@foxworth/float/automerge`) |
 

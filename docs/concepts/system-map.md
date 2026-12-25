@@ -94,6 +94,11 @@ callers & platform adapters
   @foxworth/boundary/cloudflare   Workers & Durable Objects helpers
   @foxworth/boundary/electron     sandboxed Electron IPC (+ /electron/ipc)
 
+serving & telemetry
+  @foxworth/boundary/harness      grants, discovery, server and clients over one Binding
+                                  (+ /harness/node, /harness/mcp, /harness/electron, /harness/telemetry)
+  @foxworth/boundary/telemetry    bounded outcome counts and boundary-debt reports
+
 discovery
   @foxworth/boundary/reach        Reach records
   @foxworth/boundary/bus          local discovery bus client

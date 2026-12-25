@@ -35,7 +35,7 @@ Want to check fit or release posture first? Read [Who Boundary is for](./concept
 - [Inspect and invoke a Binding in the browser](./guides/interaction-inspector.md) — browser inspector UI over a selected Binding
 - [Embed Boundary in a native C or C++ host](./guides/native-embedding.md) — C ABI via `boundary-ffi`
 - [Use Boundary locally](./guides/local-consumers.md) — pack, vendor, and verify a local snapshot
-- [Boundary Telemetry](./spec/08-seam-facts-and-bounds.md#completeness-bounded-telemetry-debt-reports) — count outcomes and track dropped observations with the optional `@foxworth/boundary-telemetry` package or `boundary-telemetry` crate
+- [Boundary Telemetry](./spec/08-seam-facts-and-bounds.md#completeness-bounded-telemetry-debt-reports) — count outcomes and track dropped observations with the optional `@foxworth/boundary/telemetry` package or `boundary-telemetry` crate
 
 ## Optional integrations
 
@@ -43,7 +43,7 @@ For browser tools use [WebMCP](../examples/snippets/typescript/webmcp-adapter.ts
 For native Rust stdio use [`boundary-mcp`](../crates/boundary-mcp/README.md).
 Separate libraries provide the following TypeScript integrations.
 
-- [Serve MCP tools with Harness](../harness/docs/serving.md) — expose a Binding through `@foxworth/harness/mcp`.
+- [Serve MCP tools with Harness](./guides/harness.md) — expose a Binding through `@foxworth/boundary/harness/mcp`.
 - [Load a WebAssembly component with Sigil](./guides/plugins.md) — implement `images.makeThumbnail` with the `@foxworth/sigil-component` adapter.
 - [Migrate snapshot readers](./guides/local-consumers.md#upgrading-integrations) — use Float for Automerge snapshots.
 

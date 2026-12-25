@@ -327,7 +327,7 @@ describe("Control DX: rejection-path brand diagnostics", () => {
       expect(desc?.configurable).toBe(false);
       expect(Object.isFrozen(desc?.value)).toBe(true);
       expect(desc?.value).toMatchObject({
-        version: "0.4.0",
+        version: "0.5.0",
         kind: expectedKind,
       });
       expect(typeof desc?.value.instanceId).toBe("string");

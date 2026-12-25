@@ -3,9 +3,11 @@
 Boundary is one mixed-language monorepo with two native implementations:
 
 - `packages/` is the single `@foxworth/boundary` TypeScript SDK. Its source
-  modules are grouped under `core/`, `discovery/`, `callers/`, and
-  `adapters/`. Each public subpath points directly to its owning module.
-- `harness/` is the optional serving package with its own tests and examples. Keep Boundary independent of Harness.
+  modules are grouped under `core/`, `discovery/`, `callers/`, `adapters/`,
+  and `harness/`. Each public subpath points directly to its owning module.
+- `packages/harness/` serves a Binding to other callers. Nothing else in the SDK
+  may import it. Its tests are in `tests/typescript/harness/`, its examples in
+  `examples/harness/`.
 - `tests/typescript/` contains TypeScript in-process tests.
 - `crates/` and `examples/concepts/rust/` contain the native Rust
   implementation and executable proofs. Rust tests live in `crates/*/tests/`.
@@ -105,14 +107,10 @@ in `dist/boundary`. Publishing straight from `packages/` is refused. Application
 example and test roots. Source modules own capabilities; directory grouping
 and optional SDK subpaths do not imply separate publication or maturity.
 
-`harness/` (`@foxworth/harness`) peers on Boundary and compiles against its built
-declarations. While editing it, use `just harness-quick`, then `just harness-check`;
-the ladder runs both. Read `harness/AGENTS.md` before changing it.
-
-The pure sibling telemetry package lives at `telemetry/package.json`
-(`@foxworth/boundary-telemetry`) with a one-way peer dependency on
-`@foxworth/boundary` and zero runtime dependencies. It packs separately so hosts
-that want zero telemetry never install it.
+Harness (`/harness/*`) and Telemetry (`/telemetry`) are subpaths of that one
+package. While editing Harness, use `just test-harness`; the ladder runs it at L2.
+Read `packages/harness/AGENTS.md` before changing it. Telemetry has no runtime
+imports, so hosts that never import it load none of it.
 
 `package.json` exposes single-purpose leaves (`typecheck`, `test`,
 `build:packages`, …) and aliases to composed just recipes. Keep recipe

@@ -151,7 +151,7 @@ them in the invocation body.
 
 ## TypeScript MCP serving
 
-For a TypeScript MCP server, pass a Boundary Binding to `@foxworth/harness/mcp`.
+For a TypeScript MCP server, pass a Boundary Binding to `@foxworth/boundary/harness/mcp`.
 Use `createMcpHandler` to present the selected tools. For a Harness server with
 scoped grants and optional progressive discovery, use `createHarnessMcpHandler`.
 Keep the [same Boundary instance](../guides/local-consumers.md#single-instance-peerdependencies-hygiene)

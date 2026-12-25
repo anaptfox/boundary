@@ -43,7 +43,7 @@ import {
   analyzeBoundaryDebt,
   createRingBufferTap,
   createTelemetryAggregator,
-} from "../../telemetry/src/index";
+} from "@foxworth/boundary/telemetry";
 
 const readDoc = defineInteraction({
   id: "docs.read",

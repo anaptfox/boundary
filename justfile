@@ -1,7 +1,7 @@
 # Boundary command runner — https://just.systems
 #
 # Gate ladder (nested deps dedupe): quick ⊂ check ⊂ gate ⊂ ci ⊂ e2e
-#   L1 quick  — docs + version family + TS types + Harness build/types + Rust format/compile
+#   L1 quick  — docs + version family + TS types + Rust format/compile
 #   L2 check  — TS/Rust tests + direct package build; agent done / pre-commit
 #   L3 gate   — packed consumers + framework builds + strict Rust; pre-PR
 #   L4 ci     — localhost transports + Rust docs + wasm core + reviewed vectors; acceptance
@@ -388,11 +388,11 @@ example-todo:
 # =============================================================================
 
 # L1 — agent inner loop after an edit batch
-quick: docs-check typecheck lint harness-quick rust-quick
+quick: docs-check typecheck lint rust-quick
     @echo "✓ quick"
 
 # L2 — agent done / pre-commit (does not build the full fixture matrix)
-check: quick harness-check test-unit test-scripts build api-surface rust-check ts-line-limit
+check: quick test-unit test-harness test-scripts build api-surface rust-check ts-line-limit
     @echo "✓ check — pre-PR: just gate"
 
 # Production TypeScript stays under the same 500-line limit Rust enforces
@@ -405,7 +405,7 @@ test-scripts:
 
 # JavaScript and TypeScript lint (oxlint; rules in .oxlintrc.json)
 lint:
-    pnpm exec oxlint --deny-warnings packages scripts tests examples harness
+    pnpm exec oxlint --deny-warnings packages scripts tests examples
 
 # The built public API matches tests/fixtures/api-surface.json (review diffs, then --write)
 api-surface: build
@@ -427,34 +427,21 @@ e2e: ci harness-electron wasm-guest-smoke framework-native-smoke framework-demo-
     @echo "✓ e2e — real runtimes proved"
 
 # =============================================================================
-# Harness (optional serving package)
+# Harness (packages/harness)
 # =============================================================================
-# Harness resolves its Boundary peers through their built declarations
 
-# Build the Boundary and Telemetry peers Harness compiles against
-harness-deps: build
-    pnpm --dir telemetry exec tsdown
+# Harness L2: loopback tests, built entry portability, and the Node workerd export condition
+test-harness: build
+    pnpm exec vitest run --config config/vitest.harness.config.ts
+    node --import tsx --conditions=workerd tests/process/harness-mcp-workerd-schema.mjs
 
-# Harness L1: build and types, including tests and examples (root `lint` covers its lint)
-harness-quick: harness-deps
-    pnpm --dir harness build
-    pnpm --dir harness typecheck
-
-# Harness L2: adds loopback tests and the Node workerd export condition
-harness-check: harness-quick
-    pnpm --dir harness exec vitest run
-    pnpm --dir harness test:workerd
-
-# Harness L3: install the packed archives outside the workspace and run the standalone example
-harness-packed: harness-deps pack
-    mkdir -p dist/boundary-telemetry
-    pnpm --dir telemetry pack --pack-destination ../dist/boundary-telemetry
-    pnpm --dir harness pack:dist
-    cd harness && node tests/process/packed-consumer.mjs
+# Harness L3: install the packed SDK outside the workspace and run the standalone example
+harness-packed: pack
+    node ./tests/process/harness-packed.mjs
 
 # Harness L5: real Electron main-process ports with an injected receiver
-harness-electron: harness-deps
-    pnpm --dir harness test:electron-port
+harness-electron: build
+    env -u ELECTRON_RUN_AS_NODE pnpm --dir packages exec electron ../tests/process/harness-electron-port.cjs
 
 # =============================================================================
 # Local packaging and release tooling

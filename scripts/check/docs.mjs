@@ -25,9 +25,8 @@ const corpus = ["README.md", ...docs];
 const markdownFiles = corpus.map((path) => resolve(root, path));
 const linkedFiles = [
   ...markdownFiles,
-  resolve(root, "harness/README.md"),
-  ...["harness/docs", "harness/examples"].flatMap((dir) =>
-    markdownUnder(dir).map((file) => resolve(root, file))),
+  resolve(root, "packages/harness/README.md"),
+  ...markdownUnder("examples/harness").map((file) => resolve(root, file)),
 ];
 
 function parseFrontMatter(source) {
@@ -260,7 +259,7 @@ for (const key of Object.keys(manifest.exports ?? {}).filter((key) => key !== ".
   const end = "<!-- subpaths:end -->";
   const rows = Object.entries(manifest.exports ?? {}).filter(([key]) => key !== "./package.json").map(([key, target]) => {
     const specifier = key === "." ? manifest.name : `${manifest.name}/${key.slice(2)}`;
-    const owner = target.slice(2).split("/").slice(0, 2).join("/");
+    const owner = target.startsWith("./harness/") ? "harness" : target.slice(2).split("/").slice(0, 2).join("/");
     return `| \`${specifier}\` | \`${owner}\` | \`${target.slice(2)}\` |`;
   });
   const table = `| Import | Owner | Source |\n| --- | --- | --- |\n${rows.join("\n")}\n`;

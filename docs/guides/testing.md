@@ -23,19 +23,17 @@ names and run the same tier:
 
 | Tier | Commands | Adds |
 | --- | --- | --- |
-| L1 | `just quick` / `pnpm run quick` | Documentation checks, TypeScript types, oxlint, Harness build and types, Rust formatting and compilation |
+| L1 | `just quick` / `pnpm run quick` | Documentation checks, TypeScript types, oxlint, Rust formatting and compilation |
 | L2 | `just check` / `pnpm run check` | TypeScript tests (including SDK module dependency rules), TypeScript 500-line limit, the reviewed public API surface, Rust default features plus Control tests, public package builds, Harness loopback tests |
-| L3 | `just gate` / `pnpm run gate` | Release crash/recovery and synthetic npm loopback tests, packed consumer, packed Harness archives, native C ABI smoke, Hono/Worker/Durable Object/generated Next harnesses, Rust/TypeScript Todo process proof, modern MCP SDK/Rust stdio wire proof, strict Rust lint, feature matrix, architecture checks |
+| L3 | `just gate` / `pnpm run gate` | Release crash/recovery and synthetic npm loopback tests, packed consumer, the packed Harness entries, native C ABI smoke, Hono/Worker/Durable Object/generated Next harnesses, Rust/TypeScript Todo process proof, modern MCP SDK/Rust stdio wire proof, strict Rust lint, feature matrix, architecture checks |
 | L4 | `just ci` / `pnpm run ci` | Vite and Electron localhost transports, composition over TCP, warning-denied Rust docs, the pure core on both wasm targets, and re-derivation of the reviewed vectors and import-check fixtures |
 | L5 | `just e2e` | The WebAssembly guest matrix (Zig, Rust, JavaScript, Python, Go); native Next, Worker, Durable Object, Vite, and Electron smokes; Harness Electron ports; Bun packed consumers; the persistent-bot and native WebSocket room workflows; and the in-process Todo fixture |
 
-Harness is optional for SDK consumers. While editing it, run
-`just harness-quick` for its build and types (L1), then `just harness-check` to add
-loopback tests and the Node workerd condition (L2). Use `just harness-packed`
-to install the three archives outside the workspace and exercise the five
-Harness exports (L3). `just harness-electron` checks real main-process ports
-with an injected receiver (L5). See the [serving guide](../../harness/docs/serving.md)
-for optional fixtures.
+While editing Harness, run `just test-harness` for its loopback tests, built entry
+portability and the Node workerd condition (L2). Use `just harness-packed` to
+install the packed SDK outside the workspace and exercise the Harness entries
+(L3). `just harness-electron` checks real main-process ports with an injected
+receiver (L5). See the [serving guide](./harness.md) for optional fixtures.
 
 `just api-surface` compares every exported name and declaration of the built
 SDK with `tests/fixtures/api-surface.json`. A pure refactor leaves it unchanged;

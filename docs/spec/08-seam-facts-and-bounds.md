@@ -113,7 +113,7 @@ MUST fail explicitly (returning an error rather than silently dropping).
 
 ## Completeness-bounded telemetry debt reports
 
-External telemetry aggregators (such as `@foxworth/boundary-telemetry` and
+External telemetry aggregators (such as `@foxworth/boundary/telemetry` and
 `boundary-telemetry`) operate strictly outside the enforcement kernel. Every
 portable `BoundaryDebtReport` (version 1) MUST carry explicit completeness
 counts (`observed`, `dropped`, `evicted`, `overflowed`) and raw guardrail

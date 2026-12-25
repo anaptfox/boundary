@@ -1,6 +1,6 @@
 {
   "name": "@foxworth/boundary",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Typed, host-owned interfaces for narrow and accountable interaction",
   "license": "Apache-2.0",
   "author": "Taron Foxworth",
@@ -36,6 +36,11 @@
     "./frameworks/trpc": "./adapters/frameworks/trpc.ts",
     "./frameworks/vite": "./adapters/frameworks/vite.ts",
     "./handoff": "./core/handoff/index.ts",
+    "./harness": "./harness/core/index.ts",
+    "./harness/electron": "./harness/electron/index.ts",
+    "./harness/mcp": "./harness/mcp/index.ts",
+    "./harness/node": "./harness/node/index.ts",
+    "./harness/telemetry": "./harness/telemetry/index.ts",
     "./http": "./adapters/http/index.ts",
     "./http/node": "./adapters/http/node.ts",
     "./inspector": "./callers/inspector/index.ts",
@@ -45,6 +50,7 @@
     "./program/zod": "./core/program/zod.ts",
     "./reach": "./discovery/reach/index.ts",
     "./react": "./callers/react/index.ts",
+    "./telemetry": "./core/telemetry/index.ts",
     "./testing": "./core/testing/index.ts",
     "./waist": "./adapters/waist/index.ts",
     "./webmcp": "./callers/webmcp/index.ts",
@@ -57,6 +63,7 @@
     "#host/control": "./core/host/control.ts"
   },
   "peerDependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
     "@trpc/server": "^11.18.0",
     "electron": ">=33.0.0",
     "hono": "^4.0.0 || ^5.0.0",
@@ -82,6 +89,9 @@
     },
     "electron": {
       "optional": true
+    },
+    "@modelcontextprotocol/server": {
+      "optional": true
     }
   },
   "sideEffects": [
@@ -92,7 +102,8 @@
     "@bytecodealliance/jco": "1.44.0",
     "@cloudflare/workers-types": "^5.20261217.1",
     "@noble/hashes": "^2.4.0",
-    "electron": "^45.5.0"
+    "electron": "^45.5.0",
+    "@modelcontextprotocol/server": "^2.6.0"
   },
   "publishConfig": {
     "access": "public",
@@ -128,6 +139,14 @@
         "node": "./dist/frameworks/vite.js"
       },
       "./handoff": "./dist/handoff.js",
+      "./harness": "./dist/harness.js",
+      "./harness/electron": "./dist/harness/electron.js",
+      "./harness/mcp": "./dist/harness/mcp.js",
+      "./harness/node": {
+        "types": "./dist/harness/node.d.ts",
+        "node": "./dist/harness/node.js"
+      },
+      "./harness/telemetry": "./dist/harness/telemetry.js",
       "./http": "./dist/http.js",
       "./http/node": {
         "types": "./dist/http/node.d.ts",
@@ -140,6 +159,7 @@
       "./program/zod": "./dist/program/zod.js",
       "./reach": "./dist/reach.js",
       "./react": "./dist/react.js",
+      "./telemetry": "./dist/telemetry.js",
       "./testing": "./dist/testing.js",
       "./waist": "./dist/waist.js",
       "./webmcp": "./dist/webmcp.js",

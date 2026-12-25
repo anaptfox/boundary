@@ -28,6 +28,7 @@
     "packages/**/*.tsx",
     "scripts/**/*.ts",
     "examples/apps/typescript",
+    "examples/harness",
     "examples/concepts/typescript",
     "examples/snippets/typescript",
     "tests/fixtures/runtimes/**/*.ts",

@@ -3,7 +3,7 @@
 Reach records, plus the specified HTTP framing and a client used to reach a Binding.
 
 - **Tier:** composition · **Minimum Rust:** 1.98 · **Publishing:** not published (`publish = false`)
-- **TypeScript counterparts:** `@foxworth/boundary/reach` (records) and `@foxworth/boundary/http/protocol` (framing)
+- **TypeScript counterparts:** `@foxworth/boundary/reach` (records) and `@foxworth/boundary/http` (framing)
 
 A Reach record locates a Binding without granting authority. The framing module defines routes, status selection, and rejection bodies as pure decisions. It runs no server; serving stays with the host.
 

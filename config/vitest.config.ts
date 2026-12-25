@@ -7,7 +7,7 @@ export default defineConfig({
       "tests/typescript/**/*.test.ts",
       "tests/typescript/**/*.test.tsx",
     ],
-    exclude: ["tests/typescript/live/**", "tests/typescript/cross-language/**", "**/node_modules/**"],
+    exclude: ["tests/typescript/live/**", "tests/typescript/cross-language/**", "tests/typescript/harness/**", "**/node_modules/**"],
     env: { BOUNDARY_COMPOSITION_LIVE: "0" },
   },
 });

@@ -1,16 +1,17 @@
 # Boundary SDK
 
 `@foxworth/boundary` is one package with explicit subpath interfaces. The root
-exports native host authoring. Core, discovery, callers, and adapters
+exports native host authoring. Core, discovery, callers, adapters, and Harness
 are source modules; they are not independently published packages. Optional
 runtimes are peer dependencies loaded only by the selected subpath.
 
 ```text
 packages/
-  core/        program, host, drafts, artifact, handoff, control
+  core/        program, host, drafts, artifact, handoff, control, telemetry
   discovery/   reach, bus
   callers/     client, inspector, react, webmcp
   adapters/    http, frameworks, cloudflare, electron
+  harness/     core, node, mcp, electron, telemetry
 ```
 
 Use `defineInteraction` from `@foxworth/boundary` for a declaration, then
@@ -27,7 +28,7 @@ install `zod` and pass `schemas: [zodSchemaAdapter]` to `createHost` or
 React, framework and Electron integrations load their peers on demand.
 
 Boundary includes browser WebMCP. TypeScript MCP servers use
-`@foxworth/harness/mcp`. Float applications can read Automerge snapshots
+`@foxworth/boundary/harness/mcp`. Float applications can read Automerge snapshots
 through `@foxworth/float/automerge`.
 
 Each module is one folder of source files; there is no per-module `src/`.
@@ -69,6 +70,11 @@ docs check fails when it drifts.
 | `@foxworth/boundary/frameworks/trpc` | `adapters/frameworks` | `adapters/frameworks/trpc.ts` |
 | `@foxworth/boundary/frameworks/vite` | `adapters/frameworks` | `adapters/frameworks/vite.ts` |
 | `@foxworth/boundary/handoff` | `core/handoff` | `core/handoff/index.ts` |
+| `@foxworth/boundary/harness` | `harness` | `harness/core/index.ts` |
+| `@foxworth/boundary/harness/electron` | `harness` | `harness/electron/index.ts` |
+| `@foxworth/boundary/harness/mcp` | `harness` | `harness/mcp/index.ts` |
+| `@foxworth/boundary/harness/node` | `harness` | `harness/node/index.ts` |
+| `@foxworth/boundary/harness/telemetry` | `harness` | `harness/telemetry/index.ts` |
 | `@foxworth/boundary/http` | `adapters/http` | `adapters/http/index.ts` |
 | `@foxworth/boundary/http/node` | `adapters/http` | `adapters/http/node.ts` |
 | `@foxworth/boundary/inspector` | `callers/inspector` | `callers/inspector/index.ts` |
@@ -78,6 +84,7 @@ docs check fails when it drifts.
 | `@foxworth/boundary/program/zod` | `core/program` | `core/program/zod.ts` |
 | `@foxworth/boundary/reach` | `discovery/reach` | `discovery/reach/index.ts` |
 | `@foxworth/boundary/react` | `callers/react` | `callers/react/index.ts` |
+| `@foxworth/boundary/telemetry` | `core/telemetry` | `core/telemetry/index.ts` |
 | `@foxworth/boundary/testing` | `core/testing` | `core/testing/index.ts` |
 | `@foxworth/boundary/waist` | `adapters/waist` | `adapters/waist/index.ts` |
 | `@foxworth/boundary/webmcp` | `callers/webmcp` | `callers/webmcp/index.ts` |

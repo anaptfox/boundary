@@ -32,7 +32,7 @@ import {
   createTelemetryAggregator,
   type BoundaryDebtReport,
   type OverbroadProjectionFinding,
-} from "../../telemetry/src/index";
+} from "@foxworth/boundary/telemetry";
 
 const DIGEST_A = `sha256:${"a".repeat(64)}` as Sha256Digest;
 const DIGEST_B = `sha256:${"b".repeat(64)}` as Sha256Digest;

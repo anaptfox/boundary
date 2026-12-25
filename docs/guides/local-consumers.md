@@ -69,11 +69,13 @@ consumer's retained snapshot without depending on this checkout.
 ## Upgrading integrations
 
 Check imports before replacing a pinned archive. Keep consumers on their
-previous snapshot until they have migrated every retired TypeScript subpath.
+previous snapshot until they have migrated every retired package and subpath.
 
-| Previous subpath | Where the integration lives now |
+| Previous import | Where the integration lives now |
 | --- | --- |
-| `/mcp` | [Harness MCP serving](../reference/adapters.md#typescript-mcp-serving) via `@foxworth/harness/mcp`. Browser WebMCP remains in Boundary. |
+| `@foxworth/harness` and its subpaths | `@foxworth/boundary/harness` and the same subpaths ([migration](./harness.md#migrating-to-05)) |
+| `@foxworth/boundary-telemetry` | `@foxworth/boundary/telemetry` |
+| `/mcp` | [Harness MCP serving](../reference/adapters.md#typescript-mcp-serving) via `@foxworth/boundary/harness/mcp`. Browser WebMCP remains in Boundary. |
 | `/automerge` | Float applications use `@foxworth/float/automerge`. Preserve the original document history and verify write preconditions. |
 | `/yjs` | The application owns Yjs snapshot handling. |
 | `/plugin` | [Sigil components](./plugins.md) via `@foxworth/sigil-component`. Install its matching Jco peer and preserve its worker assets. |
@@ -112,54 +114,9 @@ consumer's type checks, tests, build, and relevant runtime checks separately.
 Report artifact verification and those checks separately; a receipt proves
 integrity against supplied evidence, not publisher authenticity.
 
-## Packing `@foxworth/boundary-telemetry` alongside `@foxworth/boundary`
-
-`@foxworth/boundary-telemetry` (`telemetry/package.json`) is a separate pure
-sibling package with zero runtime dependencies and a one-way peer dependency on
-`@foxworth/boundary`. It builds and packs independently so hosts that want zero
-telemetry never install it.
-
-In the Boundary checkout, after `just pack`, build and pack
-`@foxworth/boundary-telemetry` into its own staging directory and record
-its tarball SHA-256 digest.
-
-```console
-pnpm --dir telemetry exec tsdown
-mkdir -p dist/boundary-telemetry
-pnpm --dir telemetry pack --pack-destination ../dist/boundary-telemetry
-shasum -a 256 "dist/boundary-telemetry/foxworth-boundary-telemetry-$(node -p 'require("./telemetry/package.json").version').tgz"
-```
-
-In the consuming project, use the same SDK variables as before. Set
-`TELEMETRY_SHA256_HEX` to the digest printed above. This snapshot requires
-a matching `@foxworth/boundary` version.
-
-```console
-telemetry="foxworth-boundary-telemetry-${VERSION:?Set VERSION}.tgz"
-target="vendor/boundary-telemetry/${TELEMETRY_SHA256_HEX:?Set TELEMETRY_SHA256_HEX}"
-mkdir -p "$target"
-cp ".vendor/boundary/dist/boundary-telemetry/$telemetry" "$target/"
-pnpm add "file:$vendor/$archive" "file:$target/$telemetry"
-```
-
-When reporting a local consumer update that includes telemetry, report each
-package's evidence separately:
-
-- installed vendor path, tarball SHA-256, and content digest for
-  `@foxworth/boundary` (verified via `verifyPackReceipt` and
-  `verifyContentManifest`);
-- installed vendor path and tarball SHA-256 (plus content digest when a receipt
-  is generated for its staged tree) for `@foxworth/boundary-telemetry`;
-- source commit SHA and dirty state of this Boundary checkout; and
-- the consumer's own typecheck, test, build, and runtime check results.
-
-`@foxworth/boundary-telemetry` externalizes `@foxworth/boundary` and all of its
-subpaths; keep both packages externalized in reusable libraries so module-instance
-authenticity checks stay intact.
-
 ## Single-instance `peerDependencies` hygiene
 
-Sibling packages and reusable libraries MUST declare `@foxworth/boundary` in
+Reusable libraries MUST declare `@foxworth/boundary` in
 `peerDependencies` (not `dependencies`), keep a `devDependency` for their own
 tests if needed, and externalize `@foxworth/boundary` plus every subpath
 (`@foxworth/boundary/*`) from their built output.
