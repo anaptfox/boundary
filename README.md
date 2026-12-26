@@ -1,10 +1,17 @@
-# Boundary
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-sand.svg">
+  <img src="assets/brand/logo-ink.svg" alt="Boundary" width="420">
+</picture>
+</h1>
 
 **Define your application's actions once. Give each caller the interface it needs.**
 
 Boundary is a TypeScript and Rust library for defining typed, inspectable action
 contracts. It checks compatibility when you connect handlers and applies your
 admission rules on every call.
+
+![A line is drawn around the actions each caller can use. An agent's call to preview succeeds, its call to promote is denied at the line, and the owner's call to promote succeeds.](assets/brand/boundary.gif)
 
 ## One document, two callers
 
