@@ -4,6 +4,7 @@ import {
   RemoteInvocationError,
   type HandoffInvocation,
   type HandoffOutcome,
+  type RemoteProtocolRejection,
 } from "@foxworth/boundary/handoff";
 import type {
   ClientInspectOptions,
@@ -21,6 +22,34 @@ import {
   type WaistPeerKey,
   type WaistReceipt,
 } from "./types";
+
+/** The refusal in a receipt, or undefined unless it proves the packet never started. */
+function validatedRejection(receipt: WaistReceipt): RemoteProtocolRejection | undefined {
+  const rejection = receipt.rejection;
+  if (
+    receipt.status !== "rejected" ||
+    receipt.certainty !== "not-started" ||
+    rejection?.kind !== "protocol" ||
+    typeof rejection.code !== "string" ||
+    rejection.code.length === 0 ||
+    typeof rejection.path !== "string" ||
+    rejection.path.length === 0
+  ) {
+    return undefined;
+  }
+  const issues: unknown = rejection.issues;
+  const validIssues = issues === undefined || (
+    Array.isArray(issues) &&
+    issues.every(
+      (issue) =>
+        issue !== null &&
+        typeof issue === "object" &&
+        typeof issue.path === "string" &&
+        typeof issue.message === "string",
+    )
+  );
+  return validIssues ? rejectionToError(rejection) : undefined;
+}
 
 /**
  * Adapt a `WaistCourier` + peer + capability claim into a Boundary `ClientTransport`.
@@ -115,6 +144,8 @@ export function createBoundaryWaistTransport(
           `waist courier failed: ${receipt.reason ?? "undelivered"}`,
         );
       }
+      const rejection = validatedRejection(receipt);
+      if (rejection !== undefined) throw rejection;
       throw new AdapterError(
         "INVALID_RESPONSE",
         "waist.inspect",
@@ -167,27 +198,8 @@ export function createBoundaryWaistTransport(
       }
 
       if (receipt.status === "rejected") {
-        const rej = receipt.rejection;
-        if (
-          receipt.certainty === "not-started" &&
-          rej !== undefined &&
-          rej.kind === "protocol" &&
-          typeof rej.code === "string" &&
-          rej.code.length > 0 &&
-          typeof rej.path === "string" &&
-          rej.path.length > 0 &&
-          (rej.issues === undefined ||
-            (Array.isArray(rej.issues) &&
-              rej.issues.every(
-                (issue) =>
-                  issue !== null &&
-                  typeof issue === "object" &&
-                  typeof issue.path === "string" &&
-                  typeof issue.message === "string",
-              )))
-        ) {
-          throw rejectionToError(rej);
-        }
+        const rejection = validatedRejection(receipt);
+        if (rejection !== undefined) throw rejection;
         throw new RemoteInvocationError(
           "response",
           "waist endpoint returned unvalidated or internal rejection",

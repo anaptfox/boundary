@@ -132,7 +132,7 @@ export function createProjectionClient(
     try {
       value = await transport.inspect();
     } catch (error) {
-      if (error instanceof AdapterError) throw error;
+      if (error instanceof AdapterError || error instanceof RemoteProtocolRejection) throw error;
       throw new AdapterError("TRANSPORT_FAILURE", "transport.inspect", "the Binding handshake failed", { cause: error });
     }
     try {

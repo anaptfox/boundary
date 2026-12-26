@@ -277,6 +277,8 @@ export function createRemoteSession(
         if (stale || sessionSignal?.aborted) {
           throw localFailure("STALE_CONNECTION");
         }
+        // The host answered and said why. That is more use than "unavailable".
+        if (error instanceof RemoteProtocolRejection) throw error;
         if (error instanceof AdapterError && error.code === "INVALID_RESPONSE") {
           throw localFailure("INVALID_DISCOVERY");
         }

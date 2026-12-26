@@ -822,6 +822,55 @@ describe("createHandoffDispatcher, lifted createRemoteSession, and multi-transpo
 });
 
 describe("@foxworth/boundary/waist structural courier adapter", () => {
+  it("reports why a host refused the manifest, through every client layer", async () => {
+    const app = createNotesApp();
+    const endpoint = exposeBoundaryOnWaist<HostCtx>(app.slot, {
+      context: (packet) => ({ actor: packet.from }),
+      verifyPacket: () => ({ ok: false, code: "CLAIM_REVOKED" }),
+    });
+    const refusing = () => createBoundaryWaistTransport(
+      { name: "in-memory-waist", send: (packet) => endpoint.receive(packet) },
+      "peer:host",
+      null,
+    );
+    const refusal = { name: "RemoteProtocolRejection", code: "CLAIM_REVOKED", path: "waist.packet.verify", certainty: "not-started" };
+
+    await expect(refusing().inspect()).rejects.toMatchObject(refusal);
+    const client = createProjectionClient(refusing());
+    await expect(client.inspect()).rejects.toMatchObject(refusal);
+    await expect(client.callRaw("notes.read", { id: "a" })).rejects.toMatchObject(refusal);
+    const session = createRemoteSession({
+      transport: refusing(),
+      expectedInstallationId: app.installation.installationId,
+      maxAgeMs: 0,
+    });
+    await expect(session.inspect()).rejects.toMatchObject(refusal);
+    await expect(session.invoke({ interactionId: "notes.read", mode: "direct" }, { id: "a" })).rejects.toMatchObject(refusal);
+  });
+
+  it("does not pass on a manifest refusal it cannot validate", async () => {
+    const refuseWith = (rejection: unknown) => createBoundaryWaistTransport(
+      {
+        name: "untrusted",
+        send: async (packet) => ({
+          v: 1, packetId: packet.id, certainty: "not-started", status: "rejected", rejection,
+        }) as WaistReceipt,
+      },
+      "peer:host",
+      null,
+    );
+    for (const rejection of [
+      undefined,
+      { kind: "internal", code: "REMOTE_EXECUTION_FAILED", certainty: "not-started", message: "x" },
+      { kind: "protocol", code: "", path: "p" },
+      { kind: "protocol", code: "C", path: "p", issues: "not a list" },
+    ]) {
+      await expect(refuseWith(rejection).inspect()).rejects.toMatchObject({
+        name: "AdapterError", code: "INVALID_RESPONSE", path: "waist.inspect",
+      });
+    }
+  });
+
   it("enforces direct vs request, outer/inner bindingDigest pins, positive active-root hooks, 4 certainties, and rebind", async () => {
     const app = createNotesApp();
     const activeRoots = new Set<string>(["peer:host"]);
