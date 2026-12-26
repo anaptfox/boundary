@@ -1,6 +1,6 @@
 {
   "name": "@foxworth/boundary",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Typed, host-owned interfaces for narrow and accountable interaction",
   "license": "Apache-2.0",
   "author": "Taron Foxworth",

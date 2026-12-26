@@ -13,6 +13,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+---
+
+## [0.5.1] — not published
+
+### Changed
+- Binding the same program again reuses its validated manifest, and canonical JSON encoding does less work, in both SDKs. Admission and revocation stay local to each binding.
+
 ### Fixed
 - When a host refuses to show its manifest over `@foxworth/boundary/waist`, the caller now gets a `RemoteProtocolRejection` with the host's code, such as a revoked claim. It used to be a generic `INVALID_RESPONSE`. `createProjectionClient` and `createRemoteSession` pass the rejection through, as they already did for invocations.
 
