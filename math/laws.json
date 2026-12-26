@@ -1,0 +1,57 @@
+[
+  {
+    "id": "certainty.fault-legality",
+    "spec": "04-projections-handoffs-and-conformance",
+    "fixture": "fault-legality",
+    "typescript": "fault-legality",
+    "rust": "fault_legality",
+    "module": "Certainty",
+    "theorems": ["Boundary.definite_iff", "Boundary.evidence_refines", "Boundary.lost_reply_unknown", "Boundary.partial_effect_possible", "Boundary.declared_error_completed", "Boundary.no_completed_fault"]
+  },
+  {
+    "id": "handoff.response-identity",
+    "spec": "04-projections-handoffs-and-conformance",
+    "fixture": "handoff-response",
+    "typescript": "handoff-response-laws",
+    "rust": "handoff_v1",
+    "module": "Handoff",
+    "theorems": ["Boundary.Handoff.mismatch_unknown", "Boundary.Handoff.sound"]
+  },
+  {
+    "id": "control.recovery",
+    "spec": "03-control-and-recovery",
+    "fixture": "control-recovery",
+    "typescript": "control-durable-crash",
+    "rust": "control_lifecycle",
+    "module": "Recovery",
+    "theorems": ["BoundaryRecovery.replay_stutters", "BoundaryRecovery.live_refuses_settlement", "BoundaryRecovery.reconcile_never_applies", "BoundaryRecovery.terminal_stable", "BoundaryRecovery.no_reapplication"]
+  },
+  {
+    "id": "binding.restriction",
+    "spec": "04-projections-handoffs-and-conformance",
+    "fixture": "binding-restriction",
+    "typescript": "binding-restriction",
+    "rust": "binding_restriction",
+    "module": "Authority",
+    "theorems": ["BoundaryAuthority.child_preserves_runs", "BoundaryAuthority.revoked_after_await_blocks_child", "BoundaryAuthority.dispatched_iff_both_allow"]
+  },
+  {
+    "id": "plan.preflight-and-waves",
+    "spec": "07-plans",
+    "fixture": "plan",
+    "typescript": "plan-conformance",
+    "rust": "plan_conformance",
+    "module": "Plans",
+    "theorems": ["BoundaryPlans.failed_preflight_starts_nothing", "BoundaryPlans.independent_wave_commutes"]
+  },
+  {
+    "id": "theory.resolution",
+    "module": "Recovery",
+    "theorems": ["BoundaryRecovery.poll_simulates", "BoundaryRecovery.fair_resolution_gap"]
+  },
+  {
+    "id": "theory.world-transfer",
+    "module": "WorldProbability",
+    "theorems": ["BoundaryConnections.resolution_by_deadline", "BoundaryConnections.resolution_plan_transfer"]
+  }
+]

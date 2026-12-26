@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "cases": [
+    { "cause": "invalid-input", "direct": ["not-started"], "request": ["not-started"] },
+    { "cause": "revoked", "direct": ["not-started"], "request": ["not-started"] },
+    { "cause": "admission-failed", "direct": ["not-started"], "request": ["not-started"] },
+    { "cause": "invalid-invocation", "direct": ["not-started"], "request": ["not-started"] },
+    { "cause": "request-failed", "direct": [], "request": ["not-started"] },
+    { "cause": "idempotency-conflict", "direct": [], "request": ["not-started"] },
+    { "cause": "idempotency-fenced", "direct": [], "request": ["not-started"] },
+    { "cause": "precondition-failed", "direct": [], "request": ["not-started"] },
+    { "cause": "invalid-realization-outcome", "direct": ["unknown"], "request": [] },
+    { "cause": "realization-failed", "direct": ["not-started", "not-completed", "unknown"], "request": ["unknown"] }
+  ]
+}

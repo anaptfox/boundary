@@ -122,6 +122,22 @@ describe("owned boundary snapshots", () => {
 const responseLaws = JSON.parse(readFileSync(new URL("../conformance/v1/handoff-response.json", import.meta.url), "utf8")) as { cases: Array<{ field: string; replacement: string }> };
 describe("reviewed cross-language response pins", () => {
   for (const { field, replacement } of responseLaws.cases) {
+    it(`keeps mismatched ${field} unknown without a second dispatch`, async () => {
+      const f = await fixture();
+      let calls = 0;
+      const client = createProjectionClient({
+        inspect: async () => f.binding.manifest,
+        invoke: async invocation => {
+          calls++;
+          const outcome = await executeHandoff(f.binding, invocation, { role: "owner" });
+          return { ...outcome, [field]: replacement };
+        },
+      });
+      await expect(client.call(f.projection.handles.create, { title: "once" }))
+        .rejects.toMatchObject({ certainty: "unknown" });
+      expect(calls).toBe(1);
+      expect(f.rows).toHaveLength(1);
+    });
     it(`rejects mismatched ${field}`, async () => {
       const f = await fixture();
       const invocation = await createHandoffInvocation(f.binding.manifest, "todos.create", "direct", { title: "ok" });

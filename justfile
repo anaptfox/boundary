@@ -474,3 +474,19 @@ release-review stage run:
 # After npm stage approve: prove npm serves that candidate with valid signatures
 release-verify run:
     node ./scripts/release/verify.mjs --run {{ quote(run) }}
+
+# Check the standalone Lean models
+math:
+    bash math/check.sh
+
+# Also check the correspondence against a World Math source checkout
+math-worlds worlds="../math-of-worlds":
+    bash math/check.sh "{{worlds}}"
+
+# Compare the local Lean models and both native SDKs against shared fixtures
+math-conformance: math
+    node math/conformance.mjs
+
+# Include the optional World Math correspondences in the same run
+semantics worlds="../math-of-worlds": (math-worlds worlds)
+    node math/conformance.mjs
