@@ -29,7 +29,7 @@ try {
     for (const key of ${JSON.stringify(Object.keys(adapters))}) {
       await assert.rejects(import("@foxworth/boundary" + key.slice(1)), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
     }
-    for (const key of ["", "/program", "/control", "/handoff", "/client", "/http", "/webmcp", "/waist", "/reach", "/bus", "/telemetry", "/harness", "/harness/node", "/harness/electron", "/harness/telemetry"]) {
+    for (const key of ["", "/program", "/control", "/handoff", "/client", "/http", "/webmcp", "/waist", "/reach", "/bus", "/telemetry", "/devtools", "/harness", "/harness/node", "/harness/electron", "/harness/telemetry"]) {
       const url = import.meta.resolve("@foxworth/boundary" + key);
       assert(url.startsWith(new URL("./node_modules/@foxworth/boundary/dist/", import.meta.url).href));
       await import(url);

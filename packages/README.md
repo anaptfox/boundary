@@ -7,7 +7,7 @@ runtimes are peer dependencies loaded only by the selected subpath.
 
 ```text
 packages/
-  core/        program, host, drafts, artifact, handoff, control, telemetry
+  core/        program, host, drafts, artifact, handoff, control, telemetry, testing, devtools
   discovery/   reach, bus
   callers/     client, inspector, react, webmcp
   adapters/    http, frameworks, cloudflare, electron
@@ -62,6 +62,7 @@ docs check fails when it drifts.
 | `@foxworth/boundary/cloudflare` | `adapters/cloudflare` | `adapters/cloudflare/index.ts` |
 | `@foxworth/boundary/control` | `core/control` | `core/control/index.ts` |
 | `@foxworth/boundary/control/host` | `core/control` | `core/control/host.ts` |
+| `@foxworth/boundary/devtools` | `core/devtools` | `core/devtools/index.ts` |
 | `@foxworth/boundary/drafts` | `core/drafts` | `core/drafts/index.ts` |
 | `@foxworth/boundary/electron` | `adapters/electron` | `adapters/electron/index.ts` |
 | `@foxworth/boundary/electron/ipc` | `adapters/electron` | `adapters/electron/ipc.ts` |

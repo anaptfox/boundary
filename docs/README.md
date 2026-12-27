@@ -78,6 +78,7 @@ Import the subpath that owns the capability you need. The TypeScript entry point
 | `@foxworth/boundary/program` | Portable contracts, identity digests, compatibility diffs, `b.*` schema builder | [Program](./reference/program.md) |
 | `@foxworth/boundary/plan` | Handler-free multi-step Plans, minimal Projections, parallel waves, atomic preflight | [Plans spec](./spec/07-plans.md) |
 | `@foxworth/boundary/testing` | Deterministic test adapters and contract-verification harnesses | [Testing](./guides/testing.md) |
+| `@foxworth/boundary/devtools` | Discover cross-caller reads and compare application behavior on isolated fixtures | [DevTools](./guides/testing.md#devtools) |
 | `@foxworth/boundary/build` | Explicit loading and build-time artifact generation | [Build](./reference/build.md) |
 | `@foxworth/boundary/artifact` | Node-only verification and supplied artifact comparison | [Artifacts](./reference/artifact.md) |
 | `@foxworth/boundary/drafts` | Propose, accept, and reject Drafts over a host-supplied store | [Host](./reference/host.md) |

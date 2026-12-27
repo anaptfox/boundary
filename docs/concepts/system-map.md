@@ -71,6 +71,7 @@ everyday host & authoring
   @foxworth/boundary              core host, b.* schemas, createHost, BindingSlot
   @foxworth/boundary/plan         handler-free Plans, parallel waves, atomic preflight
   @foxworth/boundary/testing      MemoryJournal, TestClock, contract-verification harnesses
+  @foxworth/boundary/devtools     observe flows, check behavior and compare implementations
   @foxworth/boundary/drafts       propose, accept, and reject Drafts
   @foxworth/boundary/observations observed-read capture and footprint reuse
   @foxworth/boundary/build        explicit loading and build-time artifact generation

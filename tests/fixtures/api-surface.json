@@ -431,6 +431,20 @@
     "RequestInvocationMeta": "type RequestInvocationMeta=Readonly<{readonly idempotencyKey?:string;readonly preconditions?:JsonValue;}>;",
     "contributeControlRequests": "function contributeControlRequests<Definitions extends InteractionDefinitions,Actor,Context>(compiled:CompiledInteractions<Definitions>,requester:ControlRequester<Actor,Context>,contributions:ControlRequestContributions<Definitions,Actor,Context>):HostControlRequestContributions<Definitions,Context>;"
   },
+  "./devtools": {
+    "Behavior": "type Behavior<T>={id:string;readonly expected:JsonValue;}&({run(subject:T):Promise<JsonValue>;}|{/** Resolve input before mutating. Only run()evidence enters the report. */ prepare(subject:T,matches?:(input:JsonValue)=>boolean):Promise<{input:JsonValue;run():Promise<JsonValue>;}|undefined>;});",
+    "BehaviorComparison": "type BehaviorComparison=Readonly<{verdict:\"pass\"|\"regression\"|\"inconclusive\";before:BehaviorResult;after:BehaviorResult;}>;",
+    "BehaviorResult": "type BehaviorResult=Readonly<{rule:string;verdict:\"pass\"|\"fail\"|\"inconclusive\";reason?:\"input-mismatch\";evidence:{expected:JsonValue;actual:JsonValue;};trace:DevToolsTrace;}>;",
+    "DevToolsCall": "type DevToolsCall={caller:string;interaction:string;realization:string;outcome:SeamOutcome[\"kind\"];certainty:InvocationCertainty;changes:readonly string[];reads:readonly string[];};",
+    "DevToolsTrace": "type DevToolsTrace={installation:string;installationDigest:Sha256Digest;/** Each caller can bind a different program from the same installation. */ programs:Record<string,Sha256Digest>;projections:Record<string,Sha256Digest>;calls:DevToolsCall[];debt:BoundaryDebtReport;complete:boolean;readbacks:Readback[];};",
+    "FixtureSubject": "type FixtureSubject<F>=F extends OpenFixture<infer Subject>? Subject:never;",
+    "OpenFixture": "type OpenFixture<T>=(tap:SeamTap)=>Promise<{subject:T;bindings:Record<string,{readonly manifest:ProjectionBindingManifest;}>;dispose?:()=>void|Promise<void>;}>;",
+    "Readback": "type Readback={after:{caller:string;interaction:string;};read:{caller:string;interaction:string;};shared:readonly string[];observed:boolean;};",
+    "check": "function check<T>(open:OpenFixture<T>,rule:Behavior<T>):Promise<BehaviorResult>;",
+    "compare": "function compare<T>(baseline:OpenFixture<T>,candidate:OpenFixture<T>,rule:Behavior<T>):Promise<BehaviorComparison>;",
+    "defineFixture": "function defineFixture<Host,Callers extends Record<string,Caller>>(create:(tools:{tap:SeamTap;caller:typeof caller;defer(cleanup:Cleanup):void;})=>Promise<{subject:Host;callers:Callers;}>):OpenFixture<Host>&{cases:OpenFixture<Callers>;};",
+    "observe": "function observe<T>(open:OpenFixture<T>,exercise:(subject:T)=>Promise<unknown>,options?:{capacity?:number;}):Promise<DevToolsTrace>;"
+  },
   "./drafts": {
     "DRAFT_REJECT_REASONS": "const DRAFT_REJECT_REASONS:readonly DraftRejectReason[];",
     "DraftAcceptOutput": "interface DraftAcceptOutput{readonly contract:InteractionContract;readonly contractDigest:Sha256Digest;}",

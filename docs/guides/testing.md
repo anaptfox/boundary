@@ -347,6 +347,37 @@ bindings, and WebMCP ports.
 Prove a serving Adapter cannot widen selection, access native dispatch, or
 infer admission from visibility.
 
+## DevTools
+
+When an agent completes a todo, does the screen show it as complete?
+The optional TypeScript subpath `@foxworth/boundary/devtools` helps an editor,
+test suite or CLI find that question and check the application's answer.
+
+- `observe(open, exercise)` runs a sequential flow. For each returned write,
+  look at `trace.readbacks` for direct reads by another caller whose declared
+  resources overlap the write. `observed` means the read returned before the
+  next overlapping write. A denied or rejected call with certainty
+  `not-started` cannot interrupt the sequence. A write with unknown outcome
+  can. Observation alone cannot identify the record or verify the value.
+- `check(open, rule)` compares the JSON returned by `rule.run` with
+  `rule.expected`. Use synthetic or redacted evidence. Reports include these
+  values even though the telemetry tap omits call payloads.
+- `compare(baseline, candidate, rule)` runs the same rule twice. A failing
+  candidate counts as a regression only with a passing baseline, matching
+  Programs and caller Projections, and the same expectation. For prepared
+  rules, the candidate must resolve the same JSON input before setup or
+  execution. A mismatch returns `inconclusive` with `after.reason` set to
+  `input-mismatch`. The prepared values stay local. A hand-written `run` rule
+  owns its own inputs and preconditions.
+
+Supply an `OpenFixture` factory that creates fresh, disposable state per run,
+wires the supplied tap to every Binding and returns the subject, named
+Bindings and optional cleanup function. Use distinct Binding digests from
+one Installation. A run with dropped observations or no calls withholds
+read suggestions and makes a behavior check inconclusive. The library cannot
+detect every missing tap. Exceptions propagate after cleanup. If both the
+exercise and cleanup fail, an `AggregateError` preserves both errors.
+
 ## Probe handler contracts
 
 For generated probes on a **disposable** fixture, call
