@@ -225,3 +225,42 @@ than removed to make a build pass.
 
 Action responses render fresh. The native action proof qualifies saved, stale,
 and denied states.
+
+## Verify an edit with DevTools
+
+Run `just folio-dev` from the workspace root. The [report](dev/report.ts)
+uses `@foxworth/boundary/devtools` directly. Each run opens a fresh
+[fixture](dev/fixture.ts) with the real editor and restricted reader Bindings,
+a temporary document directory and its own SQLite review journal. It needs
+no browser, running server, model or existing demo data.
+
+The example assumes a single writer process. Stores in the same module
+serialize revision checks and writes for the same physical directory,
+including symlink aliases. Independent directories use separate queues.
+
+```ts
+import { observe, compare, check } from "@foxworth/boundary/devtools";
+import { current, staleBody } from "./dev/fixture";
+import { edit, visibleSave, reviewOnly } from "./dev/behaviors";
+
+const trace = await observe(current, edit);
+const missing = trace.readbacks.filter(pair => !pair.observed);
+const comparison = await compare(current, staleBody, visibleSave);
+const review = await check(current, reviewOnly);
+```
+
+After the editor saves, the library suggests the reader's `documents.get`
+because both touch `documents`. The app decides which fields must agree.
+The intentionally broken candidate saves a new revision and title but keeps
+the old body. The per-handler schema probes accept both stores. A generated
+readback detects the mismatch, as does the explicit
+[readback rule](dev/behaviors.ts). It returns only booleans.
+
+The conflict exercise deliberately submits three stale writes. The analyzer
+detects the repeated conflict code. That observation alone cannot tell why
+the calls repeated. A separate case requests publication and checks status.
+It neither approves nor executes the proposal.
+
+Use `just folio-dev json` for structured results, `just folio-dev check` for
+the current store or `just folio-dev stale-body` for an intentional exit 1.
+The default demo expects the negative control to fail its rule.

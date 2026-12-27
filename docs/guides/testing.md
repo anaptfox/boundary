@@ -384,7 +384,58 @@ read suggestions and makes a behavior check inconclusive. The library cannot
 detect every missing tap. Exceptions propagate after cleanup. If both the
 exercise and cleanup fail, an `AggregateError` preserves both errors.
 
-## Probe handler contracts
+See the [Todo fixture](../../examples/apps/typescript/todo-multisurface/devtools.ts)
+and its [completion rule](../../examples/apps/typescript/todo-multisurface/completion.behavior.ts).
+Run `just todo-dev` to compare the working store with one that acknowledges a
+write and discards it.
+
+The [Folio report](../../examples/apps/typescript/document-workspace/dev/report.ts)
+uses the same API on disk. Run `just folio-dev` to see a store acknowledge a
+new revision even though the reader still sees the old body. Folio also checks
+that a publication request leaves a proposal pending human review. The
+application supplies that expectation explicitly. A proposal alone gives
+DevTools no evidence that publication happened.
+
+### Register callers once
+
+Use `defineFixture` to run an existing host flow and generated tests from
+the same factory. Use `caller(binding, context)` for a contextful Binding
+and `caller(binding)` for a contextless one. Generated calls spread the
+resulting typed `contextArgs` tuple after any input.
+The tool derives the named Bindings for observation and typed callers for
+`current.cases`. Each opening builds an isolated host. Register resource
+cleanup with `defer` as you go. Callbacks run in reverse order even if
+initialization fails. See the [Todo factory](../../examples/apps/typescript/todo-multisurface/fixture.ts)
+and the [Folio store and journal](../../examples/apps/typescript/document-workspace/dev/fixture.ts).
+
+### Generate a behavioral test
+
+Run `just behaviors draft folio` to inspect the generated save and read calls.
+The test reads the fixture's revision and fills title and body with distinct
+schema-valid strings. A Todo case instead selects an ID from the fixture's
+list before calling the writer. The draft's `sampleSource` describes the
+choice. No production request values are needed.
+
+The generated `.suggested` rule checks whether the reader sees the values the
+editor received. Both can agree on an old document body. Add an expectation
+that checks what the editor submitted.
+
+```ts
+import { check } from "@foxworth/boundary/devtools";
+import { current } from "./fixture";
+import { readbacks } from "./readbacks.generated";
+
+const save = readbacks["editor.save.reader.get"].expect({
+  savedBody: ({ input, seen }) => seen.body === input.body,
+});
+const result = await check(current.cases, save);
+```
+
+Run `just behaviors check` for both apps or `just behaviors demo` to include
+six faulty implementations. See the [generation example](../../examples/concepts/typescript/devtools/README.md)
+for the fixture shape, how to supply setup, and the limits of schema samples.
+
+### Probe handler contracts
 
 For generated probes on a **disposable** fixture, call
 `verifyDirectBinding(binding, context)` from `@foxworth/boundary/testing`.

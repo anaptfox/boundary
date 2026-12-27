@@ -382,6 +382,18 @@ browsers:
 inspector-browser-e2e: build
     node ./tests/process/inspector-e2e.mjs
 
+# Generate, inspect and run cross-caller tests against isolated Todo and Folio fixtures
+behaviors action="demo" app="both":
+    @node --import tsx ./examples/concepts/typescript/devtools/cli.ts {{ quote(action) }} {{ quote(app) }}
+
+# Exercise the document workspace in temporary storage with local DevTools
+folio-dev action="demo":
+    @node --import tsx ./examples/apps/typescript/document-workspace/dev/cli.ts {{ quote(action) }}
+
+# Local Todo DevTools example. The library works without this CLI.
+todo-dev action="demo" store="current" format="text":
+    @node --import tsx ./examples/apps/typescript/todo-multisurface/dev-cli.ts {{ quote(action) }} {{ quote(store) }} {{ quote(format) }}
+
 # Launch browser UI, Electron, MCP, and protocol doors together
 example-todo:
     pnpm --filter @foxworth/boundary-example-todo-multisurface start
