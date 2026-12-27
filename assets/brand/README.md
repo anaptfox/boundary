@@ -9,5 +9,6 @@ Use the `-ink` files on light backgrounds and the `-sand` files on dark ones.
 | `mark-*.svg` | The stroke alone. |
 | `icon-*.svg` | A tile split by the line, for favicons and avatars. |
 | `boundary.gif` | The launch film as a silent loop. |
+| `boundary.mp4` | The full film, 1920x1080, silent. |
 
 Colors: sand `#EBDDC5`, ink `#21170F`.

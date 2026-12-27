@@ -5,179 +5,140 @@
 </picture>
 </h1>
 
-**Define your application's actions once. Give each caller the interface it needs.**
+**Define your app's actions once. Give every caller its own interface.**
 
-Boundary is a TypeScript and Rust library for defining typed, inspectable action
-contracts. It checks compatibility when you connect handlers and applies your
-admission rules on every call.
+Your dashboard, CLI and AI agent shouldn't all be able to do the same things.
+With Boundary, you choose what each one gets, and every call is checked before
+your code runs. It comes as native TypeScript and Rust libraries.
 
-![A line is drawn around the actions each caller can use. An agent's call to preview succeeds, its call to promote is denied at the line, and the owner's call to promote succeeds.](assets/brand/boundary.gif)
+[![A line is drawn around the actions each caller can use. An agent's call to preview succeeds, its call to promote is denied at the line, and the owner's call to promote succeeds.](assets/brand/boundary.gif)](assets/brand/boundary.mp4)
 
-## One document, two callers
+## One app, four callers
 
-Sam can read a document and suggest edits. Only Alex, the editor, can accept
-them. Both work on the same document in one process.
+This is the app in the film. It has nine actions, and each caller gets the ones
+you list.
 
-[Run the example](#run-it-locally) to see how `createHost` from
-`@foxworth/boundary` connects the same handlers to two different interfaces.
-
-<!-- snippet:examples/snippets/typescript/document-review.ts#hero-host -->
+<!-- snippet:examples/snippets/typescript/deploy-app.ts#host -->
 ```ts
-const host = createHost(reviewInteractions, {
-  installationId: "review:local:1",
+const host = createHost(actions, {
+  installationId: "deploy:local:1",
   realizationVersion: "release-1",
-  handlers: application.handlers,
+  handlers,
   callers: {
-    contributor: {
-      direct: ["read", "suggest"],
-      admit: (actor: ReviewActor) => actor.kind === "contributor",
-    },
-    editor: {
-      direct: ["read", "suggest", "accept"],
-      admit: (actor: ReviewActor) => actor.kind === "editor",
+    dashboard: { direct: ["read", "logs", "metrics"], admit: isDashboard },
+    cli: { direct: ["read", "preview", "promote", "rollback"], admit: isCli },
+    agent: { direct: ["read", "logs", "preview"], admit: isAgent },
+    owner: {
+      direct: [
+        "read", "logs", "metrics", "preview", "promote",
+        "rollback", "domains", "secrets", "remove",
+      ],
+      admit: isOwner,
     },
   },
 });
 ```
 
-Sam’s interface has no `accept` method. What if Sam tries the editor’s
-interface? We can try both identities locally. A server would derive the actor
-from an authenticated session.
+The agent's interface has no `promote`. If the agent gets hold of the owner's
+interface instead, `admit` turns it away:
 
-<!-- snippet:examples/snippets/typescript/document-review.ts#hero-calls -->
+<!-- snippet:examples/snippets/typescript/deploy-app.ts#calls -->
 ```ts
-const sam = { id: "sam", kind: "contributor" } as const;
-const alex = { id: "alex", kind: "editor" } as const;
-
-const doc = await host.callers.contributor.read(sam);
-const suggestion = await host.callers.contributor.suggest(
-  { id: "s1", text: "Launch on Tuesday.", basedOnRevision: doc.revision },
-  sam,
-);
-
-const input = { suggestionId: suggestion.id };
-const attempt = await host.tryCallers.editor.accept(input, sam);
-const beforeAcceptance = application.store.read();
-const afterAcceptance = await host.callers.editor.accept(input, alex);
+const previewed = await host.tryCallers.agent.preview(agent);
+const refused = await host.tryCallers.owner.promote(agent);
+const stillLive = app.production;
+const promoted = await host.tryCallers.owner.promote(owner);
 ```
 
-Sam gets `denied` before the handler runs. The document still says “Launch on
-Friday” at revision 0. Alex’s call changes it to “Launch on Tuesday” at revision 1.
+The first call returns `ok`. The second returns `denied`, the handler never
+runs, and production stays on `v1`. The third returns `ok`, and production moves
+to `v2`.
 
-Use `host.callers` to get the value or throw. Use `host.tryCallers` to handle
-`ok`, `denied`, `declared-error` and `fault` as typed outcomes.
+`tryCallers` returns every outcome as a typed value: `ok`, `denied`,
+`declared-error` or `fault`. Use `host.callers` to get the value or throw.
 
-## What Boundary checks
+Here the agent and owner are plain objects. In a real app, work out who is
+calling from an authenticated session.
 
-The [contract for `suggest`](./examples/snippets/typescript/document-review-interactions.ts)
-says it can read the document and change the suggestions.
+## Try it
 
-<!-- snippet:examples/snippets/typescript/document-review-interactions.ts#hero-suggest -->
+Boundary isn't on npm or crates.io yet, so run it from a checkout. You need the
+Node version in [.node-version](./.node-version) and pnpm.
+
+```console
+git clone https://github.com/anaptfox/boundary.git
+cd boundary
+pnpm install --frozen-lockfile
+pnpm exec tsx examples/snippets/typescript/deploy-app.ts
+```
+
+- **Use it in your project:** [install a local package](./docs/guides/local-consumers.md).
+- **Learn it step by step:** [build a thumbnail tool](./docs/guides/getting-started.md).
+- **Use Rust:** follow the [Rust quickstart](./docs/reference/rust.md#start-here).
+
+## What gets checked
+
+Each action says what it takes, what it returns, and what it reads and changes.
+
+<!-- snippet:examples/snippets/typescript/deploy-app.ts#action -->
 ```ts
-const suggest = defineInteraction({
-  id: "document.suggest",
-  input: Suggestion,
-  output: Suggestion,
-  errors: { reviewRejected },
-  reads: ["document", "suggestions"],
-  changes: ["suggestions"],
+const promote = defineInteraction({
+  id: "app.promote",
+  output: Version,
+  reads: ["previews"],
+  changes: ["production"],
 });
 ```
 
-Suppose an update declares that `suggest` can also change the document.
-The name and schemas still match. Boundary refuses to bind the existing
-contributor interface to that implementation because it would allow a wider
-write. [The test](./tests/typescript/document-review-docs.test.ts) checks that
-no handler ran.
-
-| When | What gets checked |
+| When | What Boundary checks |
 | --- | --- |
-| Selecting actions | Each caller gets only the actions and modes you choose. |
-| Connecting handlers | Every selected contract must match a compatible implementation. The whole connection succeeds or fails together. |
-| Calling an action | Boundary checks admission and validates input before dispatch. It checks returned values against the declared contract. |
+| You choose a caller's actions | The caller gets only the actions you list. |
+| You connect your handlers | Every action has a compatible handler, or nothing connects. |
+| Someone makes a call | The caller is admitted and the input is valid before your handler runs. The result must match what you declared. |
 
-The [application](./examples/snippets/typescript/document-review-store.ts) rejects
-stale revisions and self-review. Application tests must still verify that the
-[handlers](./examples/snippets/typescript/document-review-host.ts) stay within
-their [declared writes](./docs/concepts/guarantees.md).
+If a new version of `preview` declares that it also changes production, Boundary
+[refuses to connect the agent to it](./tests/typescript/deploy-app-docs.test.ts).
 
-## How it works
-
-`createHost` builds these pieces for you. Work with them [directly](./docs/guides/adding-a-caller.md)
-when callers and implementations change independently.
-
-```text
-Definitions → Program → Projection ───┐
-                                      ├→ Binding → Caller
-Handlers ─────────────→ Installation ─┘
-```
-
-A **Program** holds the compiled contracts. A **Projection** selects actions
-and modes. A **Binding** connects that selection to a compatible **Installation**
-of live handlers. Existing callers stay on their original installation until
-you explicitly replace their connection.
+Boundary can't see inside your handlers. If one writes somewhere it didn't
+declare, your own tests have to catch it. See
+[what is guaranteed and what isn't](./docs/concepts/guarantees.md).
 
 ## When an action needs approval
 
-In the document example, accepting a suggestion is an ordinary editor action.
-For a separate review and execution process, [Control](./docs/guides/controlled-effects.md)
-lets a caller request a change without receiving permission to execute it.
+Some actions should wait for a person. [Control](./docs/guides/controlled-effects.md)
+lets a caller ask for a change without being able to make it, and keeps a record
+so you can find out what happened if the reply gets lost.
+[Try the example](./examples/concepts/typescript/checked-review/README.md).
 
-Try the [shortlist example](./examples/concepts/typescript/checked-review/README.md)
-after installing the workspace dependencies.
+## What's included
 
-```console
-pnpm exec tsx examples/concepts/typescript/checked-review/run.ts
-```
+The core has no required npm dependencies. Import only the parts you use.
 
-The host writes once after approval. The example drops the reply, so the
-caller sees `unknown`. A read using the original proposal ID and digest finds
-the receipt and confirms `saved`. Without that receipt, the result stays `unknown`.
-
-## Build on the same contracts
-
-- [Shared views](./docs/guides/humans-and-agents.md#make-shared-updates-truthful) use declared reads and changes to refresh affected views when your host delivers observations.
-- [Plans](./docs/spec/07-plans.md) check every step against a Binding before the first step runs.
-- [Handoff](./docs/reference/handoff.md) carries checked calls across processes. Start with [HTTP sessions](./docs/guides/remote-session.md) or supply a transport.
-- [Boundary Telemetry](./docs/spec/08-seam-facts-and-bounds.md#zero-payload-seam-facts-and-audit-separation) counts outcomes and reports gaps in coverage without collecting call inputs or outputs. Import it from `@foxworth/boundary/telemetry` or turn on the Rust `telemetry` feature.
-
-## TypeScript and Rust
-
-- The [TypeScript SDK](./packages/README.md) has no required npm runtime dependencies. Use built-in `b.*` schemas or opt into [Zod](./docs/guides/portable-schemas.md).
-- The [Rust implementation](./docs/reference/rust.md) runs independently and offers a [C ABI](./docs/guides/native-embedding.md).
-
-Both implementations run [shared conformance cases](./docs/reference/rust.md#shared-evidence).
-
-## Run it locally
-
-Run the [document review](./examples/snippets/typescript/document-review.ts)
-from a [source checkout](./docs/concepts/current-status.md) using the versions
-in [.node-version](./.node-version) and [package.json](./package.json).
-
-```console
-pnpm install --frozen-lockfile
-pnpm exec tsx examples/snippets/typescript/document-review.ts
-```
-
-To use Boundary in another project, [pack and verify a local snapshot](./docs/guides/local-consumers.md).
-For Rust, follow the [native quickstart](./docs/reference/rust.md#start-here).
-
-## Related libraries
-
-The document review runs with Boundary alone. Add these libraries as needed.
-
-| Goal | Library |
+| To do this | Use |
 | --- | --- |
-| Serve a Binding through a local daemon or TypeScript MCP server with scoped grants and discovery | [Harness](./packages/harness/README.md) (`@foxworth/boundary/harness`, `@foxworth/boundary/harness/mcp`) |
-| Run a WebAssembly component from a TypeScript host | [Sigil component adapter](./docs/guides/plugins.md) (`@foxworth/sigil-component`) |
-| Read an Automerge snapshot in a Float application | [Float integration](./docs/guides/local-consumers.md#upgrading-integrations) (`@foxworth/float/automerge`) |
+| Call your app over HTTP | [`/http` and `/client`](./docs/guides/remote-session.md) |
+| Build a React interface | [`/react`](./docs/reference/adapters.md#react--foxworthboundaryreact) |
+| Give tools to AI agents over MCP | [`/harness/mcp`](./docs/guides/harness.md) |
+| Offer tools to an agent in the browser | [`/webmcp`](./docs/reference/adapters.md#webmcp--foxworthboundarywebmcp) |
+| Run a local server with scoped access | [`/harness`](./packages/harness/README.md) |
+| Connect Next, Hono, Vite, Electron or Durable Objects | [Framework guides](./docs/README.md#native-application-guides) |
+| Check a multi-step plan before it starts | [`/plan`](./docs/spec/07-plans.md) |
+| Count outcomes without collecting inputs or outputs | [`/telemetry`](./docs/spec/08-seam-facts-and-bounds.md#zero-payload-seam-facts-and-audit-separation) |
+| Use it from Rust, C or C++ | [Rust](./docs/reference/rust.md) and the [C ABI](./docs/guides/native-embedding.md) |
 
-[Browser WebMCP](./docs/reference/adapters.md#webmcp--foxworthboundarywebmcp)
-and [native Rust MCP](./crates/boundary/docs/mcp.md) are part of Boundary.
+## How it's tested
+
+TypeScript and Rust are separate implementations, and neither calls the other.
+Both run the same [shared test cases](./docs/reference/rust.md#shared-evidence),
+which cover specific rules and don't promise that every feature exists in both.
+
+The core rules also have [Lean proofs](./math/README.md). They prove the model
+of each rule, and selected cases are checked against both libraries. They don't
+prove the libraries free of bugs.
 
 ## Documentation
 
-[Tutorial](./docs/guides/getting-started.md) · [Frameworks](./docs/README.md#native-application-guides) · [All guides](./docs/README.md) · [Specification](./docs/spec/README.md)
+[Learn Boundary](./docs/README.md) · [A longer example](./docs/guides/document-review.md) · [How it works](./docs/concepts/system-map.md) · [Specification](./docs/spec/README.md) · [Changelog](./docs/CHANGELOG.md)
 
 ## License
 

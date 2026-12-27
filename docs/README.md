@@ -5,10 +5,11 @@ description: "Define action contracts, select calls for each interface, and chec
 
 # Learn Boundary
 
-Start with [one document and two callers](../README.md#one-document-two-callers).
-A contributor suggests an edit and an editor accepts it. The application owns
-the document and its review rules. Boundary checks which actions each caller
-can reach, whether the handlers are compatible, and who may invoke them.
+Start with [one app and four callers](../README.md#one-app-four-callers). Then
+try [one document and two callers](./guides/document-review.md), where a
+contributor suggests an edit and an editor accepts it. The application owns its
+data and rules. Boundary checks which actions each caller can reach, whether the
+handlers are compatible, and who may invoke them.
 
 For TypeScript, try [`createHost`](./guides/concise-authoring.md). For Rust,
 start with [`boundary`](./reference/rust.md#start-here). Both run in process.

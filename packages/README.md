@@ -1,25 +1,43 @@
-# Boundary SDK
+# @foxworth/boundary
 
-`@foxworth/boundary` is one package with explicit subpath interfaces. The root
-exports native host authoring. Core, discovery, callers, adapters, and Harness
-are source modules; they are not independently published packages. Optional
-runtimes are peer dependencies loaded only by the selected subpath.
+**Define your app's actions once. Give every caller its own interface.**
 
-```text
-packages/
-  core/        program, host, drafts, artifact, handoff, control, telemetry
-  discovery/   reach, bus
-  callers/     client, inspector, react, webmcp
-  adapters/    http, frameworks, cloudflare, electron
-  harness/     core, node, mcp, electron, telemetry
+You choose which actions your dashboard, CLI and AI agent each get, and Boundary
+checks every call before your code runs.
+
+```ts
+import { b, createHost, defineInteraction } from "@foxworth/boundary";
+
+const Version = b.object({ version: b.string() });
+const actions = {
+  preview: defineInteraction({ id: "app.preview", output: Version, reads: ["app"], changes: ["previews"] }),
+  promote: defineInteraction({ id: "app.promote", output: Version, reads: ["previews"], changes: ["production"] }),
+};
+type Who = { kind: "agent" | "owner" };
+
+const host = createHost(actions, {
+  installationId: "deploy:local:1",
+  realizationVersion: "release-1",
+  handlers: {
+    preview: (_who: Who) => ({ version: "v2" }),
+    promote: (_who: Who) => ({ version: "v2" }),
+  },
+  callers: {
+    agent: { direct: ["preview"], admit: (who: Who) => who.kind === "agent" },
+    owner: { direct: ["preview", "promote"], admit: (who: Who) => who.kind === "owner" },
+  },
+});
+
+await host.tryCallers.agent.preview({ kind: "agent" }); // ok
+await host.tryCallers.owner.promote({ kind: "agent" }); // denied
+await host.tryCallers.owner.promote({ kind: "owner" }); // ok
 ```
 
-Use `defineInteraction` from `@foxworth/boundary` for a declaration, then
-compile, implement, install, project, and bind it. The host retains its domain
-identifiers and execution rules. `@foxworth/boundary/reach` locates a Binding;
-`/bus` registers local Reach records.
+There are no required npm dependencies. See the [project README](../README.md)
+for the full example and the [guides](../docs/README.md) for HTTP, React, MCP and
+framework support.
 
-The browser [interaction inspector](../docs/guides/interaction-inspector.md) displays a selected Binding and invokes through a host-owned transport.
+## Using it
 
 Use one SDK instance across your application and libraries. The built-in
 `b.*` schemas and `portableSchema` run without optional peers. For Zod,
@@ -31,20 +49,7 @@ Boundary includes browser WebMCP. TypeScript MCP servers use
 `@foxworth/boundary/harness/mcp`. Float applications can read Automerge snapshots
 through `@foxworth/float/automerge`.
 
-Each module is one folder of source files; there is no per-module `src/`.
-Host's request-contribution seam is package-private under `core/host`.
-`/control/host` is Control's public contribution bridge in `core/control`.
-Cross-module imports use the owning public subpath or an explicit package-private
-`#` import for internal composition.
-
-Subpaths whose built module graph imports a `node:` builtin publish only a
-`node` condition, so a browser or worker bundle fails at resolution.
-
-`package.json` is the only manifest: its `exports` point at source for the
-workspace, and tsdown keeps `publishConfig.exports` pointing at `dist/`, which
-`pnpm pack` applies. The build runs publint and arethetypeswrong and fails on
-any finding. Applications and executable proofs remain under `examples/`
-and `tests/`; Rust remains an independent native implementation under `crates/`.
+The browser [interaction inspector](../docs/guides/interaction-inspector.md) displays a selected Binding and invokes through a host-owned transport.
 
 ## Subpath ownership
 
@@ -90,3 +95,31 @@ docs check fails when it drifts.
 | `@foxworth/boundary/webmcp` | `callers/webmcp` | `callers/webmcp/index.ts` |
 | `@foxworth/boundary/react/styles.css` | `callers/react` | `callers/react/styles.css` |
 <!-- subpaths:end -->
+
+## Working on the package
+
+One package with explicit subpaths; the modules are not published separately.
+
+```text
+packages/
+  core/        program, host, drafts, artifact, handoff, control, telemetry
+  discovery/   reach, bus
+  callers/     client, inspector, react, webmcp
+  adapters/    http, frameworks, cloudflare, electron
+  harness/     core, node, mcp, electron, telemetry
+```
+
+Each module is one folder of source files; there is no per-module `src/`.
+Host's request-contribution seam is package-private under `core/host`.
+`/control/host` is Control's public contribution bridge in `core/control`.
+Cross-module imports use the owning public subpath or an explicit package-private
+`#` import for internal composition.
+
+Subpaths whose built module graph imports a `node:` builtin publish only a
+`node` condition, so a browser or worker bundle fails at resolution.
+
+`package.json` is the only manifest: its `exports` point at source for the
+workspace, and tsdown keeps `publishConfig.exports` pointing at `dist/`, which
+`pnpm pack` applies. The build runs publint and arethetypeswrong and fails on
+any finding. Applications and executable proofs remain under `examples/`
+and `tests/`; Rust remains an independent native implementation under `crates/`.
