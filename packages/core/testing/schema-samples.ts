@@ -15,7 +15,19 @@ function unique(values: readonly JsonValue[]): JsonValue[] {
 }
 
 export function generateValidSamples(schema: JsonSchema, options: { maxSamples?: number } = {}): readonly JsonValue[] {
-  const limit = Math.max(0, options.maxSamples ?? 64);
+  const limit = Math.max(0, Math.trunc(options.maxSamples ?? 64));
+  if (!limit) return Object.freeze([]);
+  const samples: JsonValue[] = [];
+  for (const candidate of candidates(schema)) {
+    if (validateSchemaValue(schema, candidate).length) continue;
+    samples.push(candidate);
+    if (samples.length >= limit) break;
+  }
+  return Object.freeze(samples);
+}
+
+// Boundary values may fall outside the schema. Only valid values consume the budget.
+function candidates(schema: JsonSchema): JsonValue[] {
   const s = schema as Record<string, JsonValue>;
   let values: JsonValue[] = [];
   if (Array.isArray(s.enum)) values.push(...s.enum);
@@ -48,14 +60,14 @@ export function generateValidSamples(schema: JsonSchema, options: { maxSamples?:
       const requiredOnly: Record<string, JsonValue> = {};
       const all: Record<string, JsonValue> = {};
       for (const [key, value] of Object.entries(properties)) {
-        const sample = obj(value) ? generateValidSamples(value).find((candidate) => validateSchemaValue(value as JsonSchema, candidate).length === 0) ?? null : null;
+        const sample = obj(value) ? generateValidSamples(value, { maxSamples: 1 })[0] ?? null : null;
         all[key] = sample;
         if (required.includes(key)) requiredOnly[key] = sample;
       }
       values.push(requiredOnly, all);
     }
   }
-  return Object.freeze(unique(values).slice(0, limit));
+  return unique(values);
 }
 
 export function generateInvalidSamples(schema: JsonSchema): readonly JsonValue[] {
@@ -78,7 +90,7 @@ export function generateInvalidSamples(schema: JsonSchema): readonly JsonValue[]
     const props = obj(s.properties) ? s.properties : {};
     const required = Array.isArray(s.required) ? s.required.filter((x): x is string => typeof x === "string") : [];
     const candidate: Record<string, JsonValue> = {};
-    for (const key of required) candidate[key] = obj(props[key]!) ? generateValidSamples(props[key] as JsonSchema, { maxSamples: 1 })[0] ?? null : null;
+    for (const key of required) candidate[key] = obj(props[key]!) ? candidates(props[key] as JsonSchema)[0] ?? null : null;
     if (required.length) values.push({});
     if (s.additionalProperties === false) values.push({ ...candidate, __unexpected: true });
     values.push(null, []);

@@ -347,6 +347,19 @@ bindings, and WebMCP ports.
 Prove a serving Adapter cannot widen selection, access native dispatch, or
 infer admission from visibility.
 
+## Probe handler contracts
+
+For generated probes on a **disposable** fixture, call
+`verifyDirectBinding(binding, context)` from `@foxworth/boundary/testing`.
+It uses the actual caller surface and admission policy, skips request modes,
+and can execute direct writes. Check the returned, denied and declared-error
+counts separately. An `ok` report means the probes saw legal outcomes. It
+does not establish that the handler returned successfully for every operation
+or persisted the intended effect. Pass `{ aliases: ["complete"] }` on a
+fresh fixture to isolate a mutation from other probes such as clearing the
+store. Only valid samples consume `maxSamplesPerInteraction`. Keep generated
+traffic out of usage reports.
+
 ## Control tests
 
 The `@foxworth/boundary/testing` subpath provides deterministic

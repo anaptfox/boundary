@@ -1173,6 +1173,7 @@
     "isBoundaryDebtReport": "function isBoundaryDebtReport(value:unknown):value is BoundaryDebtReport;"
   },
   "./testing": {
+    "BindingVerificationReport": "type BindingVerificationReport=HandlerVerificationReport&Readonly<{returned:number;denied:number;declaredErrors:number;skippedRequests:readonly string[];}>;",
     "ControlCrashCaseReport": "type ControlCrashCaseReport=Readonly<{point:ControlCrashPoint;recovered:boolean;sideEffects:number;terminal:boolean;message?:string;}>;",
     "ControlCrashMatrixReport": "type ControlCrashMatrixReport=Readonly<{ok:boolean;cases:readonly ControlCrashCaseReport[];}>;",
     "ControlCrashPoint": "type ControlCrashPoint=\"after-attempt\"|\"after-apply\"|\"after-verify\";",
@@ -1196,6 +1197,7 @@
     "generateInvalidSamples": "function generateInvalidSamples(schema:JsonSchema):readonly JsonValue[];",
     "generateValidSamples": "function generateValidSamples(schema:JsonSchema,options?:{maxSamples?:number;}):readonly JsonValue[];",
     "verifyControlCrashRecovery": "function verifyControlCrashRecovery(options:{journal:MemoryJournal;clock:TestClock;points?:readonly ControlCrashPoint[];run:(point:ControlCrashPoint,crash:()=>never,clock:TestClock,journal:MemoryJournal)=>Promise<{reconcile():Promise<unknown>;sideEffects():number;terminal():Promise<boolean>;}>;leaseMilliseconds?:number;}):Promise<ControlCrashMatrixReport>;",
+    "verifyDirectBinding": "function verifyDirectBinding<Context>(binding:Pick<ProjectionBinding,\"manifest\"|\"resolve\">&{invoke(request:BindingInvocation,context:Context):Promise<RawInvocationOutcome>;},context:NoInfer<Context>,options?:{maxSamplesPerInteraction?:number;aliases?:readonly string[];}):Promise<BindingVerificationReport>;",
     "verifyDirectHandlers": "function verifyDirectHandlers(options:{compiled:any;installation:any;context?:unknown;aliases?:readonly string[];maxSamplesPerInteraction?:number;admit?:(context:unknown)=>unknown;}):Promise<HandlerVerificationReport>;",
     "verifyFootprint": "function verifyFootprint(contract:Pick<InteractionContract,\"id\"|\"reads\"|\"changes\">,input:JsonValue,actual:ObservedFootprintTouches,options?:VerifyFootprintOptions):FootprintVerificationReport;",
     "verifyObservedReadEquivalence": "function verifyObservedReadEquivalence<Context>(options:{steps:readonly DifferentialStep<Context>[];runCached:(step:DifferentialStep<Context>)=>Promise<JsonValue>;runFresh:(step:DifferentialStep<Context>)=>Promise<JsonValue>;mutate?:(step:DifferentialStep<Context>)=>Promise<void>;}):Promise<ObservedReadDifferentialReport>;"
