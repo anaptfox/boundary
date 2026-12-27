@@ -359,6 +359,12 @@ test suite or CLI find that question and check the application's answer.
   next overlapping write. A denied or rejected call with certainty
   `not-started` cannot interrupt the sequence. A write with unknown outcome
   can. Observation alone cannot identify the record or verify the value.
+- `draftReadbacks(open, exercise)` returns the trace, structured drafts and
+  TypeScript source for missing reads. Use `planReadbacks` for structured
+  steps alone. Pass the plan to `renderReadbacks` to choose the fixture
+  module and named export without executing the exercise again.
+  The function only runs the supplied exercise. Inspect the synthetic inputs
+  and add expectations before running a draft on a fresh fixture.
 - `check(open, rule)` compares the JSON returned by `rule.run` with
   `rule.expected`. Use synthetic or redacted evidence. Reports include these
   values even though the telemetry tap omits call payloads.

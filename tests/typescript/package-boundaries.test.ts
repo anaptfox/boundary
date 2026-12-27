@@ -134,7 +134,7 @@ describe("SDK module dependency rules", () => {
     expect(dependentsOf("harness")).toEqual([]);
     expect(dependentsOf("core/devtools")).toEqual([]);
     expect(dependentsOf("core/telemetry").toSorted()).toEqual(["core/devtools", "harness"]);
-    expect([...(edges.get("core/devtools") ?? [])].toSorted()).toEqual(["core/host", "core/program", "core/telemetry"]);
+    expect([...(edges.get("core/devtools") ?? [])].toSorted()).toEqual(["core/host", "core/program", "core/telemetry", "core/testing"]);
   });
 
   it("keeps Telemetry free of runtime imports", () => {

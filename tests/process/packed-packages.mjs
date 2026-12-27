@@ -25,6 +25,7 @@ import { proveArtifactConsumer } from "./artifact-consumer.mjs";
 import { proveBoundaryIntegration } from "./boundary-integration.mjs";
 import { proveCausalEvidenceConsumer } from "./causal-evidence-consumer.mjs";
 import { proveConciseAuthoringConsumer } from "./concise-authoring-consumer.mjs";
+import { proveDevToolsConsumer } from "./devtools-consumer.mjs";
 import { proveModuleCompositionConsumer } from "./module-composition.mjs";
 
 const workspaceRoot = path.resolve(
@@ -156,6 +157,7 @@ try {
   proveBoundaryIntegration(temporaryRoot);
   proveCausalEvidenceConsumer(temporaryRoot);
   proveConciseAuthoringConsumer(temporaryRoot);
+  proveDevToolsConsumer(temporaryRoot);
   await proveModuleCompositionConsumer(temporaryRoot, `${tarballs.boundary}.receipt.json`);
   const examples = path.join(workspaceRoot, "examples/concepts/typescript");
   cpSync(path.join(examples, "checked-review"), path.join(temporaryRoot, "checked-review"), { recursive: true });
@@ -199,7 +201,7 @@ export async function declarations(host) {
   const projection = await host.projectAllDirect(compiled);
   return { compiled, interactions, projection };
 }
-export async function fixture(host) {
+export async function fixture(host, tap) {
   const { compiled, interactions } = await declarations(host);
   const implementations = host.implementInteractions(interactions, {
     ping: () => ({ ok: true }),
@@ -213,7 +215,7 @@ export async function fixture(host) {
     ping: { interaction: compiled.handles.ping, modes: ["direct"] },
   });
   const result = await host.bindProjection(projection, installation, {
-    admit: host.admitAll,
+    admit: host.admitAll, tap,
   });
   if (result.status !== "bound") throw new Error("packed proof did not bind");
   return { binding: result.binding, compiled, interactions };
@@ -355,7 +357,27 @@ import { generatedReferences } from "./proof-dist/generated.references.js";
 import { offlineReferences } from "./proof-dist/offline.references.js";
 import { createInvocationState, pinProjectionReferences } from "@foxworth/boundary/client";
 import { fixture } from "./proof-runtime.mjs";
+import { compare, defineFixture, draftReadbacks, sampledReadback } from "@foxworth/boundary/devtools";
+import { verifyDirectBinding } from "@foxworth/boundary/testing";
+let disposed = 0;
+const openPing = defineFixture(async ({ tap, caller, defer }) => {
+  const { binding } = await fixture(host, tap);
+  defer(() => { disposed++; });
+  return { subject: binding.connect().direct, callers: { local: caller(binding) } };
+});
+const ping = sampledReadback("ping/v1", async () => true, async ({ local }, expected) =>
+  ({ expected, reply: await local.direct.ping() }));
+const drafts = await draftReadbacks(openPing, subject => subject.ping());
+if (drafts.drafts.length || drafts.source) throw new Error("unexpected readback for ping");
+const compared = await compare(openPing.cases, openPing.cases, ping.expect({ acknowledged: ({ reply, expected }) => reply.ok === expected }));
+if (disposed !== 3) throw new Error("packed fixture cleanup failed");
+if (compared.verdict !== "pass" || compared.after.trace.calls[0]?.interaction !== "packed.ping") {
+  throw new Error("packed DevTools did not observe and compare the ping");
+}
 const { binding } = await fixture(host);
+const probes = await verifyDirectBinding(binding, undefined);
+if (!probes.ok || probes.returned !== 1) throw new Error("packed Binding verification failed");
+console.log("packed DevTools compared isolated runs and verified a direct Binding");
 const protocol = createProtocolHandler({
   binding,
   context: () => undefined,
@@ -492,6 +514,7 @@ console.log("Packed observed reads validate point evidence, refresh authorizatio
     "@foxworth/boundary/control/host",
     "@foxworth/boundary/plan",
     "@foxworth/boundary/testing",
+    "@foxworth/boundary/devtools",
     "@foxworth/boundary/client",
     "@foxworth/boundary/http",
     "@foxworth/boundary/frameworks/trpc",
