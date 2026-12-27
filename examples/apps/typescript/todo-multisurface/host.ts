@@ -1,4 +1,5 @@
 import {
+  type SeamTap,
   admitWhen,
   bindProjection,
   compileInteractions,
@@ -20,7 +21,10 @@ export type TodoCaller = Readonly<{ kind: "screen" | "agent"; actorId: string }>
 const screenContext: TodoCaller = { kind: "screen", actorId: "ada" };
 const agentContext: TodoCaller = { kind: "agent", actorId: "agent-7" };
 
-export async function createTodoHost(store: TodoStore = createTodoStore()) {
+export async function createTodoHost(
+  store: TodoStore = createTodoStore(),
+  { tap, version = "v1" }: { tap?: SeamTap; version?: string } = {},
+) {
   const compiled = compileInteractions(interactions, { schemas: [zodSchemaAdapter] });
   const screen = projectAllDirect(compiled);
   const agent = pickProjection(screen, "list", "complete", "reopen");
@@ -74,16 +78,18 @@ export async function createTodoHost(store: TodoStore = createTodoStore()) {
   const { installation } = installInteractions<typeof interactions, TodoCaller>(
     compiled,
     {
-      installationId: "todos:local:v1",
+      installationId: `todos:local:${version}`,
       implementations,
-      realizationIds: directRealizationIds(compiled, "v1"),
+      realizationIds: directRealizationIds(compiled, version),
     },
   );
 
   const screenResult = bindProjection(screen, installation, {
+    tap,
     admit: admitWhen((ctx: TodoCaller) => ctx.kind === "screen", "screen only"),
   });
   const agentResult = bindProjection(agent, installation, {
+    tap,
     admit: admitWhen((ctx: TodoCaller) => ctx.kind === "agent", "agent only"),
   });
   if (screenResult.status !== "bound" || agentResult.status !== "bound") {

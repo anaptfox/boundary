@@ -90,6 +90,7 @@ export async function createPublicationControl(options: {
     readFile(join(options.sourceRoot, "lib/publication.ts"), "utf8"),
     readFile(join(options.sourceRoot, "lib/publish-journal.ts"), "utf8"),
     readFile(join(options.sourceRoot, "lib/boundary.ts"), "utf8"),
+    readFile(join(options.sourceRoot, "lib/document-host.ts"), "utf8"),
     readFile(join(options.sourceRoot, "lib/documents.ts"), "utf8"),
     readFile(join(options.sourceRoot, "lib/context.ts"), "utf8"),
     readFile(join(options.sourceRoot, "lib/rich-text.ts"), "utf8"),
