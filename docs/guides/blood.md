@@ -1,23 +1,115 @@
 ---
-title: "Call Boundary from Blood"
-description: "Run the deploy app with a generated Blood caller, try a native Blood host and check the limits of the experimental integration."
+title: "Boundary in Blood"
+description: "Run a native Blood host, add Boundary to a Blood workspace and connect to TypeScript or Rust over Handoff."
 ---
 
-# Call Boundary from Blood
+# Boundary in Blood
 
-In the [deploy app](../../README.md#one-app-four-callers), the agent can preview
-a release and the owner can promote it. Try both calls from a compiled Blood
-program without changing the TypeScript app.
+Let an agent propose a deploy and let the owner make it live. The
+[Blood package](../../blood/) checks the caller on each attempt. The
+[host](../../examples/snippets/blood/deploy.blood) owns production state.
 
-Use a checkout with the [repository's Node version](../../.node-version), the
-pnpm version in [package.json](../../package.json), `just` and the
-[Blood 0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.19).
-Keep the compiler beside its `std-store` directory. Put `blood` on your path
-or set `BLOOD_BIN` to the executable.
+Blood is a first-class language in this repository. Support is experimental
+because the [Blood 0.0.19 toolchain is still pre-alpha](https://github.com/anomalyco/blood/blob/v0.0.19/README.md).
+Compiler updates may require source changes.
+
+## Run a native host
+
+Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19)
+and keep the executable beside its `std-store` directory. With `blood` on
+your path, run these commands from the repository root. This example needs
+only Blood.
+
+```console
+blood run deploy.main
+blood test
+```
+
+With `just`, you can also run `just example-blood` and `just blood-check`.
+Those commands check the compiler version and accept `BLOOD_BIN` if the
+executable lives elsewhere.
+
+```text
+Agent requests v2
+Agent promotion denied, production stays on v1
+Owner promotes v2
+```
+
+The example declares the same `app.promote` contract as the
+[TypeScript app](../../README.md#what-gets-checked). The policy allows an
+owner to promote and an agent to request a preview. The host deliberately
+tries the agent on the broader binding to check admission.
+
+<!-- snippet:examples/snippets/blood/deploy.blood#binding -->
+```blood
+let action = boundary.bind_contract<Actor, NoInput>(promote_contract()?, .Both, authorize)?
+defer action.close()
+let agent = action.restrict(.Request, agent_only)?
+defer agent.close()
+
+let proposal = agent.request(.Agent, NoInput {}, preview)
+let refused = action.call(.Agent, NoInput {}, promote)
+let before = Releases.live()
+let accepted = action.call(.Owner, NoInput {}, promote)
+```
+
+`restrict` can narrow the allowed modes and add another policy. The parent
+policy runs first. Calling `action.revoke()` blocks subsequent calls through
+both bindings. Revoking a child leaves its parent usable. Each binding owns
+a reference to the revocation state, so close each one with `defer`.
+
+The host chooses the authenticated actor and the callbacks. Keep those
+choices out of caller input. Here `preview` can return the proposed version
+without access to the release service. Only `promote` needs that service.
+The test counts writes and checks that exactly one ran.
+
+## Use Boundary in your own workspace
+
+Copy the [Blood sources](../../blood/) from a pinned checkout into a
+`boundary/` directory alongside your `app/` directory. Include
+[LICENSE](../../LICENSE) and [NOTICE](../../NOTICE) when redistributing the code.
+List both packages in your root `workspace.blood`.
+
+```blood
+Workspace { members: ["boundary", "app"] }
+```
+
+In `app/package.blood`, add the local dependency to your package. Paths
+are relative to the consuming package.
+
+```blood
+Package {
+    name: "app",
+    entry: "app.main",
+    caps: [.Stdio],
+    deps: [Dep { name: "boundary", source: .Path { path: "../boundary" } }],
+}
+```
+
+Copy [deploy.blood](../../examples/snippets/blood/deploy.blood) into `app/`,
+change `namespace deploy` to `namespace app` and run `blood run app.main` from
+the workspace root. The library declares no host capabilities. The example
+uses standard output to show what happened.
+
+## Native API
+
+| Task | Blood API |
+| --- | --- |
+| Bind one normalized v1 contract | [`bind_contract`](../../blood/contract.blood) derives its ID and digest. Use `bind` when you already have trusted values. |
+| Limit access | [`Binding`](../../blood/binding.blood) supports `.Direct`, `.Request` or `.Both`. Use `restrict` for narrower access and `revoke` to stop new calls. |
+| Handle a call | `call` returns `.Returned` on success. `request` returns `.Proposed`. Both can report `.Denied`, `.ModeNotSelected` or `.Revoked`. |
+| Compare identities | [`contract_identity` and `program_identity`](../../blood/identity.blood) hash normalized bodies. Use `parse_identity_json` for external JSON text. |
+| Cross a process boundary | [`invocation`, `matches_invocation`, `reply` and `correlates`](../../blood/handoff.blood) check the identity fields. Check result schemas and fault legality separately. |
+
+## Call the TypeScript app
+
+For the [full deploy app](../../README.md#one-app-four-callers), also use
+the [repository's Node version](../../.node-version), the pnpm version in
+[package.json](../../package.json) and `just`.
 
 ```console
 pnpm install --frozen-lockfile
-just example-blood
+just example-blood-interop
 ```
 
 The [example](../../examples/concepts/blood/deploy.ts) builds two Blood callers
@@ -33,7 +125,7 @@ The generated agent service has only `read`, `logs` and `preview`. The second
 call deliberately gives the agent the owner's interface. Having the method
 available at compile time still leaves the host in charge of admission.
 
-## What you can run
+## Calls between languages
 
 - **Blood to TypeScript or Rust.** The [generator](../../examples/concepts/blood/caller/generate.ts)
   turns a checked binding manifest into a Blood service, JSON types and a
@@ -81,7 +173,8 @@ reads the list to confirm one write and makes no automatic retry.
 
 ## Test the integration
 
-`just test-blood` runs the deploy example, builds the
+`just blood-check` checks, lints and tests the library and standalone host.
+`just test-blood` also runs both deploy examples, builds the
 [Rust Todo fixture](../../tests/typescript/cross-language/README.md) with the
 repository's Rust toolchain and exercises both call directions. It also
 checks that an unselected method fails to compile, and that malformed frames,
@@ -112,11 +205,20 @@ status survives response loss. It does not cover crashes or concurrent writers.
 
 ## Limits
 
-This is experimental source for trusted local examples. There is no standalone
-Blood SDK or network transport. Use authenticated host context in an application.
-The examples rely on a trusted manifest issuer and TypeScript validation.
-The pricing host implements one direct operation. Request mode is tested
-against TypeScript only.
+The native package handles one interaction per binding. The host validates
+input and output schemas, selects trusted handlers and keeps proposals free
+of direct effects. A local proposal has no durable approval journal.
+Revocation stops later calls and leaves work already running alone.
+
+Identity functions accept normalized contract bodies. They check the envelope
+and require sorted, distinct reads and changes. Validate the schemas and
+resource expressions before hashing. The numeric subset covers safe integers
+and positive single-digit mantissas in normalized scientific notation with
+exponents from +21 through +99.
+
+The process examples use a trusted manifest issuer, a local standard I/O
+bridge and TypeScript validation. The pricing host implements one direct
+operation. Cross-language request mode is tested against TypeScript only.
 
 The generator accepts one mode per service and requires exact contract digests.
 It supports the examples' closed records with required fields, strings, string

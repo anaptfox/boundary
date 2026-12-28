@@ -1,0 +1,184 @@
+namespace boundary
+
+@derive(std.Eq, Copy)
+pub enum IdentityError {
+    InvalidObject,
+    DuplicateKey,
+    UnsupportedNumber,
+    TooDeep,
+    InvalidContract,
+    DuplicateInteraction,
+}
+
+pub struct InteractionIdentity {
+    pub interaction_id: str,
+    pub contract_digest: str,
+}
+
+pub struct ProgramIdentity {
+    pub interactions: Vec<InteractionIdentity>,
+    pub program_digest: str,
+}
+
+/// Parse external JSON for identity without replacing unpaired surrogates.
+/// Decode from the checked source so unsupported numbers retain their spelling.
+pub fn parse_identity_json(text: str) -> std.json.Value fails { std.json.Bad } {
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject })?
+    doc.decode<std.json.Value>()?
+}
+
+// Blood v0.0.19 std/json/dom.blood:121-132 preserves number text and duplicate keys.
+priv fn canonical_number(raw: str) -> str fails { IdentityError } {
+    if raw == "-0" || raw == "-0.0" { return "0" }
+    let b = std.bytes.of_str(raw)
+    if b.len() == 5 && b[0] >= '1' && b[0] <= '9' && b[1] == 'e' && b[2] == '+' &&
+       b[3] >= '2' && b[3] <= '9' && b[4] >= '0' && b[4] <= '9' && (b[3] > '2' || b[4] > '0') {
+        return raw.clone()
+    }
+    let integral = try { raw.strip_suffix(".0")? } catch { std.NotFound {} => raw.clone() }
+    let n = try { std.json.decode<i64>(integral)? } catch { _ => { fail IdentityError.UnsupportedNumber } }
+    if n < -9007199254740991 || n > 9007199254740991 || std.json.encode(n) != integral {
+        fail IdentityError.UnsupportedNumber
+    }
+    integral
+}
+
+priv fn canonical(v: std.json.Value, depth: u64) -> str fails { IdentityError } {
+    if depth > std.json.MAX_DEPTH { fail IdentityError.TooDeep }
+    if v is .Object { keys, values } {
+        if keys.len() != values.len() { fail IdentityError.InvalidObject }
+        let order = Vec.new<u64>()
+        for i in 0u64..keys.len() { order.push(i) }
+        order.sort_by_key(|i: u64| -> str { keys[i].clone() })
+        let parts = Vec.new<str>()
+        for i in 0u64..order.len() {
+            let index = order[i]
+            if i > 0 && keys[index] == keys[order[i - 1u64]] { fail IdentityError.DuplicateKey }
+            let key = std.json.encode(keys[index])
+            let child = canonical(values[index], depth + 1u64)?
+            parts.push("${key}:${child}")
+        }
+        let body = std.text.join(parts, ",")
+        return "{${body}}"
+    }
+    if v is .List { items } {
+        let parts = Vec.new<str>()
+        for i in 0u64..items.len() { parts.push(canonical(items[i], depth + 1u64)?) }
+        let body = std.text.join(parts, ",")
+        return "[${body}]"
+    }
+    if v is .Number { value } { return canonical_number(value.text)? }
+    v.encode()
+}
+
+/// Canonicalize parsed JSON, sorting object keys by UTF-8 bytes.
+/// Use parse_identity_json when starting from external text.
+/// Accept safe integers (also with a .0 suffix) and one-digit positive
+/// mantissas in normalized scientific notation with exponents +21 to +99.
+pub fn canonical_json(value: std.json.Value) -> str fails { IdentityError } {
+    canonical(value, 0u64)?
+}
+
+priv fn normalized_effects(v: std.json.Value) -> bool {
+    let .List { items } = v else { return false }
+    let previous: str = ""
+    for i in 0u64..items.len() {
+        let .Some(name) = items[i].as_str() else { return false }
+        if name <= previous || std.text.trim(name) != name { return false }
+        previous = name.clone()
+    }
+    true
+}
+
+priv fn valid_key_path(path: str) -> bool {
+    let in_segment = false
+    for i in 0u64..path.len {
+        let c = path.byte(i)
+        if c == '.' && in_segment { in_segment = false }
+        else if std.text.is_ascii_alnum(c) || c == '_' || c == '-' { in_segment = true }
+        else { return false }
+    }
+    in_segment
+}
+
+priv fn contract_id(v: std.json.Value) -> str fails { IdentityError } {
+    let .Object { keys, values } = v else { fail IdentityError.InvalidContract }
+    if keys.len() != values.len() { fail IdentityError.InvalidObject }
+    let id = try { v.get("id")?.as_str() ?? "" } catch { std.NotFound {} => { fail IdentityError.InvalidContract } }
+    if !valid_interaction_id(id) { fail IdentityError.InvalidContract }
+    let required = 0u64
+    for i in 0u64..keys.len() {
+        let ok = match keys[i] {
+            "id" => true,
+            "version" => { required += 1; values[i].as_i64() == .Some(1) },
+            "inputSchema" | "outputSchema" => { required += 1; values[i].is_object() },
+            "reads" | "changes" => { required += 1; normalized_effects(values[i]) },
+            "errorSchema" => values[i].is_object(),
+            "compensates" => {
+                let target = values[i].as_str() ?? ""
+                valid_interaction_id(target) && target != id
+            },
+            "idempotencyKey" => valid_key_path(values[i].as_str() ?? ""),
+            _ => false,
+        }
+        if !ok { fail IdentityError.InvalidContract }
+    }
+    // Canonicalization separately rejects every duplicate key, including nested ones.
+    if required != 5 { fail IdentityError.InvalidContract }
+    id
+}
+
+priv fn identity_digest(domain: str, body: str) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(128)
+    bytes.push_str(domain)
+    bytes.push_byte(0)
+    bytes.push_str(body)
+    let hex = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    "sha256:${hex}"
+}
+
+priv struct ContractBody { id: str, body: str }
+
+priv fn normalized_body(contract: std.json.Value) -> ContractBody fails { IdentityError } {
+    ContractBody { id: contract_id(contract)?, body: canonical_json(contract)? }
+}
+
+/// Identify a normalized Boundary v1 contract body. The caller must validate
+/// schemas, footprint placeholders and traits before computing identity.
+/// This checks the envelope and requires sorted, distinct reads and changes.
+pub fn contract_identity(contract: std.json.Value) -> InteractionIdentity fails { IdentityError } {
+    let normalized = normalized_body(contract)?
+    normalized.identity()
+}
+
+priv fn ContractBody.identity(row: ContractBody) -> InteractionIdentity {
+    InteractionIdentity {
+        interaction_id: row.id.clone(),
+        contract_digest: identity_digest("boundary.interaction-contract/v1", row.body),
+    }
+}
+
+/// Return just the digest from contract_identity.
+pub fn contract_digest(contract: std.json.Value) -> str fails { IdentityError } {
+    contract_identity(contract)?.contract_digest
+}
+
+/// Return identities in interaction-ID order. Each body must satisfy the same
+/// preconditions as contract_digest. The program hashes the bodies themselves.
+pub fn program_identity(contracts: Vec<std.json.Value>) -> ProgramIdentity fails { IdentityError } {
+    let rows = Vec.new<ContractBody>()
+    for contract in contracts { rows.push(normalized_body(contract)?) }
+    rows.sort_by_key(|row: ContractBody| -> str { row.id.clone() })
+    let interactions = Vec.new<InteractionIdentity>()
+    let bodies = Vec.new<str>()
+    for i in 0u64..rows.len() {
+        if i > 0 && rows[i].id == rows[i - 1u64].id { fail IdentityError.DuplicateInteraction }
+        interactions.push(rows[i].identity())
+        bodies.push(rows[i].body.clone())
+    }
+    let body = std.text.join(bodies, ",")
+    ProgramIdentity {
+        interactions: move interactions,
+        program_digest: identity_digest("boundary.program/v1", "[${body}]"),
+    }
+}

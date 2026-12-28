@@ -2,5 +2,8 @@ Package {
     name: "boundary-core"
     entry: "boundary_core.main"
     caps: [.Stdio]
-    deps: [Dep { name: "regex", source: .Path { path: "../pkg/regex" } }]
+    deps: [
+        Dep { name: "boundary", source: .Path { path: "../boundary" } },
+        Dep { name: "regex", source: .Path { path: "../pkg/regex" } },
+    ]
 }

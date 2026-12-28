@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { createProjectionClient, type ClientTransport } from "@foxworth/boundary/client";
 import {
   createHandoffInvocation,
@@ -10,6 +10,7 @@ import {
   validateHandoffResponse,
 } from "@foxworth/boundary/handoff";
 import { generateShopBinding } from "../../../../examples/concepts/blood/host/binding.ts";
+import { stageProgram } from "../../../../examples/concepts/blood/workspace.ts";
 import { binding, quote } from "../../../../examples/concepts/blood/host/shop.ts";
 
 // Source checks in anomalyco/blood v0.0.19 (2d107f137191b2c89b36998034017627a48fbf34)
@@ -19,15 +20,14 @@ import { binding, quote } from "../../../../examples/concepts/blood/host/shop.ts
 //   std/json_derive_tests.blood:1772–1791 and 2281–2293.
 // - Bounded stdin, stderr and optional role: std/sys/stdio_tests.blood:64–83 and 172–182,
 //   std/sim/env_tests.blood:432–444.
-const source = resolve(import.meta.dirname, "../../../../examples/concepts/blood/host");
 const blood = process.env.BLOOD_BIN ?? "blood";
 const { manifest } = binding;
 const call = await createHandoffInvocation(manifest, quote.interactionId, "direct", { quantity: 2 });
 assert.equal(manifest.bindingDigest, "sha256:efb573bdbb8e492178f6c0633b9a4aec523165f5320ba71f94a781c79464658c");
 
 const cwd = mkdtempSync(join(tmpdir(), "boundary-blood-host-"));
-const executable = join(cwd, "shop");
-const compiler = { cwd, env: { ...process.env, HOME: cwd }, timeout: 90_000 };
+const executable = join(cwd, "pricing");
+const compiler = { cwd: join(cwd, "host"), env: { ...process.env, HOME: cwd }, timeout: 90_000 };
 
 function launch(input: string | Buffer, member: boolean) {
   // The launcher controls the role independently of the invocation and parent environment.
@@ -143,6 +143,13 @@ async function checkRejections() {
   }
 
   const frame = JSON.stringify(call);
+  // The envelope keeps raw input so the typed decoder can refuse duplicate keys.
+  const duplicate = frame.replace('"quantity":2', '"quantity":1,"quantity":2');
+  assert.notEqual(duplicate, frame);
+  const refused = send(duplicate, true);
+  assert.equal(refused.ran, false);
+  const outcome = await validateHandoffResponse(manifest, call, JSON.parse(refused.body));
+  assert.deepEqual(outcome.result, { kind: "fault", cause: "invalid-input" });
   const badFrames = [
     "{",
     JSON.stringify({ ...call, actor: "member" }),
@@ -169,7 +176,7 @@ function checkDerive() {
   assert.deepEqual(send("metadata", false), { body: profile.join("|"), ran: false });
 
   // Mutate only the temporary copy and require the specific derive diagnostic.
-  const file = join(cwd, "host.blood");
+  const file = join(compiler.cwd, "host.blood");
   const widened = readFileSync(file, "utf8").replace(
     "pub service Pricing {", "pub service Pricing {\n    fn hidden() -> u64 { 0u64 }",
   );
@@ -184,10 +191,8 @@ function checkDerive() {
 }
 
 try {
-  for (const file of ["package.blood", "host.blood", "derive.blood"]) {
-    copyFileSync(join(source, file), join(cwd, file));
-  }
-  writeFileSync(join(cwd, "binding.blood"), await generateShopBinding());
+  const program = stageProgram(cwd, "host");
+  writeFileSync(join(program, "binding.blood"), await generateShopBinding());
   execFileSync(blood, ["build", "shop.main", "-o", executable], { ...compiler, stdio: "inherit" });
   await checkClient();
   await compareHosts();

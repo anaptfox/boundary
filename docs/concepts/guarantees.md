@@ -111,4 +111,4 @@ Those remain application testing and operational obligations. Use `@foxworth/bou
 
 ## Conformance scope
 
-Shared JSON conformance vectors verify that TypeScript and Rust agree on exact identity, contract compatibility, Projection, Installation, Binding, Handoff, Plan, Certainty, and Control laws for the covered vectors. They do not certify untested code paths or host domain logic.
+Shared JSON conformance vectors verify that TypeScript and Rust agree on exact identity, contract compatibility, Projection, Installation, Binding, Handoff, Plan, Certainty, and Control laws for the covered vectors. [Blood](../guides/blood.md#test-the-integration) checks normalized identities, restriction, admission and fault cases. Its compatibility matcher is a test fixture. These checks cover the tested cases and leave host domain logic to application tests.

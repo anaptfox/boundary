@@ -96,7 +96,15 @@ async function directChecks(binary: string) {
     { result: { kind: "returned", value: { items: [], extra: true } } },
     { result: { kind: "declared-error", code: "wrong", details: { id: "x" } } },
     { certainty: "not-started", result: { kind: "denied", code: " " } },
+    { certainty: "not-started", result: { kind: "denied", code: "\u00a0\ufeff" } },
+    { certainty: "not-started", result: {
+      kind: "fault", cause: "invalid-input", issues: [{ path: "input", message: "\u2002" }],
+    } },
+    { certainty: "not-started", result: {
+      kind: "fault", cause: "revoked", issues: [{ path: "input", message: "not an input fault" }],
+    } },
     { certainty: "not-started", result: { kind: "fault", cause: "invalid-input", issues: [] } },
+    { certainty: "not-started", result: { kind: "fault", cause: "invalid-input", issues: null } },
     { certainty: "not-started", result: { kind: "proposed", proposal: "x" } },
     { certainty: "unknown", result: { kind: "fault", cause: "revoked" } },
   ]) await refused(list(substitute(patch)), "response");

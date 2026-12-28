@@ -68,7 +68,7 @@ cause for the host. Neither outcome invokes work or triggers a retry.
 
 Native Rust provides `boundary::evidence::ExecutionEvidence::from_value`,
 validated deserialization, and `publish_execution_evidence` with a host callback.
-The two native implementations consume the reviewed
+TypeScript and Rust consume the reviewed
 [`execution-evidence.json`](../../tests/conformance/v1/execution-evidence.json)
 independently. These vectors establish local envelope laws, not authenticity,
 complete observation delivery, process recovery or authority.

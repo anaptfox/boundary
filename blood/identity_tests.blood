@@ -1,0 +1,73 @@
+namespace boundary
+
+test "strict input rejects lone surrogates and preserves numeric spelling" {
+    for raw in [r#""\ud800""#, r#"{"\udfff":true}"#] {
+        assert (try parse_identity_json(raw)).ok() is .None
+    }
+    assert parse_identity_json(r#""\ud800\udc00""#)?.as_str() == .Some("\u{10000}")
+    let near = parse_identity_json("1.000000000000000000001")?
+    assert (try canonical_json(near)).ok() is .None
+}
+
+test "canonical JSON sorts UTF-8 keys, preserves array order and normalizes integers" {
+    let value = std.json.Value.parse(r#"{"é":1.0,"z":-0.0,"a":[true,null,1e+21],"\u001f":"a\nb"}"#)?
+    assert canonical_json(value)? == r#"{"\u001f":"a\nb","a":[true,null,1e+21],"z":0,"é":1}"#
+    assert canonical_json(std.json.Value.parse("[-9007199254740991,9007199254740991,-0]")?)? ==
+        "[-9007199254740991,9007199254740991,0]"
+}
+
+test "ambiguous keys and unsupported numbers have no canonical identity" {
+    let dup = std.json.Value.parse(r#"[{"x":1,"\u0078":2}]"#)?
+    let duplicate = try { let _ = canonical_json(dup)?; false } catch { e => e is .DuplicateKey }
+    assert duplicate
+    for raw in ["1.125", "9007199254740992", "-9007199254740992", "1e+20", "1e400"] {
+        let value = std.json.Value.parse(raw)?
+        let rejected = try { let _ = canonical_json(value)?; false } catch { e => e is .UnsupportedNumber }
+        assert rejected
+    }
+}
+
+test "v1 contract and program identities match the TypeScript implementation" {
+    let read = std.json.Value.parse(r#"{"version":1,"id":"deploy.read","inputSchema":{},"outputSchema":{},"reads":["releases"],"changes":[]}"#)?
+    let digest = contract_digest(read)?
+    let entry = contract_identity(read)?
+    assert entry.interaction_id == "deploy.read" && entry.contract_digest == digest
+    assert digest == "sha256:8e254156e9d15595b3fdd8ea77c8f6d77cde6e3ec782f5aa740b783f645643ac"
+    let one = program_identity([read.clone()])?
+    assert one.interactions.len() == 1 && one.interactions[0].contract_digest == digest
+    assert one.program_digest == "sha256:07269ddea3d8c1ffcc8f66fd6bad72e0bb361b383d856608624e9ee96e64d4b6"
+    let empty = program_identity([])?
+    assert empty.interactions.len() == 0
+    assert empty.program_digest == "sha256:6582db870ca012895645e307b87d45e8b9b2bceb6f34103a077c454a51b05a0c"
+}
+
+test "program order follows the ID, duplicate IDs fail even with different effects" {
+    let a = std.json.Value.parse(r#"{"id":"a","version":1,"inputSchema":{},"outputSchema":{},"reads":[],"changes":[]}"#)?
+    let b = std.json.Value.parse(r#"{"id":"b","version":1,"inputSchema":{},"outputSchema":{},"reads":[],"changes":[]}"#)?
+    let changed = std.json.Value.parse(r#"{"id":"a","version":1,"inputSchema":{},"outputSchema":{},"reads":[],"changes":["audit"]}"#)?
+    let ordered = program_identity([a.clone(), b.clone()])?
+    let reversed = program_identity([b.clone(), a.clone()])?
+    assert reversed.interactions[0].interaction_id == "a"
+    assert ordered.program_digest == reversed.program_digest
+    assert ordered.program_digest != program_identity([changed.clone(), b.clone()])?.program_digest
+    let rejected = try {
+        let _ = program_identity([a.clone(), changed.clone()])?
+        false
+    } catch { e => e is .DuplicateInteraction }
+    assert rejected
+}
+
+test "contract envelopes must be normalized and free of descriptor fields" {
+    for raw in [
+        "null", "[]", "{}", r#"{"id":"a"}"#,
+        r#"{"version":1,"inputSchema":{},"outputSchema":{},"reads":[],"changes":[]}"#,
+        r#"{"version":1,"id":"bad id","inputSchema":{},"outputSchema":{},"reads":[],"changes":[]}"#,
+        r#"{"version":1,"id":"a","inputSchema":{},"outputSchema":{},"reads":["a","a"],"changes":[]}"#,
+        r#"{"version":1,"id":"a","inputSchema":{},"outputSchema":{},"reads":[],"changes":["z","a"]}"#,
+        r#"{"version":1,"id":"a","inputSchema":{},"outputSchema":{},"reads":[],"changes":[],"title":"A"}"#,
+    ] {
+        let body = std.json.Value.parse(raw)?
+        let rejected = try { let _ = contract_digest(body)?; false } catch { e => e is .InvalidContract }
+        assert rejected
+    }
+}

@@ -1,1 +1,6 @@
-Package { name: "shop", entry: "shop.main", caps: [.Stdio, .Env] }
+Package {
+    name: "shop",
+    entry: "shop.main",
+    caps: [.Stdio, .Env],
+    deps: [Dep { name: "boundary", source: .Path { path: "../blood" } }],
+}

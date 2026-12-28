@@ -1,6 +1,6 @@
 # Agent notes — Boundary
 
-Boundary is one mixed-language monorepo with two native implementations:
+Boundary has independent TypeScript, Rust and Blood implementations.
 
 - `packages/` is the single `@foxworth/boundary` TypeScript SDK. Its source
   modules are grouped under `core/`, `discovery/`, `callers/`, `adapters/`,
@@ -11,8 +11,11 @@ Boundary is one mixed-language monorepo with two native implementations:
 - `tests/typescript/` contains TypeScript in-process tests.
 - `crates/` and `examples/concepts/rust/` contain the native Rust
   implementation and executable proofs. Rust tests live in `crates/*/tests/`.
-- `tests/conformance/` contains reviewed portable evidence consumed
-  independently by both languages.
+- `blood/` contains the native Blood library and its unit tests. The root
+  `workspace.blood` includes the independent consumer in `examples/snippets/blood/`.
+  Generated callers and the pricing host live in `examples/concepts/blood/`.
+- `tests/conformance/` contains reviewed portable evidence. Each implementation
+  consumes the cases for its supported features independently.
 - `tests/fixtures/` is the canonical home for checked-in test inputs and
   small runtime shapes.
 - `tests/process/` contains tests that spawn a real build or runtime. They
@@ -23,11 +26,9 @@ Boundary is one mixed-language monorepo with two native implementations:
   current product: reader education, TypeScript guides, reference, and the
   normative specification.
 
-Sharing a repository does not make either implementation a wrapper around the
-other. Production Rust must not import or execute TypeScript, and production
-TypeScript must not load the Rust crate. Cross-language agreement belongs in
-conformance tests; cross-process execution belongs behind an explicit Handoff
-and a host-chosen transport.
+Keep the native libraries independent. No production implementation may load
+or execute another language's implementation. Check agreement in conformance
+tests and use an explicit Handoff and host-chosen transport across processes.
 
 A semantic change must update every affected implementation and, when it
 changes a cross-language law, shared conformance evidence in the same reviewed
@@ -51,7 +52,7 @@ run one ladder invocation at a time in a checkout.
 | L5 | `just e2e` | — | Real runtimes installed |
 
 `just e2e` adds the proofs that need a real runtime or toolchain on the
-machine: the WebAssembly guest matrix (Zig, Rust, JavaScript, Python, Go), an
+machine, including Blood, the WebAssembly guest matrix (Zig, Rust, JavaScript, Python, Go), an
 actual Electron process, Bun consumers, workerd, a Next build, and the
 native AI SDK WebSocket room consumer. They sit
 above `ci` rather than inside it because a machine without those runtimes
@@ -86,6 +87,16 @@ CI installs the frozen pnpm graph and checks the Rust workspace at its minimum
 version. Local Rust follows
 `rust-toolchain.toml`. Report a failed prerequisite
 or unavailable runtime as a blocked check, not a passed tier.
+
+## Blood contract
+
+Blood support is experimental while the toolchain is in early development.
+Use Blood 0.0.19 and keep `blood/package.blood` free of host capabilities.
+Run `just blood-check` for native work and `just test-blood` for cross-language
+changes. The latter runs at L5. For identity, fault or lifecycle changes also
+run `just test-blood-conformance` with the matching `BLOOD_SOURCE` checkout.
+See [the guide](./docs/guides/blood.md) for scope and prerequisites. Keep
+the limited compatibility matcher and finite model in the test tree.
 
 ## Rust contract
 

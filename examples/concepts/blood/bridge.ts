@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,23 +10,22 @@ import {
   validateProjectionBindingManifest,
   type HandoffInvocation, type HandoffOutcome, type ProjectionBindingManifest,
 } from "@foxworth/boundary/handoff";
+import { stageProgram } from "./workspace.ts";
 import type { JsonValue } from "@foxworth/boundary/program";
 
 // Build reviewed, locally generated source only. Each build has its own package and home.
 export async function withCaller<T>(source: string, use: (binary: string) => Promise<T>): Promise<T> {
-  const cwd = mkdtempSync(join(tmpdir(), "boundary-blood-"));
+  const root = mkdtempSync(join(tmpdir(), "boundary-blood-"));
   try {
-    const binary = join(cwd, "actions");
-    for (const name of ["package.blood", "wire.blood"]) {
-      copyFileSync(join(import.meta.dirname, "caller", name), join(cwd, name));
-    }
+    const cwd = stageProgram(root, "caller");
+    const binary = join(root, "actions");
     writeFileSync(join(cwd, "generated.blood"), source);
     execFileSync(process.env.BLOOD_BIN ?? "blood", ["build", "actions.main", "-o", binary], {
-      cwd, env: { ...process.env, HOME: cwd }, stdio: "pipe", timeout: 90_000,
+      cwd, env: { ...process.env, HOME: root }, stdio: "pipe", timeout: 90_000,
     });
     return await use(binary);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 }
 

@@ -1,0 +1,177 @@
+namespace boundary
+
+/// Verify the v1 digest format. The issuer and the hashed body are checked separately.
+pub fn valid_digest(digest: str) -> bool {
+    if digest.len != 71 || !digest.starts_with("sha256:") { return false }
+    for i in 7u64..digest.len {
+        let c = digest.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+fn valid_token(id: str, limit: u64, opaque: bool) -> bool {
+    if id.len == 0 || id.len > limit || !std.text.is_ascii_alnum(id.byte(0)) { return false }
+    for i in 1u64..id.len {
+        let c = id.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '.' || c == '_' || c == '~' || c == '-' { continue }
+        if opaque && (c == ':' || c == '/') { continue }
+        return false
+    }
+    true
+}
+
+pub fn valid_interaction_id(id: str) -> bool { valid_token(id, 128, false) }
+
+/// Installation and realization IDs allow ':' and '/' in addition to the interaction alphabet.
+pub fn valid_opaque_id(id: str) -> bool { valid_token(id, 256, true) }
+
+/// Boundary v1 fault matrix. Unknown modes, causes and certainties are never legal.
+pub fn legal_fault(mode: str, cause: str, certainty: str) -> bool {
+    if mode != "direct" && mode != "request" { return false }
+    match cause {
+        "invalid-input" | "revoked" | "admission-failed" | "invalid-invocation" => certainty == "not-started",
+        "request-failed" | "idempotency-conflict" | "idempotency-fenced" | "precondition-failed" =>
+            mode == "request" && certainty == "not-started",
+        "invalid-realization-outcome" => mode == "direct" && certainty == "unknown",
+        "realization-failed" => certainty == "unknown" ||
+            (mode == "direct" && (certainty == "not-started" || certainty == "not-completed")),
+        _ => false,
+    }
+}
+
+/// Pin a single exposed operation from a trusted, checked binding.
+pub struct Pins {
+    pub version: u64,
+    pub binding_digest: str,
+    pub installation_id: str,
+    pub interaction_id: str,
+    pub mode: str,
+    pub expected_contract_digest: str,
+    pub actual_contract_digest: str,
+    pub realization_id: str,
+}
+
+/// Validates the wire syntax only. Different contracts require a separate compatibility check.
+pub fn valid_pins(p: Pins) -> bool {
+    p.version == 1 && (p.mode == "direct" || p.mode == "request") &&
+    valid_opaque_id(p.installation_id) && valid_opaque_id(p.realization_id) &&
+    valid_interaction_id(p.interaction_id) && valid_digest(p.binding_digest) &&
+    valid_digest(p.expected_contract_digest) && valid_digest(p.actual_contract_digest)
+}
+
+// Blood v0.0.19 (2d107f1), std/json_derive_tests.blood:3094-3117 and
+// std/meta/json/decode.blood:18-26 prohibit flatten + deny_unknown_fields.
+// Keep both envelopes flat and closed. Decode the input separately so the host
+// can distinguish a malformed envelope from an invalid input, preserving duplicate
+// keys for the input decoder (std/json_derive_tests.blood:1772-1818, 2281-2293).
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+pub struct Invocation {
+    priv version: u64,
+    priv binding_digest: str,
+    priv installation_id: str,
+    priv interaction_id: str,
+    priv mode: str,
+    priv expected_contract_digest: str,
+    priv actual_contract_digest: str,
+    priv realization_id: str,
+    @std.Json(raw: true) pub input: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+pub struct Reply<T> {
+    priv version: u64,
+    priv binding_digest: str,
+    priv installation_id: str,
+    priv interaction_id: str,
+    priv mode: str,
+    priv expected_contract_digest: str,
+    priv actual_contract_digest: str,
+    priv realization_id: str,
+    pub certainty: str,
+    pub result: T,
+}
+
+@derive(Copy)
+pub struct InvalidPins {}
+
+@derive(Copy)
+pub struct InvalidCertainty {}
+
+/// Construct a v1 invocation without request metadata. The host owns admission.
+pub fn invocation(p: Pins, input: std.json.Value) -> Invocation fails { InvalidPins } {
+    if !valid_pins(p) { fail InvalidPins {} }
+    Invocation {
+        version: p.version, binding_digest: p.binding_digest.clone(),
+        installation_id: p.installation_id.clone(), interaction_id: p.interaction_id.clone(),
+        mode: p.mode.clone(), expected_contract_digest: p.expected_contract_digest.clone(),
+        actual_contract_digest: p.actual_contract_digest.clone(), realization_id: p.realization_id.clone(),
+        input: std.json.encode(input),
+    }
+}
+
+/// Check the incoming invocation against trusted pins before decoding and dispatching the input.
+pub fn matches_invocation(expected: Pins, req: Invocation) -> bool {
+    valid_pins(expected) && req.version == expected.version && req.mode == expected.mode &&
+    req.binding_digest == expected.binding_digest && req.installation_id == expected.installation_id &&
+    req.interaction_id == expected.interaction_id && req.realization_id == expected.realization_id &&
+    req.expected_contract_digest == expected.expected_contract_digest &&
+    req.actual_contract_digest == expected.actual_contract_digest
+}
+
+fn valid_certainty(mode: str, certainty: str) -> bool {
+    certainty == "not-started" || certainty == "unknown" ||
+    (mode == "direct" && (certainty == "completed" || certainty == "not-completed"))
+}
+
+/// Wrap the checked result in the accepted identity. The service owns the result
+/// schema and the relationship between its result variant and certainty.
+pub fn reply<T>(p: Pins, certainty: str, move result: T) -> Reply<T> fails { InvalidPins, InvalidCertainty } {
+    if !valid_pins(p) { fail InvalidPins {} }
+    if !valid_certainty(p.mode, certainty) { fail InvalidCertainty {} }
+    Reply {
+        version: p.version, binding_digest: p.binding_digest.clone(),
+        installation_id: p.installation_id.clone(), interaction_id: p.interaction_id.clone(),
+        mode: p.mode.clone(), expected_contract_digest: p.expected_contract_digest.clone(),
+        actual_contract_digest: p.actual_contract_digest.clone(), realization_id: p.realization_id.clone(),
+        certainty: certainty.clone(), result,
+    }
+}
+
+/// Match identity and mode-specific certainty. The caller must check its result variant too.
+pub fn correlates<T>(sent: Invocation, response: Reply<T>) -> bool {
+    valid_certainty(response.mode, response.certainty) && matches_invocation(Pins {
+        version: response.version, binding_digest: response.binding_digest.clone(),
+        installation_id: response.installation_id.clone(), interaction_id: response.interaction_id.clone(),
+        mode: response.mode.clone(), expected_contract_digest: response.expected_contract_digest.clone(),
+        actual_contract_digest: response.actual_contract_digest.clone(), realization_id: response.realization_id.clone(),
+    }, sent)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Issue { pub path: str, pub message: str }
+
+// ECMAScript trim includes the BOM and excludes U+0085. Blood trim is ASCII only.
+// Blood v0.0.19 std/text/utf8_tests.blood:280-309, std/unicode.blood:749-764.
+fn handoff_nonblank(value: str) -> bool {
+    for c: u32 in value.chars() {
+        if c == 0x85u32 || (c != 0xfeffu32 && !std.text.is_whitespace(std.text.Char(c))) { return true }
+    }
+    false
+}
+
+pub fn legal_denial(certainty: str, code: str) -> bool {
+    certainty == "not-started" && handoff_nonblank(code)
+}
+
+pub fn legal_issues(cause: str, issues: Option<Vec<Issue>>) -> bool {
+    let .Some(items) = issues else { return true }
+    if cause != "invalid-input" || items.len() == 0 { return false }
+    for item in items {
+        if !handoff_nonblank(item.path) || !handoff_nonblank(item.message) { return false }
+    }
+    true
+}

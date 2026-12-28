@@ -5,7 +5,7 @@
 #   L2 check  — TS/Rust tests + direct package build; agent done / pre-commit
 #   L3 gate   — packed consumers + framework builds + strict Rust; pre-PR
 #   L4 ci     — localhost transports + Rust docs + wasm core + reviewed vectors; acceptance
-#   L5 e2e    — real runtimes and toolchains: guest matrix, Electron, Bun, workerd, Next. Needs them
+#   L5 e2e    — real runtimes and toolchains: Blood, guest matrix, Electron, Bun, workerd, Next. Needs them
 #               installed, which is why it sits above ci rather than inside it.
 
 # Show available recipes
@@ -366,12 +366,22 @@ test-cross-language:
     node ./tests/typescript/cross-language/generate.mjs
     pnpm exec vitest run --config config/vitest.cross-language.config.ts
 
-# Run the README deployment from generated native Blood callers (Blood 0.0.19)
+# Native Blood library and standalone consumer (Blood 0.0.19 only)
+blood-check:
+    sh scripts/check/blood.sh --native check
+    sh scripts/check/blood.sh --native lint
+    sh scripts/check/blood.sh --native test
+
+# Propose, refuse and promote a deploy in Blood, without Node or Rust
 example-blood:
+    sh scripts/check/blood.sh --native run deploy.main
+
+# Run the README TypeScript deployment from generated Blood callers
+example-blood-interop:
     sh scripts/check/blood.sh node --import tsx examples/concepts/blood/deploy.ts
 
-# Experimental Blood callers against TypeScript and Rust, and a native Blood host
-test-blood: example-blood
+# Native Blood tests, callers against TypeScript and Rust, and a native Blood host
+test-blood: blood-check example-blood example-blood-interop
     cargo build --locked -p boundary --example cross_language_todo --features derive --target-dir target
     BOUNDARY_CROSS_LANGUAGE_TODO_HOST="$PWD/target/debug/examples/cross_language_todo" sh scripts/check/blood.sh node --import tsx tests/process/blood/caller/run.ts
     sh scripts/check/blood.sh node --import tsx tests/process/blood/host/run.ts
@@ -437,11 +447,11 @@ gate: check harness-packed rust-mcp-modern-smoke native-abi-smoke pack-smoke ada
 ci: gate test-live rust-ci wasm-core-targets fixtures-verify vectors-verify
     @echo "✓ ci — real-runtime proofs: just e2e"
 
-# L5 — every proof that needs a real runtime or toolchain installed: the guest matrix, Electron, Bun,
+# L5 — every proof that needs a real runtime or toolchain installed: Blood, the guest matrix, Electron, Bun,
 # workerd, and a Next build. These are outside `ci` because a machine without
 # those runtimes cannot run them, and a suite that cannot run must not be
 # reported as one that passed.
-e2e: ci harness-electron wasm-guest-smoke framework-native-smoke framework-demo-smoke portable-smoke example-todo-test inspector-browser-e2e
+e2e: ci test-blood harness-electron wasm-guest-smoke framework-native-smoke framework-demo-smoke portable-smoke example-todo-test inspector-browser-e2e
     @echo "✓ e2e — real runtimes proved"
 
 # =============================================================================
@@ -498,7 +508,7 @@ math:
 math-worlds worlds="../math-of-worlds":
     bash math/check.sh "{{worlds}}"
 
-# Compare the local Lean models and both native SDKs against shared fixtures
+# Compare the local Lean models, TypeScript and Rust against shared fixtures
 math-conformance: math
     node math/conformance.mjs
 

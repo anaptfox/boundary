@@ -18,9 +18,11 @@ Ask one question about an action:
 
 ## Three primary audiences
 
-### 1. Application & library authors (TypeScript or Rust)
+### 1. Application & library authors (TypeScript, Rust or Blood)
 
 In TypeScript, define actions with the built-in `b.*` schemas or the optional [Zod adapter](../guides/portable-schemas.md). Connect callers with `createHost` and handle typed outcomes with `host.tryCallers`. In Rust, start with [`boundary`](../reference/rust.md#start-here). Both let you check caller contracts before invoking handlers.
+
+In [Blood](../guides/blood.md), bind a typed action, give an agent permission to propose it and let an owner run it. The host validates the schemas and selects the handlers.
 
 Start with [Build a thumbnail tool](../guides/getting-started.md) or [Concise native authoring](../guides/concise-authoring.md).
 

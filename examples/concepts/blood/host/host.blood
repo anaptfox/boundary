@@ -33,6 +33,24 @@ enum Effect {
     @std.Json(rename: "fault") Fault { cause: str },
 }
 
+fn outcome(certainty: str, move result: Effect) -> str {
+    let reply = try { boundary.reply<Effect>(expected(), certainty, result)? } catch {
+        _ => { return "rejected-result" }
+    }
+    std.json.encode(reply)
+}
+
+fn admitted(member: bool, _order: Order, _mode: boundary.Mode) -> bool { member }
+
+fn price(order: Order) -> Effect needs { Pricing } {
+    try {
+        let quote = Pricing.quote(order)?
+        Effect.Returned { value: quote }
+    } catch {
+        e => Effect.Declared { code: "insufficient_stock", details: e }
+    }
+}
+
 fn invalid() -> str {
     outcome("not-started", Effect.Fault { cause: "invalid-input" })
 }
@@ -40,22 +58,25 @@ fn invalid() -> str {
 fn respond(wire: str, member: bool) -> str needs { Pricing } {
     // Malformed envelopes have no trusted identity for an outcome.
     // Decode the raw order separately so an invalid input can return a checked fault.
-    let req = try { std.json.decode<Invocation>(wire)? } catch {
+    let req = try { std.json.decode<boundary.Invocation>(wire)? } catch {
         std.json.Bad { .. } => { return "rejected-frame" }
     }
-    if !matches_binding(req) { return "rejected-pin" }
+    let pins = expected()
+    if !boundary.matches_invocation(pins, req) { return "rejected-pin" }
     let order = try { std.json.decode<Order>(req.input)? } catch {
         std.json.Bad { .. } => { return invalid() }
     }
     if order.quantity < 1i64 || order.quantity > 1000i64 { return invalid() }
-    if !member { return outcome("not-started", Effect.Denied { code: "CALL_NOT_ADMITTED" }) }
-    let result = try {
-        let quote = Pricing.quote(order)?
-        Effect.Returned { value: quote }
-    } catch {
-        e => Effect.Declared { code: "insufficient_stock", details: e }
+    let shop = try {
+        boundary.bind<bool, Order>(pins.interaction_id, pins.actual_contract_digest, .Direct, admitted)?
+    } catch { _ => { return "rejected-pin" } }
+    defer shop.close()
+    match shop.call(member, order, price) {
+        .Returned { value } => outcome("completed", value),
+        .Denied => outcome("not-started", Effect.Denied { code: "CALL_NOT_ADMITTED" }),
+        .Revoked => outcome("not-started", Effect.Fault { cause: "revoked" }),
+        .ModeNotSelected | .Proposed { .. } => "rejected-pin",
     }
-    outcome("completed", result)
 }
 
 fn run(member: bool) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {

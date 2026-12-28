@@ -19,6 +19,11 @@ case "$version" in
 esac
 export BLOOD_BIN
 
+if [ "$1" = "--native" ]; then
+    shift
+    exec "$BLOOD_BIN" "$@"
+fi
+
 if [ "$1" = "--source" ]; then
     shift
     BLOOD_COMMIT=2d107f137191b2c89b36998034017627a48fbf34

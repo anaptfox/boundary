@@ -1,0 +1,92 @@
+namespace deploy
+
+// The normalized app.promote contract from the README, declared locally.
+fn promote_contract() -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(r#"{
+        "version": 1,
+        "id": "app.promote",
+        "inputSchema": {"type": "null"},
+        "outputSchema": {
+            "type": "object", "additionalProperties": false,
+            "properties": {"version": {"type": "string"}}, "required": ["version"]
+        },
+        "reads": ["previews"],
+        "changes": ["production"]
+    }"#)?
+}
+
+@derive(Copy)
+enum Actor { Agent, Owner }
+@derive(Copy)
+struct NoInput {}
+struct Version { version: str }
+
+fn authorize(actor: Actor, _input: NoInput, mode: boundary.Mode) -> bool {
+    actor is .Owner || mode == .Request
+}
+
+fn agent_only(actor: Actor, _input: NoInput, _mode: boundary.Mode) -> bool {
+    actor is .Agent
+}
+
+// Blood v0.0.19, std/sync/cell_tests.blood:47-66 uses a Cell in a local layer.
+service Releases {
+    fn live() -> str
+    fn promote() -> Version
+    fn writes() -> u64
+}
+
+layer App: Releases {
+    let count: std.cell.Cell<u64> = std.cell.Cell.new<u64>(0u64)
+    fn live() -> str { if count.get() == 0 { "v1" } else { "v2" } }
+    fn promote() -> Version {
+        count.set(count.get() + 1u64)
+        Version { version: "v2" }
+    }
+    fn writes() -> u64 { count.get() }
+}
+
+fn preview(_input: NoInput) -> str { "v2" }
+fn promote(_input: NoInput) -> Version needs { Releases } { Releases.promote() }
+
+@derive(Copy)
+struct UnexpectedOutcome {}
+fn run() -> str needs { Releases }
+    fails { std.json.Bad, boundary.IdentityError, boundary.BindError, UnexpectedOutcome } {
+    // #region binding
+    let action = boundary.bind_contract<Actor, NoInput>(promote_contract()?, .Both, authorize)?
+    defer action.close()
+    let agent = action.restrict(.Request, agent_only)?
+    defer agent.close()
+
+    let proposal = agent.request(.Agent, NoInput {}, preview)
+    let refused = action.call(.Agent, NoInput {}, promote)
+    let before = Releases.live()
+    let accepted = action.call(.Owner, NoInput {}, promote)
+    // #endregion binding
+    let .Proposed { preview: proposed } = proposal else { fail UnexpectedOutcome {} }
+    if !(refused is .Denied) { fail UnexpectedOutcome {} }
+    let .Returned { value } = accepted else { fail UnexpectedOutcome {} }
+    let after = Releases.live()
+    if before != "v1" || after != value.version || Releases.writes() != 1 { fail UnexpectedOutcome {} }
+    "Agent requests ${proposed}\nAgent promotion denied, production stays on ${before}\nOwner promotes ${after}\n"
+}
+
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, boundary.IdentityError, boundary.BindError, UnexpectedOutcome } {
+    provide { App } { std.sys.Stdio.write_out(run()?)? }
+}
+
+test "one promotion despite a proposal and a denied direct call" {
+    provide { App } {
+        let report = run()?
+        assert report == "Agent requests v2\nAgent promotion denied, production stays on v1\nOwner promotes v2\n"
+        assert Releases.writes() == 1
+    }
+}
+
+test "matches the TypeScript deploy contract" {
+    let id = boundary.contract_identity(promote_contract()?)?
+    assert id.interaction_id == "app.promote"
+    assert id.contract_digest == "sha256:91530566c5128e174a9dd9de72203288f4ed1d13efc5013adaa9529c0b41a949"
+}

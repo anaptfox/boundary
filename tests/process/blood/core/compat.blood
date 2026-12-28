@@ -73,7 +73,9 @@ fn supported(s: std.json.Value) -> bool {
 // For the reviewed schema fragment, can the wider side w accept values from n?
 // Unsupported keywords are rejected by supported() before any equality shortcut.
 fn accepts(w: std.json.Value, n: std.json.Value) -> bool {
-    if w.len() == 0 || canon(w) == canon(n) { return true }
+    if w.len() == 0 { return true }
+    let equal = try { boundary.canonical_json(w)? == boundary.canonical_json(n)? } catch { _ => false }
+    if equal { return true }
     if n.len() == 0 { return false }
     let a = field(w, "type")
     let b = field(n, "type")
@@ -134,5 +136,5 @@ fn compatible(e: std.json.Value, o: std.json.Value) -> str {
 
 fn number(v: std.json.Value) -> Option<i64> {
     if !v.is_number() { return .None }
-    try { .Some(std.json.decode<i64>(canon(v))?) } catch { _ => .None }
+    try { .Some(std.json.decode<i64>(boundary.canonical_json(v)?)?) } catch { _ => .None }
 }

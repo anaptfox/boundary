@@ -1,1 +1,6 @@
-Package { name: "boundary-actions", entry: "actions.main", caps: [.Stdio] }
+Package {
+    name: "boundary-actions",
+    entry: "actions.main",
+    caps: [.Stdio],
+    deps: [Dep { name: "boundary", source: .Path { path: "../blood" } }],
+}

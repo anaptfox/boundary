@@ -1,11 +1,11 @@
 ---
 title: Changelog
-description: Notable changes to Boundary across TypeScript, Rust, telemetry, adapters, and specifications.
+description: Notable changes to Boundary across TypeScript, Rust, Blood, telemetry, adapters, and specifications.
 ---
 
 # Changelog
 
-All notable changes to Boundary (the `@foxworth/boundary` npm package and the `boundary` Rust crate) are documented in this file.
+This file records notable changes to the TypeScript, Rust and Blood implementations of Boundary.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to Semantic Versioning once `1.0.0` is released.
 
@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
-- [Experimental Blood examples](./guides/blood.md) generate callers for the deploy and Todo apps and serve a pricing action from Blood. The examples and their process tests run from a checkout.
+- [Blood](./guides/blood.md) now has a native `boundary` package for local bindings, contract identity and Handoff. Run `just example-blood` for a standalone deploy or `just example-blood-interop` for the original TypeScript app with generated Blood callers. Support is experimental while Blood is in early development.
 
 ---
 

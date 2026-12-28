@@ -5,7 +5,10 @@ description: "Install a packed Boundary snapshot in another project, verify it, 
 
 # Use Boundary locally
 
-External projects consume the generated npm package. Boundary's own workspace
+For Rust, use a [crate path](../reference/rust.md#start-here). For Blood, use a
+[workspace dependency](./blood.md#use-boundary-in-your-own-workspace).
+
+External TypeScript projects consume the generated npm package. Boundary's own workspace
 examples use source for development; a sibling project should use a packed
 snapshot to exercise the same exports, JavaScript, declarations, and assets
 that publishing will deliver.

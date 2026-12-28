@@ -1,10 +1,14 @@
 // Blood v0.0.19 (2d107f137191b2c89b36998034017627a48fbf34):
-// std/json/value_tests.blood:10-72 and std/crypto/sha256_tests.blood:168-176
-// inform canonicalization and hashing. pkg/regex/compile_options_tests.blood:21-40,72-80
+// std/json/doc_tests.blood:440-466 and std/json/framer_tests.blood:343-349 distinguish
+// strict surrogate checks from ordinary decoding. Decode the original number text
+// (std/json/value_tests.blood:10-72) and order keys by UTF-8 (std/sort_tests.blood:87-100).
+// std/crypto/sha256_tests.blood:168-219 covers the one-shot hash and hexadecimal output.
+// pkg/regex/compile_options_tests.blood:21-40,72-80
 // and std/text_tests.blood:1332-1335 inform bounded pattern and code point checks.
 // Feed only input contracts and events to Blood. Expected decisions stay here.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { canonicalJson, digestInteractionContract } from "@foxworth/boundary/program";
 import restrictions from "../../../conformance/v1/binding-restriction.json" with { type: "json" };
 import compatibility from "../../../conformance/v1/contract-compatibility.json" with { type: "json" };
 import faults from "../../../conformance/v1/fault-legality.json" with { type: "json" };
@@ -30,6 +34,17 @@ function checkIdentity() {
   assert.equal(send('{"op":"canon","value":{"b":[2,1.0],"a":-0.0}}'), '{"a":0,"b":[2,1]}');
   assert.equal(run("canon", 1.125), "unsupported");
   assert.equal(run("canon", Number.MAX_SAFE_INTEGER + 1), "unsupported");
+  assert.equal(send('{"op":"canon","value":{"a":1,"a":2}}'), "unsupported");
+  assert.equal(run("canon", "\ud800"), "unsupported");
+
+  // The BMP key sorts before the supplementary key in UTF-8, after it in UTF-16.
+  const keys = { "\u{10000}": 1, "\ue000": 2, "é": 3, "z": 4 };
+  assert.equal(run("canon", keys), canonicalJson(keys));
+  const scientific: string[] = [];
+  for (let exponent = 21; exponent <= 99; exponent++) {
+    for (let digit = 1; digit <= 9; digit++) scientific.push(digit + "e+" + exponent);
+  }
+  assert.equal(send('{"op":"canon","value":[' + scientific.join(",") + "]}"), canonicalJson(scientific.map(Number)));
 
   assert.equal(identity.contracts.length, 1);
   assert.equal(identity.programs.length, 1);
@@ -52,6 +67,16 @@ async function checkProgram() {
   const reversed = contracts.toReversed();
   assert.deepEqual(JSON.parse(run("normalized-program", reversed)), digests);
   assert.equal(run("normalized-program", [...reversed, contracts[0]]), "unsupported");
+  for (const invalid of [null, {}, { ...contracts[0], id: "" }, { ...contracts[0], reads: ["z", "a"] }]) {
+    assert.equal(run("normalized-program", [invalid]), "unsupported");
+  }
+
+  const rename = contracts.find(contract => contract.id === "todos.rename");
+  assert(rename);
+  const withTraits = { ...rename, idempotencyKey: "id", compensates: "todos.create" };
+  assert.equal(run("identity", withTraits).split("\n")[1], digestInteractionContract(withTraits));
+  assert.equal(run("identity", { ...rename, idempotencyKey: "request..id" }), "unsupported");
+  assert.equal(run("identity", { ...rename, compensates: rename.id }), "unsupported");
 
   // An extra read changes one contract and the program that contains it.
   const changed = JSON.parse(run("normalized-program", [

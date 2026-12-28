@@ -137,14 +137,15 @@ function resultType(request: boolean, errors: boolean) {
 pub enum ResultKind<T> {
 ${variants.join("\n")}
     @std.Json(rename: "denied") Denied { code: str },
-    @std.Json(rename: "fault") Fault { cause: str, @std.Json(omit_empty) issues: Option<Vec<Issue>> },
+    @std.Json(rename: "fault") Fault { cause: str, @std.Json(omit_empty) issues: Option<Vec<boundary.Issue>> },
 }
 
-fn valid_result<T>(reply: Reply<T>) -> bool {
+fn valid_result<T>(reply: boundary.Reply<ResultKind<T>>) -> bool {
     match reply.result {
 ${checks.join("\n")}
-        .Denied { code } => reply.certainty == "not-started" && std.text.trim(code).len > 0,
-        .Fault { cause, issues } => legal_fault(cause, reply.certainty) && legal_issues(cause, issues),
+        .Denied { code } => boundary.legal_denial(reply.certainty, code),
+        .Fault { cause, issues } => boundary.legal_fault(selected_mode(), cause, reply.certainty) &&
+            boundary.legal_issues(cause, issues),
     }
 }`;
 }
@@ -185,7 +186,7 @@ export function generate(source: ProjectionBindingManifest): string {
     const input = entry.inputArity ? schemas.type(contract.inputSchema, name + "Input", true) : undefined;
     if (!input) assert(jsonEquals(contract.inputSchema, { type: "null" }), `expected null input for ${id}`);
     const output = request ? "str" : schemas.type(contract.outputSchema, name + "Output");
-    const signature = `fn ${method}(${input ? "input: " + input : ""}) -> Reply<${output}> ${failures}`;
+    const signature = `fn ${method}(${input ? "input: " + input : ""}) -> boundary.Reply<ResultKind<${output}>> ${failures}`;
     const argument = input ? `std.json.decode<${input}>(std.json.encode(cmd.input))?` : "";
     const value = input ? "std.json.decode<std.json.Value>(std.json.encode(input))?" : "std.json.Value.Null";
     methods.push("    " + signature);

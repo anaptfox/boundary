@@ -192,23 +192,25 @@ function sourceRegion(file, name) {
   return lines.map((line) => line.slice(indent)).join("\n");
 }
 
-// Embedded TypeScript must match its executable source region exactly.
+// Each TypeScript or Blood snippet must match its executable source region exactly.
 const usedExampleFiles = new Set();
-const snippetPattern = /<!--\s*snippet:([^#\s>]+)#([A-Za-z0-9_-]+)\s*-->\s*\n```(?:ts|typescript)\n([\s\S]*?)\n```/gu;
+const snippetPattern = /<!--\s*snippet:([^#\s>]+)#([A-Za-z0-9_-]+)\s*-->\s*\n```(ts|typescript|blood)\n([\s\S]*?)\n```/gu;
 for (const file of markdownFiles) {
   const source = readFileSync(file, "utf8");
   const fileLabel = label(file);
   const markers = [...source.matchAll(/<!--\s*snippet:[^>]+-->/gu)];
   const snippets = [...source.matchAll(snippetPattern)];
   if (markers.length !== snippets.length) {
-    fail(`${fileLabel}: every snippet marker must be followed by a TypeScript fence`);
+    fail(`${fileLabel}: every snippet marker must be followed by a TypeScript or Blood fence`);
   }
   for (const match of snippets) {
-    const [, sourcePath, region, embedded] = match;
+    const [, sourcePath, region, fence, embedded] = match;
     const at = `${fileLabel}:${lineAt(source, match.index)}`;
     const example = resolve(root, sourcePath);
-    if (!example.startsWith(`${resolve(root, "examples/snippets/typescript")}${sep}`)) {
-      fail(`${at} snippet source must be in examples/snippets/typescript`);
+    const language = fence === "blood" ? "blood" : "typescript";
+    const folder = `examples/snippets/${language}`;
+    if (!example.startsWith(`${resolve(root, folder)}${sep}`)) {
+      fail(`${at} snippet source must be in ${folder}`);
       continue;
     }
     if (!existsSync(example)) {
@@ -227,6 +229,7 @@ for (const file of markdownFiles) {
 
 // These examples exist to be read; dropping their embedding hides drift.
 for (const sourcePath of [
+  "examples/snippets/blood/deploy.blood",
   "examples/snippets/typescript/module-composition.ts",
   "examples/snippets/typescript/host-lifecycle.ts",
   "examples/snippets/typescript/scene-authoring.ts",

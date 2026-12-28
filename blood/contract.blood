@@ -1,0 +1,10 @@
+namespace boundary
+
+/// Bind one normalized v1 contract without copying its ID or digest by hand.
+/// The host owns the correspondence between the Blood types and the schemas.
+/// This operation has the same input restrictions as contract_identity.
+pub fn bind_contract<C, I>(contract: std.json.Value, modes: Modes, allow: fn(C, I, Mode) -> bool) -> Binding<C, I>
+    fails { IdentityError, BindError } {
+    let identity = contract_identity(contract)?
+    bind<C, I>(identity.interaction_id, identity.contract_digest, modes, allow)?
+}

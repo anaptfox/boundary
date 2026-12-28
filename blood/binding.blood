@@ -1,0 +1,130 @@
+namespace boundary
+
+@derive(std.Eq, Copy)
+pub enum Mode { Direct, Request }
+
+@derive(std.Eq, Copy)
+pub enum Modes { Direct, Request, Both }
+
+@derive(std.Eq, Copy)
+pub enum BindError { InvalidInteraction, InvalidContract, ModeNotSelected, Revoked }
+
+/// A direct return completes the interaction. A proposal leaves its effect unstarted.
+@derive(Copy)
+pub enum Outcome<T> {
+    Returned { value: T },
+    Proposed { preview: T },
+    Denied,
+    Revoked,
+    ModeNotSelected,
+}
+
+pub fn Outcome.certainty<T>(outcome: Outcome<T>) -> str {
+    if outcome is .Returned { return "completed" }
+    "not-started"
+}
+
+// Blood v0.0.19 (2d107f137191b2c89b36998034017627a48fbf34)
+// std/sync/shared_tests.blood:1063-1105 exercises the shared atomic lifecycle.
+// Each descendant holds its own reference to each earlier revocation flag.
+linear struct Rule<C, I> {
+    allow: fn(C, I, Mode) -> bool,
+    revoked: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+/// A host-local selection of one interaction. C is trusted context and I is
+/// the host-validated input. Keep the binding and callback choice in the host.
+pub linear struct Binding<C, I> {
+    priv id: str,
+    priv digest: str,
+    priv modes: Modes,
+    priv rules: Vec<Rule<C, I>>,
+}
+
+fn rule<C, I>(allow: fn(C, I, Mode) -> bool) -> Rule<C, I> {
+    Rule<C, I> { allow, revoked: std.sync.Shared.new_atomic<bool>(false) }
+}
+
+/// The host supplies an interaction ID, its contract digest and an admission
+/// function. This validates the ID and digest syntax. The host is responsible
+/// for the correspondence between that contract and the Blood code.
+/// Use `defer binding.close()` after every successful bind or restriction.
+pub fn bind<C, I>(id: str, digest: str, modes: Modes, allow: fn(C, I, Mode) -> bool) -> Binding<C, I>
+    fails { BindError } {
+    if !valid_interaction_id(id) { fail BindError.InvalidInteraction }
+    if !valid_digest(digest) { fail BindError.InvalidContract }
+    let rules = Vec.new<Rule<C, I>>()
+    rules.push(rule<C, I>(allow))
+    Binding<C, I> { id: id.clone(), digest: digest.clone(), modes, rules }
+}
+
+pub fn Binding.interaction_id<C, I>(b: Binding<C, I>) -> str { b.id.clone() }
+
+pub fn Binding.contract_digest<C, I>(b: Binding<C, I>) -> str { b.digest.clone() }
+
+pub fn Binding.modes<C, I>(b: Binding<C, I>) -> Modes { b.modes }
+
+/// Release this handle after its children. Call revoke() to stop future dispatch.
+pub fn Binding.close<C, I>(move b: Binding<C, I>) {
+    let Binding { rules, .. } = move b
+    for r in move rules {
+        let Rule { revoked, .. } = move r
+        std.sync.Shared.release_atomic<bool>(move revoked)
+    }
+}
+
+/// Stop new calls on this binding and its descendants. Returns true only on
+/// the first local transition. Already dispatched callbacks run to completion.
+pub fn Binding.revoke<C, I>(b: Binding<C, I>) -> bool {
+    let last = b.rules.len() - 1u64
+    !b.rules[last].revoked.with(|flag: std.sync.Atomic<bool>| -> bool { flag.swap(true, .AcqRel) })
+}
+
+pub fn Binding.revoked<C, I>(b: Binding<C, I>) -> bool {
+    for r in b.rules {
+        if r.revoked.with(|flag: std.sync.Atomic<bool>| -> bool { flag.load(.Acquire) }) { return true }
+    }
+    false
+}
+
+/// Restriction preserves the parent ID, digest and input type by construction.
+/// A child can only retain or narrow modes and add admission requirements.
+pub fn Binding.restrict<C, I>(b: Binding<C, I>, modes: Modes, allow: fn(C, I, Mode) -> bool) -> Binding<C, I>
+    fails { BindError } {
+    if b.revoked() { fail BindError.Revoked }
+    if b.modes != .Both && modes != b.modes { fail BindError.ModeNotSelected }
+    let rules = Vec.new<Rule<C, I>>()
+    for r in b.rules {
+        rules.push(Rule<C, I> { allow: r.allow, revoked: r.revoked.share() })
+    }
+    rules.push(rule<C, I>(allow))
+    Binding<C, I> { id: b.id.clone(), digest: b.digest.clone(), modes, rules }
+}
+
+// Blood v0.0.19 compiler/check/cap_sandbox_tests.blood:2362-2396 shows why
+// dispatch is a scoped callback. It can use a service provided by the host.
+// Admission uses stored function pointers so descendants cannot drop a rule.
+fn invoke<C, I, T>(b: Binding<C, I>, actor: C, input: I, mode: Mode, run: |I| -> T) -> Outcome<T> {
+    if b.revoked() { return .Revoked }
+    if (mode == .Direct && b.modes == .Request) || (mode == .Request && b.modes == .Direct) {
+        return .ModeNotSelected
+    }
+    for r in b.rules {
+        let allow = r.allow
+        if !allow(actor, input, mode) { return .Denied }
+    }
+    if b.revoked() { return .Revoked }
+    if mode == .Request { return .Proposed { preview: run(input) } }
+    .Returned { value: run(input) }
+}
+
+/// Run the host's direct handler once if every admission succeeds.
+pub fn Binding.call<C, I, T>(b: Binding<C, I>, actor: C, input: I, run: |I| -> T) -> Outcome<T> {
+    invoke<C, I, T>(b, actor, input, .Direct, run)
+}
+
+/// Pass the host's preview function here. It must leave the direct effect
+/// unstarted. The library cannot inspect the effects of arbitrary Blood code.
+pub fn Binding.request<C, I, T>(b: Binding<C, I>, actor: C, input: I, preview: |I| -> T) -> Outcome<T> {
+    invoke<C, I, T>(b, actor, input, .Request, preview)
+}

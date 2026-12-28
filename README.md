@@ -9,8 +9,12 @@
 
 Your dashboard, CLI and AI agent shouldn't all be able to do the same things.
 With Boundary, you choose what each one gets, and every call is checked before
-your code runs. Boundary has native TypeScript and Rust libraries, with
-[experimental Blood support](./docs/guides/blood.md).
+your code runs.
+
+Write your host in [TypeScript](./docs/guides/concise-authoring.md),
+[Rust](./docs/reference/rust.md#start-here) or [Blood](./docs/guides/blood.md).
+All three run in process. Blood support is experimental because the
+[pinned compiler is still pre-alpha](./docs/guides/blood.md).
 
 [![A line is drawn around the actions each caller can use. An agent's call to preview succeeds, its call to promote is denied at the line, and the owner's call to promote succeeds.](assets/brand/boundary.gif)](assets/brand/boundary.mp4)
 
@@ -63,20 +67,30 @@ calling from an authenticated session.
 
 ## Try it
 
-Boundary isn't on npm or crates.io yet, so run it from a checkout. You need the
-Node version in [.node-version](./.node-version) and pnpm.
+Start from a checkout and choose one language.
 
 ```console
 git clone https://github.com/anaptfox/boundary.git
 cd boundary
-pnpm install --frozen-lockfile
-pnpm exec tsx examples/snippets/typescript/deploy-app.ts
 ```
 
-- [Install a local package](./docs/guides/local-consumers.md) in your project.
-- [Build a thumbnail tool](./docs/guides/getting-started.md) step by step.
-- [Run the same deploy app from Blood](./docs/guides/blood.md) with `just example-blood` and Blood 0.0.19.
-- [Start with Rust](./docs/reference/rust.md#start-here).
+| Language | What you need | Run an example |
+| --- | --- | --- |
+| [TypeScript](./docs/guides/concise-authoring.md) | [Node](./.node-version) and pnpm. Run `pnpm install --frozen-lockfile` first. | `pnpm exec tsx examples/snippets/typescript/deploy-app.ts` |
+| [Rust](./docs/reference/rust.md#start-here) | [Rust toolchain](./rust-toolchain.toml) | `cargo run -p boundary-todo-example` |
+| [Blood](./docs/guides/blood.md) (experimental) | [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) | `blood run deploy.main` |
+
+The [Blood version](./examples/snippets/blood/deploy.blood) gives the agent
+permission to request a promotion. Only the owner can make it happen. It uses
+the [native Blood package](./blood/) directly. To call the TypeScript app
+from Blood, run [the two together](./docs/guides/blood.md#call-the-typescript-app).
+
+Boundary is available from source. To use it in another project, see the
+[local npm package](./docs/guides/local-consumers.md),
+[Rust path dependency](./docs/reference/rust.md#start-here) or
+[Blood workspace](./docs/guides/blood.md#use-boundary-in-your-own-workspace).
+
+For a step-by-step TypeScript walkthrough, [build a thumbnail tool](./docs/guides/getting-started.md).
 
 ## What gets checked
 
@@ -114,7 +128,7 @@ so you can find out what happened if the reply gets lost.
 
 ## What's included
 
-The core has no required npm dependencies. Import only the parts you use.
+The TypeScript core has no required npm dependencies. Import only the parts you use.
 
 | To do this | Use |
 | --- | --- |
@@ -126,20 +140,21 @@ The core has no required npm dependencies. Import only the parts you use.
 | Connect Next, Hono, Vite, Electron or Durable Objects | [Framework guides](./docs/README.md#native-application-guides) |
 | Check a multi-step plan before it starts | [`/plan`](./docs/spec/07-plans.md) |
 | Count outcomes without collecting inputs or outputs | [`/telemetry`](./docs/spec/08-seam-facts-and-bounds.md#zero-payload-seam-facts-and-audit-separation) |
-| Generate a Blood caller or run a Blood host | [Experimental Blood examples](./docs/guides/blood.md#what-you-can-run) |
+| Build a Blood host or call another language | [Blood bindings and Handoff](./docs/guides/blood.md) |
 | Use it from Rust, C or C++ | [Rust](./docs/reference/rust.md) and the [C ABI](./docs/guides/native-embedding.md) |
 
 ## How it's tested
 
-TypeScript and Rust are separate implementations, and neither calls the other.
-Both run the same [shared test cases](./docs/reference/rust.md#shared-evidence),
-which cover specific rules and don't promise that every feature exists in both.
-The [Blood tests](./docs/guides/blood.md#test-the-integration) run one compiled
-caller against both hosts and a TypeScript client against a Blood host.
+TypeScript, Rust and Blood implement Boundary independently. The
+[shared test cases](./docs/reference/rust.md#shared-evidence) cover specific
+rules. [Blood tests](./docs/guides/blood.md#test-the-integration) check native
+bindings, contract identities and fault handling. They also run one compiled
+caller against TypeScript and Rust hosts and a TypeScript client against a
+Blood host. [Coverage differs by language](./docs/concepts/current-status.md).
 
 The core rules also have [Lean proofs](./math/README.md). They prove the model
-of each rule, and selected cases are checked against both libraries. They don't
-prove the libraries free of bugs.
+of each rule. Selected cases are checked against TypeScript and Rust. They
+don't prove the libraries free of bugs.
 
 ## Documentation
 
