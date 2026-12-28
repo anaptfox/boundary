@@ -1,0 +1,30 @@
+namespace boundary_core
+
+// The caller supplies normalized contracts, without descriptor/presentation fields.
+// Identity only. This does not imply the compatibility engine understands their schemas.
+fn program_digests(v: std.json.Value) -> str {
+    let .List { items } = v else { return "unsupported" }
+    let ids = Vec.new<str>()
+    for i in 0u64..items.len() {
+        let id = field(items[i], "id")
+        if id == "" || ids.contains(id) { return "unsupported" }
+        ids.push(id.clone())
+    }
+    ids.sort()
+    let bodies = Vec.new<str>()
+    let hashes = Vec.new<str>()
+    for id in ids {
+        for i in 0u64..items.len() {
+            if field(items[i], "id") == id {
+                let c = canon(items[i])
+                if c == "" { return "unsupported" }
+                hashes.push(digest("boundary.interaction-contract/v1", c))
+                bodies.push(c.clone())
+                break
+            }
+        }
+    }
+    let body = std.text.join(bodies, ",")
+    hashes.push(digest("boundary.program/v1", "[${body}]"))
+    std.json.encode(hashes)
+}

@@ -1,0 +1,129 @@
+namespace actions
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Command { method: str, input: std.json.Value }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+struct Pins {
+    control: str,
+    binding_digest: str,
+    installation_id: str,
+    realization_id: str,
+    actual_contract_digest: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+struct Invocation {
+    version: u64,
+    binding_digest: str,
+    installation_id: str,
+    interaction_id: str,
+    mode: str,
+    expected_contract_digest: str,
+    actual_contract_digest: str,
+    realization_id: str,
+    input: std.json.Value,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Issue { pub path: str, pub message: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+pub struct Reply<T> {
+    pub version: u64,
+    pub binding_digest: str,
+    pub installation_id: str,
+    pub interaction_id: str,
+    pub mode: str,
+    pub expected_contract_digest: str,
+    pub actual_contract_digest: str,
+    pub realization_id: str,
+    pub certainty: str,
+    pub result: ResultKind<T>,
+}
+
+fn line() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    // Strict turn taking. The bridge writes one line only after our previous output.
+    let r = std.io.StdinLineReader.new(std.io.Options.bounded(65536u64))
+    let .Some(s) = r.next_line()? else { fail std.sys.io(.Invalid, "eof") }
+    s
+}
+
+fn send(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+fn legal_fault(cause: str, certainty: str) -> bool {
+    if selected_mode() == "request" {
+        if cause == "realization-failed" { return certainty == "unknown" }
+        if cause == "invalid-realization-outcome" { return false }
+        if cause == "request-failed" || cause == "idempotency-conflict" ||
+           cause == "idempotency-fenced" || cause == "precondition-failed" { return certainty == "not-started" }
+    }
+    match cause {
+        "invalid-input" | "revoked" | "admission-failed" | "invalid-invocation" => certainty == "not-started",
+        "invalid-realization-outcome" => certainty == "unknown",
+        "realization-failed" => certainty == "unknown" || certainty == "not-completed" || certainty == "not-started",
+        _ => false,
+    }
+}
+
+fn legal_issues(cause: str, issues: Option<Vec<Issue>>) -> bool {
+    let .Some(items) = issues else { return true }
+    if cause != "invalid-input" || items.len() == 0 { return false }
+    for item in items {
+        if std.text.trim(item.path).len == 0 || std.text.trim(item.message).len == 0 { return false }
+    }
+    true
+}
+
+// Once a send starts, a missing or invalid reply cannot rule out an effect.
+pub struct Uncertain {}
+
+fn exchange<T: std.Json>(id: str, digest: str, input: std.json.Value) -> Reply<T>
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+    send(id)?
+    let p = std.json.decode<Pins>(line()?)?
+    if p.control != expected_control() || p.actual_contract_digest != digest { fail std.sys.io(.Invalid, "stale-contract") }
+    let inv = Invocation {
+        version: 1, binding_digest: p.binding_digest.clone(), installation_id: p.installation_id.clone(),
+        interaction_id: id.clone(), mode: selected_mode(), expected_contract_digest: digest.clone(),
+        actual_contract_digest: digest.clone(), realization_id: p.realization_id.clone(), input: input.clone(),
+    }
+    try {
+        transmit<T>(inv)?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("certainty=unknown")
+            fail Uncertain {}
+        }
+    }
+}
+
+fn transmit<T: std.Json>(inv: Invocation) -> Reply<T>
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad } {
+    send(std.json.encode(inv))?
+    let reply = std.json.decode<Reply<T>>(line()?)?
+    if reply.version != 1 || reply.mode != selected_mode() || reply.interaction_id != inv.interaction_id ||
+       reply.expected_contract_digest != inv.expected_contract_digest || reply.actual_contract_digest != inv.actual_contract_digest ||
+       reply.installation_id != inv.installation_id || reply.binding_digest != inv.binding_digest ||
+       reply.realization_id != inv.realization_id {
+        fail std.sys.io(.Invalid, "wrong-reply")
+    }
+    if !valid_result(reply) { fail std.sys.io(.Invalid, "illegal-result") }
+    reply
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+    let cmd = std.json.decode<Command>(line()?)?
+    provide { Wire } {
+        let result = dispatch(cmd)?
+        send(result)?
+    }
+}

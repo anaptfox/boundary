@@ -1,0 +1,40 @@
+namespace boundary_core
+
+// The tail is either a schema, false (no slot), or absent (unconstrained).
+fn slot(s: std.json.Value, index: u64) -> std.json.Value {
+    if lookup(s, "prefixItems") is .List { items } && index < items.len() {
+        return items[index].clone()
+    }
+    lookup(s, "items")
+}
+
+fn effective_max(s: std.json.Value) -> Option<i64> {
+    let max = number(lookup(s, "maxItems"))
+    if lookup(s, "items").as_bool() != .Some(false) { return max }
+    let prefix = lookup(s, "prefixItems").len().to_i64()
+    if max is .Some(limit) && limit < prefix { return max }
+    .Some(prefix)
+}
+
+fn accepts_array(w: std.json.Value, n: std.json.Value) -> bool {
+    let limit = effective_max(n)
+    if number(lookup(w, "maxItems")) is .Some(bound) {
+        let .Some(actual) = limit else { return false }
+        if actual > bound { return false }
+    }
+    if lookup(w, "uniqueItems").as_bool() == .Some(true) &&
+        lookup(n, "uniqueItems").as_bool() != .Some(true) { return false }
+    let a = lookup(w, "prefixItems").len()
+    let b = lookup(n, "prefixItems").len()
+    let end = if a > b { a } else { b }
+    // Once both prefixes end, one comparison covers every remaining index.
+    for i in 0u64..(end + 1u64) {
+        if limit is .Some(max) && i.to_i64() >= max { break }
+        let narrow = slot(n, i)
+        if narrow.as_bool() == .Some(false) { break }
+        let wide = slot(w, i)
+        if wide is .Null { continue }
+        if !wide.is_object() || !narrow.is_object() || !accepts(wide, narrow) { return false }
+    }
+    true
+}

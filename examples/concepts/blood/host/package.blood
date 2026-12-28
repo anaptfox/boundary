@@ -1,0 +1,1 @@
+Package { name: "shop", entry: "shop.main", caps: [.Stdio, .Env] }

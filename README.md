@@ -9,7 +9,8 @@
 
 Your dashboard, CLI and AI agent shouldn't all be able to do the same things.
 With Boundary, you choose what each one gets, and every call is checked before
-your code runs. It comes as native TypeScript and Rust libraries.
+your code runs. Boundary has native TypeScript and Rust libraries, with
+[experimental Blood support](./docs/guides/blood.md).
 
 [![A line is drawn around the actions each caller can use. An agent's call to preview succeeds, its call to promote is denied at the line, and the owner's call to promote succeeds.](assets/brand/boundary.gif)](assets/brand/boundary.mp4)
 
@@ -72,9 +73,10 @@ pnpm install --frozen-lockfile
 pnpm exec tsx examples/snippets/typescript/deploy-app.ts
 ```
 
-- **Use it in your project:** [install a local package](./docs/guides/local-consumers.md).
-- **Learn it step by step:** [build a thumbnail tool](./docs/guides/getting-started.md).
-- **Use Rust:** follow the [Rust quickstart](./docs/reference/rust.md#start-here).
+- [Install a local package](./docs/guides/local-consumers.md) in your project.
+- [Build a thumbnail tool](./docs/guides/getting-started.md) step by step.
+- [Run the same deploy app from Blood](./docs/guides/blood.md) with `just example-blood` and Blood 0.0.19.
+- [Start with Rust](./docs/reference/rust.md#start-here).
 
 ## What gets checked
 
@@ -124,6 +126,7 @@ The core has no required npm dependencies. Import only the parts you use.
 | Connect Next, Hono, Vite, Electron or Durable Objects | [Framework guides](./docs/README.md#native-application-guides) |
 | Check a multi-step plan before it starts | [`/plan`](./docs/spec/07-plans.md) |
 | Count outcomes without collecting inputs or outputs | [`/telemetry`](./docs/spec/08-seam-facts-and-bounds.md#zero-payload-seam-facts-and-audit-separation) |
+| Generate a Blood caller or run a Blood host | [Experimental Blood examples](./docs/guides/blood.md#what-you-can-run) |
 | Use it from Rust, C or C++ | [Rust](./docs/reference/rust.md) and the [C ABI](./docs/guides/native-embedding.md) |
 
 ## How it's tested
@@ -131,6 +134,8 @@ The core has no required npm dependencies. Import only the parts you use.
 TypeScript and Rust are separate implementations, and neither calls the other.
 Both run the same [shared test cases](./docs/reference/rust.md#shared-evidence),
 which cover specific rules and don't promise that every feature exists in both.
+The [Blood tests](./docs/guides/blood.md#test-the-integration) run one compiled
+caller against both hosts and a TypeScript client against a Blood host.
 
 The core rules also have [Lean proofs](./math/README.md). They prove the model
 of each rule, and selected cases are checked against both libraries. They don't

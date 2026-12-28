@@ -27,6 +27,13 @@ names and run the same tier:
 | L4 | `just ci` / `pnpm run ci` | Vite and Electron localhost transports, composition over TCP, warning-denied Rust docs, the pure core on both wasm targets, and re-derivation of the reviewed vectors and import-check fixtures |
 | L5 | `just e2e` | The WebAssembly guest matrix (Zig, Rust, JavaScript, Python, Go); native Next, Worker, Durable Object, Vite, and Electron smokes; Harness Electron ports; Bun packed consumers; the persistent-bot and native WebSocket room workflows; and the in-process Todo fixture |
 
+The [experimental Blood examples](./blood.md) have separate, opt-in runtime
+checks. `just test-blood` compiles the deploy, Todo and pricing examples with
+Blood 0.0.19. `just test-blood-conformance` also needs the pinned Blood source
+for the regex and verification packages. The normal ladder typechecks the
+TypeScript drivers and tests generation against the checked-in caller without
+requiring a Blood compiler.
+
 While editing Harness, run `just test-harness` for its loopback tests, built entry
 portability and the Node workerd condition (L2). Use `just harness-packed` to
 install the packed SDK outside the workspace and exercise the Harness entries

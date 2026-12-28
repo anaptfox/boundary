@@ -13,6 +13,8 @@ handlers are compatible, and who may invoke them.
 
 For TypeScript, try [`createHost`](./guides/concise-authoring.md). For Rust,
 start with [`boundary`](./reference/rust.md#start-here). Both run in process.
+For Blood, [call the deploy app from a native process](./guides/blood.md)
+using the experimental examples.
 
 ## 1. Build the intuition (recommended path)
 

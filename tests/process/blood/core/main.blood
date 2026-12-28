@@ -1,0 +1,107 @@
+namespace boundary_core
+
+// Test executable for reviewed, normalized v1 inputs. It has no host authority.
+// The number subset covers safe integers and a narrow scientific notation case.
+// Reject unsupported values instead of silently assigning a different identity.
+
+fn lookup(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { _ => .Null }
+}
+
+fn text(v: std.json.Value) -> str {
+    let .Some(s) = v.as_str() else { return "" }
+    s
+}
+
+fn field(v: std.json.Value, key: str) -> str {
+    text(lookup(v, key))
+}
+
+fn keys_of(v: std.json.Value) -> Vec<str> {
+    let result = Vec.new<str>()
+    if v is .Object { keys, .. } {
+        for i in 0u64..keys.len() { result.push(keys[i].clone()) }
+    }
+    result.sort()
+    result
+}
+
+// Empty string is the unsupported sentinel. JSON strings always include quotes.
+fn canon(v: std.json.Value) -> str {
+    if v is .Object { .. } {
+        let parts = Vec.new<str>()
+        let keys = keys_of(v)
+        for i in 0u64..keys.len() {
+            if i > 0 && keys[i] == keys[i - 1u64] { return "" }
+            let child = canon(lookup(v, keys[i]))
+            if child == "" { return "" }
+            let k = std.json.encode(keys[i])
+            parts.push("${k}:${child}")
+        }
+        let body = std.text.join(parts, ",")
+        return "{${body}}"
+    }
+    if v is .List { items } {
+        let parts = Vec.new<str>()
+        for i in 0u64..items.len() {
+            let child = canon(items[i])
+            if child == "" { return "" }
+            parts.push(child)
+        }
+        let body = std.text.join(parts, ",")
+        return "[${body}]"
+    }
+    if v.is_number() {
+        let raw = v.encode()
+        if raw == "-0" || raw == "-0.0" || raw == "0.0" { return "0" }
+        let integral = try { raw.strip_suffix(".0")? } catch { _ => raw.clone() }
+        let n = try { std.json.decode<i64>(integral)? } catch {
+            _ => {
+                // Single significant digit in normalized scientific notation, e+21 to e+99.
+                let b = std.bytes.of_str(raw)
+                if b.len() == 5 && b[0] >= 49 && b[0] <= 57 && b[1] == 101 && b[2] == 43 &&
+                   (b[3] > 50 || (b[3] == 50 && b[4] >= 49)) { return raw }
+                return ""
+            }
+        }
+        if n < -9007199254740991 || n > 9007199254740991 { return "" }
+        return std.json.encode(n)
+    }
+    v.encode()
+}
+
+fn digest(domain: str, value: str) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(128)
+    bytes.push_str(domain)
+    bytes.push_byte(0)
+    bytes.push_str(value)
+    let hex = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    "sha256:${hex}"
+}
+
+fn run(job: std.json.Value) -> str {
+    let op = field(job, "op")
+    let v = lookup(job, "value")
+    if op == "normalized-program" { return program_digests(v) }
+    if op == "subset" { return restrict(v) }
+    if op == "admit" { return admit(v) }
+    if op == "settle" { return settle(v) }
+    if op == "fault" { return std.json.encode(legal(v)) }
+    if op == "compat" { return compatible(lookup(v, "expected"), lookup(v, "offered")) }
+    if op == "identity" && !profile(v) { return "unsupported" }
+    if op == "canon" || op == "identity" {
+        let c = canon(v)
+        if c == "" { return "unsupported" }
+        if op == "canon" { return c }
+        let cd = digest("boundary.interaction-contract/v1", c)
+        let pd = digest("boundary.program/v1", "[${c}]")
+        return "${c}\n${cd}\n${pd}"
+    }
+    "unsupported"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let bytes = std.sys.Stdio.read_all_bytes(65536u64)?
+    let job = std.json.Value.parse_bytes(bytes.view_of())?
+    std.sys.Stdio.write_out(run(job))?
+}

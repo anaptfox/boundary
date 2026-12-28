@@ -1,0 +1,127 @@
+---
+title: "Call Boundary from Blood"
+description: "Run the deploy app with a generated Blood caller, try a native Blood host and check the limits of the experimental integration."
+---
+
+# Call Boundary from Blood
+
+In the [deploy app](../../README.md#one-app-four-callers), the agent can preview
+a release and the owner can promote it. Try both calls from a compiled Blood
+program without changing the TypeScript app.
+
+Use a checkout with the [repository's Node version](../../.node-version), the
+pnpm version in [package.json](../../package.json), `just` and the
+[Blood 0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.19).
+Keep the compiler beside its `std-store` directory. Put `blood` on your path
+or set `BLOOD_BIN` to the executable.
+
+```console
+pnpm install --frozen-lockfile
+just example-blood
+```
+
+The [example](../../examples/concepts/blood/deploy.ts) builds two Blood callers
+from the app's existing bindings. Look for three results.
+
+| Compiled interface | Actor supplied by the host | Result |
+| --- | --- | --- |
+| Agent | Agent | `preview` returns `v2`. |
+| Owner | Agent | `promote` returns `CALL_NOT_ADMITTED`. The handler never runs. |
+| Owner | Owner | `promote` returns `v2` and changes production. |
+
+The generated agent service has only `read`, `logs` and `preview`. The second
+call deliberately gives the agent the owner's interface. Having the method
+available at compile time still leaves the host in charge of admission.
+
+## What you can run
+
+- **Blood to TypeScript or Rust.** The [generator](../../examples/concepts/blood/caller/generate.ts)
+  turns a checked binding manifest into a Blood service, JSON types and a
+  transport layer. See the [generated Todo caller](../../examples/concepts/blood/caller/generated.blood).
+  The same binary calls both hosts across all seven Todo actions.
+- **Blood to TypeScript, request only.** The [proposal example](../../tests/process/blood/caller/request.ts)
+  gives the caller `request_create` and no direct `create` method. The TypeScript
+  host can return a preview, deny the actor or revoke access. The test counts
+  proposals separately from writes.
+- **TypeScript to Blood.** A [TypeScript client](../../tests/process/blood/host/run.ts)
+  calls [a native pricing service](../../examples/concepts/blood/host/host.blood).
+  The host checks the binding and order, then either denies the caller, quotes
+  a price or reports insufficient stock. TypeScript provides the contract
+  and embeds its identity at build time. The launcher supplies the actor
+  separately from the order.
+
+The pricing service uses ordinary Blood types. A quote can either return a price
+or report a shortage.
+
+```blood
+@derive(Boundary)
+pub service Pricing {
+    fn quote(order: Order) -> Quote fails { Shortage }
+}
+```
+
+The [derive](../../examples/concepts/blood/host/derive.blood) reports the
+operation name, arity and type names. The [TypeScript declaration](../../examples/concepts/blood/host/shop.ts)
+supplies the schemas and the list of resources the operation reads.
+
+### How a call crosses the process boundary
+
+The [local bridge](../../examples/concepts/blood/bridge.ts) starts one process
+per call. It supplies the current binding, installation and handler identities.
+[Blood](../../examples/concepts/blood/caller/wire.blood) checks the contract
+digest and, for requests, the control digest. It constructs the
+[Handoff invocation](../reference/handoff.md) and sends it over standard input
+and output. The bridge compares it with the invocation the SDK expected before
+forwarding it.
+
+Blood decodes the reply and checks its identity and outcome. TypeScript checks
+the round trip and validates the result against the exact invocation and schemas.
+If the reply disappears after a write, the caller reports uncertainty. The test
+reads the list to confirm one write and makes no automatic retry.
+
+## Test the integration
+
+`just test-blood` runs the deploy example, builds the
+[Rust Todo fixture](../../tests/typescript/cross-language/README.md) with the
+repository's Rust toolchain and exercises both call directions. It also
+checks that an unselected method fails to compile, and that malformed frames,
+stale identities and substituted replies are refused.
+
+The normal TypeScript tests check generator output against the committed Todo
+service. After an intentional contract change, review the source, run
+`pnpm exec tsx tests/process/blood/caller/run.ts --write` and inspect the diff.
+The reviewed scenario stays independent of generation.
+
+For the additional conformance and model checks, supply a Git checkout of
+[Blood v0.0.19](https://github.com/anomalyco/blood/tree/2d107f137191b2c89b36998034017627a48fbf34).
+The runner verifies the commit and extracts the regex and verification packages
+into temporary workspaces using Git and tar.
+
+```console
+git clone --depth 1 --branch v0.0.19 https://github.com/anomalyco/blood.git ../blood-v0.0.19
+BLOOD_SOURCE=../blood-v0.0.19 just test-blood-conformance
+```
+
+The [Blood conformance tests](../../tests/process/blood/core/check.ts) use
+reviewed cases for identity, compatibility, restriction and fault handling.
+The [finite model](../../tests/process/blood/verify/main.blood) explores one
+interaction, a parent and child binding and one logical attempt. It checks
+that denial and revocation prevent dispatch and that losing a reply cannot
+double the effect under the model's assumptions. It assumes the attempt's
+status survives response loss. It does not cover crashes or concurrent writers.
+
+## Limits
+
+This is experimental source for trusted local examples. There is no standalone
+Blood SDK or network transport. Use authenticated host context in an application.
+The examples rely on a trusted manifest issuer and TypeScript validation.
+The pricing host implements one direct operation. Request mode is tested
+against TypeScript only.
+
+The generator accepts one mode per service and requires exact contract digests.
+It supports the examples' closed records with required fields, strings, string
+enums, booleans and arrays. The host checks nonempty Todo titles. Direct
+operations share a declared error schema or have none. A request service
+accepts one action with a string preview. The separate compatibility experiment
+uses normalized test contracts and limited numeric, pattern and effect rules.
+Keep it out of live admission decisions.

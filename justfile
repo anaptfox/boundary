@@ -366,6 +366,21 @@ test-cross-language:
     node ./tests/typescript/cross-language/generate.mjs
     pnpm exec vitest run --config config/vitest.cross-language.config.ts
 
+# Run the README deployment from generated native Blood callers (Blood 0.0.19)
+example-blood:
+    sh scripts/check/blood.sh node --import tsx examples/concepts/blood/deploy.ts
+
+# Experimental Blood callers against TypeScript and Rust, and a native Blood host
+test-blood: example-blood
+    cargo build --locked -p boundary --example cross_language_todo --features derive --target-dir target
+    BOUNDARY_CROSS_LANGUAGE_TODO_HOST="$PWD/target/debug/examples/cross_language_todo" sh scripts/check/blood.sh node --import tsx tests/process/blood/caller/run.ts
+    sh scripts/check/blood.sh node --import tsx tests/process/blood/host/run.ts
+
+# Additional reviewed vectors and finite model (also needs BLOOD_SOURCE)
+test-blood-conformance:
+    sh scripts/check/blood.sh --source sh tests/process/blood/core/run.sh
+    sh scripts/check/blood.sh --source sh tests/process/blood/verify/run.sh
+
 # Compare two just bench JSON reports. Defaults: baseline.json vs current.json
 bench-compare before="" after="":
     node ./scripts/perf/compare.mjs {{ quote(before) }} {{ quote(after) }}

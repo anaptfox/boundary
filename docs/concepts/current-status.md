@@ -110,6 +110,14 @@ establish real desktop-runtime behavior, and a Fetch response does not prove
 durable recovery or a complete native application. See
 [testing](../guides/testing.md) for the current quality ladder.
 
+## Blood (experimental)
+
+The [Blood examples](../guides/blood.md) generate a typed caller for selected
+actions and implement a single pricing action in a native Blood host.
+A trusted TypeScript bridge supplies connection details and checks replies.
+These examples run from a checkout with Blood 0.0.19. There is no standalone
+Blood SDK.
+
 ## Rust
 
 Rust is an independent native implementation and does not execute TypeScript.

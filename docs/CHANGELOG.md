@@ -13,6 +13,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- [Experimental Blood examples](./guides/blood.md) generate callers for the deploy and Todo apps and serve a pricing action from Blood. The examples and their process tests run from a checkout.
+
 ---
 
 ## [0.5.1] — not published
