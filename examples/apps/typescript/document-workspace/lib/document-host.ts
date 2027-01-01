@@ -98,7 +98,8 @@ const bindOptions: Readonly<{
     if (handle.interactionId === "documents.publish" && (!context.canEdit || context.assistantAgent === "scout" || (context.delegation && !context.delegation.mayDraft))) reason = "publication requests require editor scope";
     if (id !== context.documentId) reason = "document is outside session scope";
     if (handle.interactionId === "documents.save" && !context.canEdit) reason = "this demo session is read-only";
-    if (handle.interactionId === "documents.save" && context.trace?.source === "assistant" && !context.assistantMaySave) reason = "this assistant turn is read-only";
+    const assistant = context.assistantAgent !== undefined || context.trace?.source === "assistant";
+    if (handle.interactionId === "documents.save" && assistant && context.assistantMaySave !== true) reason = "this assistant turn is read-only";
     if (handle.interactionId === "documents.save" && context.assistantAgent === "scout") reason = "Scout has read access only";
     if (handle.interactionId === "documents.save") {
       const richText = (input as { richText?: string }).richText;
