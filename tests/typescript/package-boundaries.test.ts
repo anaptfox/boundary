@@ -17,7 +17,7 @@ describe("SDK ownership boundaries", () => {
     expect(manifest.scripts.prepublishOnly).toContain("publishing is disabled");
     expect(manifest.exports["./plugin"]).toBeUndefined();
     expect(manifest.peerDependencies["@bytecodealliance/jco"]).toBeUndefined();
-    for (const subpath of ["program", "handoff", "control", "reach", "bus", "client", "http", "react", "webmcp"]) {
+    for (const subpath of ["program", "handoff", "control", "reach", "bus", "devtools", "client", "http", "react", "webmcp"]) {
       expect(manifest.exports).toHaveProperty(`./${subpath}`);
     }
     for (const [key, target] of Object.entries(manifest.exports) as [string, string][]) {
@@ -127,12 +127,14 @@ describe("SDK module dependency rules", () => {
     expect(runtimeTargets.some((target) => target && moduleOf(target) === "core/host")).toBe(false);
   });
 
-  it("keeps Boundary independent of Harness and Telemetry", () => {
+  it("keeps Harness and DevTools optional with isolated Telemetry dependencies", () => {
     const dependentsOf = (module: string) =>
       [...edges].filter(([, targets]) => targets.has(module)).map(([owner]) => owner);
     expect(files.some(({ module }) => module === "harness")).toBe(true);
     expect(dependentsOf("harness")).toEqual([]);
-    expect(dependentsOf("core/telemetry")).toEqual(["harness"]);
+    expect(dependentsOf("core/devtools")).toEqual([]);
+    expect(dependentsOf("core/telemetry").toSorted()).toEqual(["core/devtools", "harness"]);
+    expect([...(edges.get("core/devtools") ?? [])].toSorted()).toEqual(["core/host", "core/program", "core/telemetry", "core/testing"]);
   });
 
   it("keeps Telemetry free of runtime imports", () => {

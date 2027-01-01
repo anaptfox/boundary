@@ -28,6 +28,7 @@
     "./cloudflare": "./adapters/cloudflare/index.ts",
     "./control": "./core/control/index.ts",
     "./control/host": "./core/control/host.ts",
+    "./devtools": "./core/devtools/index.ts",
     "./drafts": "./core/drafts/index.ts",
     "./electron": "./adapters/electron/index.ts",
     "./electron/ipc": "./adapters/electron/ipc.ts",
@@ -126,6 +127,7 @@
       "./cloudflare": "./dist/cloudflare.js",
       "./control": "./dist/control.js",
       "./control/host": "./dist/control/host.js",
+      "./devtools": "./dist/devtools.js",
       "./drafts": "./dist/drafts.js",
       "./electron": {
         "types": "./dist/electron.d.ts",

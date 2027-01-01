@@ -431,6 +431,34 @@
     "RequestInvocationMeta": "type RequestInvocationMeta=Readonly<{readonly idempotencyKey?:string;readonly preconditions?:JsonValue;}>;",
     "contributeControlRequests": "function contributeControlRequests<Definitions extends InteractionDefinitions,Actor,Context>(compiled:CompiledInteractions<Definitions>,requester:ControlRequester<Actor,Context>,contributions:ControlRequestContributions<Definitions,Actor,Context>):HostControlRequestContributions<Definitions,Context>;"
   },
+  "./devtools": {
+    "Behavior": "type Behavior<T>={id:string;readonly expected:JsonValue;}&({run(subject:T):Promise<JsonValue>;}|{/** Resolve input before mutating. Only run()evidence enters the report. */ prepare(subject:T,matches?:(input:JsonValue)=>boolean):Promise<{input:JsonValue;run():Promise<JsonValue>;}|undefined>;});",
+    "BehaviorComparison": "type BehaviorComparison=Readonly<{verdict:\"pass\"|\"regression\"|\"inconclusive\";before:BehaviorResult;after:BehaviorResult;}>;",
+    "BehaviorResult": "type BehaviorResult=Readonly<{rule:string;verdict:\"pass\"|\"fail\"|\"inconclusive\";reason?:\"input-mismatch\";evidence:{expected:JsonValue;actual:JsonValue;};trace:DevToolsTrace;}>;",
+    "DevToolsCall": "type DevToolsCall={caller:string;interaction:string;realization:string;outcome:SeamOutcome[\"kind\"];certainty:InvocationCertainty;changes:readonly string[];reads:readonly string[];};",
+    "DevToolsTrace": "type DevToolsTrace={installation:string;installationDigest:Sha256Digest;/** Each caller can bind a different program from the same installation. */ programs:Record<string,Sha256Digest>;projections:Record<string,Sha256Digest>;calls:DevToolsCall[];debt:BoundaryDebtReport;complete:boolean;readbacks:Readback[];};",
+    "FixtureSubject": "type FixtureSubject<F>=F extends OpenFixture<infer Subject>? Subject:never;",
+    "OpenFixture": "type OpenFixture<T>=(tap:SeamTap)=>Promise<{subject:T;bindings:Record<string,{readonly manifest:ProjectionBindingManifest;}>;dispose?:()=>void|Promise<void>;}>;",
+    "PlannedReadback": "type PlannedReadback=Readonly<{id:string;pair:Readback;writeAlias:string;readAlias:string;sample:ReadbackSample;matchById:boolean;fields:readonly string[];}>;",
+    "Readback": "type Readback={after:{caller:string;interaction:string;};read:{caller:string;interaction:string;};shared:readonly string[];observed:boolean;};",
+    "ReadbackChecks": "type ReadbackChecks<T>=Readonly<Record<string,(result:T)=>boolean>>;",
+    "ReadbackDraft": "type ReadbackDraft=PlannedReadback&{sampleSource:SampleSource;source:string;};",
+    "ReadbackPlan": "type ReadbackPlan=Readonly<{trace:DevToolsTrace;drafts:readonly PlannedReadback[];}>;",
+    "ReadbackRenderOptions": "type ReadbackRenderOptions={fixtureModule?:string;fixtureExport?:string;};",
+    "ReadbackSample": "type ReadbackSample={source:\"none\";lookup?:JsonValue;}|{source:\"schema\";value:JsonValue;lookup?:JsonValue;}|{source:\"listed-id\";}|{source:\"current-revision\";draft:JsonSchema;};",
+    "ReadbackTest": "type ReadbackTest<App,Result,Input=void>=Readonly<{id:string;suggested?:Behavior<App>;/** Add independent expectations to the suggested field comparisons. */ expect(checks:ReadbackChecks<Result>,setup?:(app:App,input:Input)=>Promise<void>):Behavior<App>;}>;",
+    "SampleSource": "type SampleSource=ReadbackSample[\"source\"];",
+    "check": "function check<T>(open:OpenFixture<T>,rule:Behavior<T>):Promise<BehaviorResult>;",
+    "compare": "function compare<T>(baseline:OpenFixture<T>,candidate:OpenFixture<T>,rule:Behavior<T>):Promise<BehaviorComparison>;",
+    "defineFixture": "function defineFixture<Host,Callers extends Record<string,Caller>>(create:(tools:{tap:SeamTap;caller:typeof caller;defer(cleanup:Cleanup):void;})=>Promise<{subject:Host;callers:Callers;}>):OpenFixture<Host>&{cases:OpenFixture<Callers>;};",
+    "draftReadbacks": "function draftReadbacks<App>(open:OpenFixture<App>,exercise:(app:App)=>Promise<unknown>,options?:ReadbackRenderOptions&{capacity?:number;}):Promise<{trace:DevToolsTrace;drafts:ReadbackDraft[];source:string;}>;",
+    "observe": "function observe<T>(open:OpenFixture<T>,exercise:(subject:T)=>Promise<unknown>,options?:{capacity?:number;}):Promise<DevToolsTrace>;",
+    "planReadbacks": "function planReadbacks<App>(open:OpenFixture<App>,exercise:(app:App)=>Promise<unknown>,options?:{capacity?:number;}):Promise<ReadbackPlan>;",
+    "readbackTest": "function readbackTest<App,Result>(id:string,exercise:(app:App)=>Promise<Result>,suggestions?:ReadbackChecks<Result>):ReadbackTest<App,Result>;",
+    "renderReadbacks": "function renderReadbacks(plan:ReadbackPlan,options?:ReadbackRenderOptions):string;",
+    "sampledReadback": "function sampledReadback<App,Input extends JsonValue,Result>(id:string,prepare:(app:App,matches?:(input:JsonValue)=>boolean)=>Promise<Input|undefined>,exercise:(app:App,input:Input)=>Promise<Result>,suggestions?:ReadbackChecks<Result>):ReadbackTest<App,Result,Input>;",
+    "testApp": "function testApp<T,R extends Roles>(fixture:AppFixture<T,R>,exercise:(host:T)=>Promise<unknown>):TestApp<R>;"
+  },
   "./drafts": {
     "DRAFT_REJECT_REASONS": "const DRAFT_REJECT_REASONS:readonly DraftRejectReason[];",
     "DraftAcceptOutput": "interface DraftAcceptOutput{readonly contract:InteractionContract;readonly contractDigest:Sha256Digest;}",
@@ -1173,6 +1201,7 @@
     "isBoundaryDebtReport": "function isBoundaryDebtReport(value:unknown):value is BoundaryDebtReport;"
   },
   "./testing": {
+    "BindingVerificationReport": "type BindingVerificationReport=HandlerVerificationReport&Readonly<{returned:number;denied:number;declaredErrors:number;skippedRequests:readonly string[];}>;",
     "ControlCrashCaseReport": "type ControlCrashCaseReport=Readonly<{point:ControlCrashPoint;recovered:boolean;sideEffects:number;terminal:boolean;message?:string;}>;",
     "ControlCrashMatrixReport": "type ControlCrashMatrixReport=Readonly<{ok:boolean;cases:readonly ControlCrashCaseReport[];}>;",
     "ControlCrashPoint": "type ControlCrashPoint=\"after-attempt\"|\"after-apply\"|\"after-verify\";",
@@ -1196,6 +1225,7 @@
     "generateInvalidSamples": "function generateInvalidSamples(schema:JsonSchema):readonly JsonValue[];",
     "generateValidSamples": "function generateValidSamples(schema:JsonSchema,options?:{maxSamples?:number;}):readonly JsonValue[];",
     "verifyControlCrashRecovery": "function verifyControlCrashRecovery(options:{journal:MemoryJournal;clock:TestClock;points?:readonly ControlCrashPoint[];run:(point:ControlCrashPoint,crash:()=>never,clock:TestClock,journal:MemoryJournal)=>Promise<{reconcile():Promise<unknown>;sideEffects():number;terminal():Promise<boolean>;}>;leaseMilliseconds?:number;}):Promise<ControlCrashMatrixReport>;",
+    "verifyDirectBinding": "function verifyDirectBinding<Context>(binding:Pick<ProjectionBinding,\"manifest\"|\"resolve\">&{invoke(request:BindingInvocation,context:Context):Promise<RawInvocationOutcome>;},context:NoInfer<Context>,options?:{maxSamplesPerInteraction?:number;aliases?:readonly string[];}):Promise<BindingVerificationReport>;",
     "verifyDirectHandlers": "function verifyDirectHandlers(options:{compiled:any;installation:any;context?:unknown;aliases?:readonly string[];maxSamplesPerInteraction?:number;admit?:(context:unknown)=>unknown;}):Promise<HandlerVerificationReport>;",
     "verifyFootprint": "function verifyFootprint(contract:Pick<InteractionContract,\"id\"|\"reads\"|\"changes\">,input:JsonValue,actual:ObservedFootprintTouches,options?:VerifyFootprintOptions):FootprintVerificationReport;",
     "verifyObservedReadEquivalence": "function verifyObservedReadEquivalence<Context>(options:{steps:readonly DifferentialStep<Context>[];runCached:(step:DifferentialStep<Context>)=>Promise<JsonValue>;runFresh:(step:DifferentialStep<Context>)=>Promise<JsonValue>;mutate?:(step:DifferentialStep<Context>)=>Promise<void>;}):Promise<ObservedReadDifferentialReport>;"

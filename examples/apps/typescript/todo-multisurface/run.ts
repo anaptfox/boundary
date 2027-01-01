@@ -1,7 +1,7 @@
-import { createTodoHost } from "./host";
+import { createTodoHost, type TodoHost } from "./host";
 
-export async function runTodoHost() {
-  const host = await createTodoHost();
+export async function runTodoHost(fixture?: TodoHost) {
+  const host = fixture ?? await createTodoHost();
   const listed = await host.screenCaller.call(
     host.screen.handles.list,
     host.screenContext,

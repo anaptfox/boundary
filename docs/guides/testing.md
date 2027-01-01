@@ -359,6 +359,142 @@ bindings, and WebMCP ports.
 Prove a serving Adapter cannot widen selection, access native dispatch, or
 infer admission from visibility.
 
+## DevTools
+
+When an agent completes a todo, does the screen show it as complete?
+The optional TypeScript subpath `@foxworth/boundary/devtools` helps an editor,
+test suite or CLI find that question and check the application's answer.
+
+Use the [Todo fixture](../../examples/apps/typescript/todo-multisurface/fixture.ts)
+and the application's existing workflow to write a test.
+
+```ts
+import assert from "node:assert/strict";
+import { testApp } from "@foxworth/boundary/devtools";
+import { current } from "./fixture";
+import { runTodoHost } from "./run";
+
+const todos = testApp(current, runTodoHost);
+await todos.run(async ({ screen, agent }) => {
+  const todo = await screen.create({ title: "Ship it" });
+  await agent.complete({ id: todo.id });
+  const rows = await screen.list();
+  assert.equal(rows.find(row => row.id === todo.id)?.completed, true);
+});
+```
+
+Each callback gets fresh actors with their contexts supplied. Only direct
+methods are available and they expire on exit. `describe()` lists actions
+by actor. Pass an interaction ID to see details, including the preview schema
+for requests.
+
+Use `todos.probe()` to explore one implementation or
+`todos.compare(replacement)` to compare both replies and what another actor
+can read. Both run the workflow and synthetic writes on disposable data.
+They cover observed and missing cross-caller reads. Inspect `report.coverage`,
+`report.cases` and `report.issues`. Use `report.rerun(id)` to repeat a
+single case with fresh data in the current process. No measured cases yields
+`no-evidence`. These observations can guide an application assertion.
+See [probes and comparisons](../../examples/concepts/typescript/devtools/README.md)
+for examples of missing transitions, repeat errors and changed field mappings.
+
+### Trace workflows and check explicit expectations
+
+- `observe(open, exercise)` runs a sequential flow. For each returned write,
+  look at `trace.readbacks` for direct reads by another caller whose declared
+  resources overlap the write. `observed` means the read returned before the
+  next overlapping write. A denied or rejected call with certainty
+  `not-started` cannot interrupt the sequence. A write with unknown outcome
+  can. Observation alone cannot identify the record or verify the value.
+- `draftReadbacks(open, exercise)` returns the trace, structured drafts and
+  TypeScript source for missing reads. Use `planReadbacks` for structured
+  steps alone. Pass the plan to `renderReadbacks` to choose the fixture
+  module and named export without executing the exercise again.
+  The function only runs the supplied exercise. Inspect the synthetic inputs
+  and add expectations before running a draft on a fresh fixture.
+- `check(open, rule)` compares the JSON returned by `rule.run` with
+  `rule.expected`. Use synthetic or redacted evidence. Reports include these
+  values even though the telemetry tap omits call payloads.
+- `compare(baseline, candidate, rule)` runs the same rule twice. A failing
+  candidate counts as a regression only with a passing baseline, matching
+  Programs and caller Projections, and the same expectation. For prepared
+  rules, the candidate must resolve the same JSON input before setup or
+  execution. A mismatch returns `inconclusive` with `after.reason` set to
+  `input-mismatch`. The prepared values stay local. A hand-written `run` rule
+  owns its own inputs and preconditions.
+
+Supply an `OpenFixture` factory that creates fresh, disposable state per run,
+wires the supplied tap to every Binding and returns the subject, named
+Bindings and optional cleanup function. Use distinct Binding digests from
+one Installation. A run with dropped observations or no calls withholds
+read suggestions and makes a behavior check inconclusive. The library cannot
+detect every missing tap. Exceptions propagate after cleanup. If both the
+exercise and cleanup fail, an `AggregateError` preserves both errors.
+
+See the [Todo fixture](../../examples/apps/typescript/todo-multisurface/devtools.ts)
+and its [completion rule](../../examples/apps/typescript/todo-multisurface/completion.behavior.ts).
+Run `just todo-dev` to compare the working store with one that acknowledges a
+write and discards it.
+
+The [Folio report](../../examples/apps/typescript/document-workspace/dev/report.ts)
+uses the same API on disk. Run `just folio-dev` to see a store acknowledge a
+new revision even though the reader still sees the old body. Folio also checks
+that a publication request leaves a proposal pending human review. The
+application supplies that expectation explicitly. A proposal alone gives
+DevTools no evidence that publication happened.
+
+### Register callers once
+
+Use `defineFixture` to run an existing host flow and generated tests from
+the same factory. Use `caller(binding, context)` for a contextful Binding
+and `caller(binding)` for a contextless one. Generated calls spread the
+resulting typed `contextArgs` tuple after any input.
+The tool derives the named Bindings for observation and typed callers for
+`current.cases`. Each opening builds an isolated host. Register resource
+cleanup with `defer` as you go. Callbacks run in reverse order even if
+initialization fails. See the [Todo factory](../../examples/apps/typescript/todo-multisurface/fixture.ts)
+and the [Folio store and journal](../../examples/apps/typescript/document-workspace/dev/fixture.ts).
+
+### Generate a behavioral test
+
+Run `just behaviors draft folio` to inspect the generated save and read calls.
+The test reads the fixture's revision and fills title and body with distinct
+schema-valid strings. A Todo case instead selects an ID from the fixture's
+list before calling the writer. The draft's `sampleSource` describes the
+choice. No production request values are needed.
+
+The generated `.suggested` rule checks whether the reader sees the values the
+editor received. Both can agree on an old document body. Add an expectation
+that checks what the editor submitted.
+
+```ts
+import { check } from "@foxworth/boundary/devtools";
+import { current } from "./fixture";
+import { readbacks } from "./readbacks.generated";
+
+const save = readbacks["editor.save.reader.get"].expect({
+  savedBody: ({ input, seen }) => seen.body === input.body,
+});
+const result = await check(current.cases, save);
+```
+
+Run `just behaviors check` for both apps or `just behaviors demo` to include
+six faulty implementations. See the [generation example](../../examples/concepts/typescript/devtools/README.md)
+for the fixture shape, how to supply setup, and the limits of schema samples.
+
+### Probe handler contracts
+
+For generated probes on a **disposable** fixture, call
+`verifyDirectBinding(binding, context)` from `@foxworth/boundary/testing`.
+It uses the actual caller surface and admission policy, skips request modes,
+and can execute direct writes. Check the returned, denied and declared-error
+counts separately. An `ok` report means the probes saw legal outcomes. It
+does not establish that the handler returned successfully for every operation
+or persisted the intended effect. Pass `{ aliases: ["complete"] }` on a
+fresh fixture to isolate a mutation from other probes such as clearing the
+store. Only valid samples consume `maxSamplesPerInteraction`. Keep generated
+traffic out of usage reports.
+
 ## Control tests
 
 The `@foxworth/boundary/testing` subpath provides deterministic

@@ -1,6 +1,7 @@
 import "./helpers/folio-environment";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDocumentTools } from "../../examples/apps/typescript/document-workspace/lib/assistant-tools";
+import { binding } from "../../examples/apps/typescript/document-workspace/lib/boundary";
 import { demoContextFromCookie } from "../../examples/apps/typescript/document-workspace/lib/context";
 import { readDocument, saveDocument, DocumentConflictError } from "../../examples/apps/typescript/document-workspace/lib/documents";
 import { recordActivity, recordObservation } from "../../examples/apps/typescript/document-workspace/lib/activity";
@@ -17,6 +18,24 @@ const alice = demoContextFromCookie("boundary_demo_session=alice");
 beforeEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.mocked(readDocument).mockResolvedValue(current); vi.mocked(saveDocument).mockResolvedValue({ ...current, title: input.title, revision: 8 }); });
 
 describe("Folio assistant tools use the real Binding", () => {
+  it("requires consent for assistant saves even when diagnostics are absent", async () => {
+    const caller = binding.connect();
+    const editor = { ...alice, assistantAgent: "editor" } as const;
+    for (const context of [
+      editor,
+      { ...editor, assistantMaySave: false },
+      { ...editor, trace: { id: "trace", source: "http" } },
+      { ...alice, trace: { id: "trace", source: "assistant" } },
+      { ...alice, assistantAgent: "scout", assistantMaySave: true },
+      { ...editor, assistantMaySave: true, delegation: { executor: "editor", delegator: "alice", workspace: "folio", mayDraft: false } },
+    ] as const) {
+      expect(await caller.try.save(input, context)).toEqual({ kind: "denied", certainty: "not-started" });
+    }
+    expect(saveDocument).not.toHaveBeenCalled();
+    expect(await caller.try.save(input, alice)).toMatchObject({ kind: "ok" });
+    expect(await caller.try.save(input, { ...editor, assistantMaySave: true })).toMatchObject({ kind: "ok" });
+    expect(saveDocument).toHaveBeenCalledTimes(2);
+  });
   it("reads, saves once, preserves observed formatting, and invalidates after success", async () => {
     const refresh = vi.fn();
     const selected = createDocumentTools(() => ({ ...alice, assistantMaySave: true }), refresh);
