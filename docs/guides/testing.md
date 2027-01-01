@@ -361,6 +361,41 @@ When an agent completes a todo, does the screen show it as complete?
 The optional TypeScript subpath `@foxworth/boundary/devtools` helps an editor,
 test suite or CLI find that question and check the application's answer.
 
+Use the [Todo fixture](../../examples/apps/typescript/todo-multisurface/fixture.ts)
+and the application's existing workflow to write a test.
+
+```ts
+import assert from "node:assert/strict";
+import { testApp } from "@foxworth/boundary/devtools";
+import { current } from "./fixture";
+import { runTodoHost } from "./run";
+
+const todos = testApp(current, runTodoHost);
+await todos.run(async ({ screen, agent }) => {
+  const todo = await screen.create({ title: "Ship it" });
+  await agent.complete({ id: todo.id });
+  const rows = await screen.list();
+  assert.equal(rows.find(row => row.id === todo.id)?.completed, true);
+});
+```
+
+Each callback gets fresh actors with their contexts supplied. Only direct
+methods are available and they expire on exit. `describe()` lists actions
+by actor. Pass an interaction ID to see details, including the preview schema
+for requests.
+
+Use `todos.probe()` to explore one implementation or
+`todos.compare(replacement)` to compare both replies and what another actor
+can read. Both run the workflow and synthetic writes on disposable data.
+They cover observed and missing cross-caller reads. Inspect `report.coverage`,
+`report.cases` and `report.issues`. Use `report.rerun(id)` to repeat a
+single case with fresh data in the current process. No measured cases yields
+`no-evidence`. These observations can guide an application assertion.
+See [probes and comparisons](../../examples/concepts/typescript/devtools/README.md)
+for examples of missing transitions, repeat errors and changed field mappings.
+
+### Trace workflows and check explicit expectations
+
 - `observe(open, exercise)` runs a sequential flow. For each returned write,
   look at `trace.readbacks` for direct reads by another caller whose declared
   resources overlap the write. `observed` means the read returned before the

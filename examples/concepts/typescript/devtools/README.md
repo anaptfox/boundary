@@ -5,6 +5,50 @@ in-process and returns data for the caller to present. The
 [document workspace](../../../apps/typescript/document-workspace/dev/report.ts)
 uses the same API with a temporary document store and SQLite journal.
 
+## Investigate behavior without writing a rule
+
+Start with the [typed actor examples](../agent-dx/README.md) for Todo and Folio.
+Each app supplies a disposable fixture and an existing workflow.
+
+```ts
+import { testApp } from "@foxworth/boundary/devtools";
+import { current, lostWrite } from "../../../apps/typescript/todo-multisurface/devtools";
+import { runTodoHost } from "../../../apps/typescript/todo-multisurface/run";
+
+const todos = testApp(current, runTodoHost);
+const hints = await todos.probe();
+const report = await todos.compare(lostWrite);
+for (const { id, reason } of report.issues) {
+  console.log(id, reason, await report.rerun(id));
+}
+```
+
+These calls run the workflow and perform writes, including clear. Use fresh
+test stores only. The [CLI](./probe-cli.ts) consumes the same reports.
+Run `just probe todo`, `just probe folio` or `just probe both json`.
+
+- `coverage` counts workflow calls, observed read pairs, planned cases and
+  measured cases. A case groups one writer, action, reader and read method.
+  Probes include pairs already observed. Generation only fills missing reads.
+- `cases` contains one sample and its variations per case. If possible the
+  tool tries a second seeded ID or varies one shared string field at a time.
+  On one implementation it also repeats the write. A unique title may cause
+  a declared error on repetition. The original observation remains available.
+- `issues` identifies cases to inspect. Check both `difference.reply` and
+  `difference.read`. Comparison repeats the baseline before attempting a
+  replacement and matches initial reader state and input on fresh fixtures.
+  Lists with unique IDs are compared by ID. A changed reply or read is worth
+  reviewing even if the other stayed the same.
+- `no-transition` means the samples never changed the reader's state. Both
+  Todo seeds start open. To test reopen, first complete a todo, as the
+  [retained rule](../../../apps/typescript/todo-multisurface/readback-rules.ts)
+  does. An idempotent operation may be correct. `no-evidence` means no case
+  yielded a conclusive observation.
+- Field names and outcome codes can be inspected without returning raw inputs,
+  replies or error details. Inferred string echoes may be intentional
+  normalization. Only application expectations establish intended behavior.
+  Workflow and fixture exceptions still propagate after cleanup.
+
 ## Generate and keep a behavior
 
 Run from the workspace root with disposable fixtures. The example uses

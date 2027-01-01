@@ -407,6 +407,14 @@ browsers:
 inspector-browser-e2e: build
     node ./tests/process/inspector-e2e.mjs
 
+# Infer field relationships and compare disposable stores with varied inputs
+probe app="both" format="text":
+    @node --import tsx ./examples/concepts/typescript/devtools/probe-cli.ts {{ quote(app) }} {{ quote(format) }}
+
+# Exercise a restricted model session with a separate host reviewer
+test-agent-session:
+    node ./tests/process/agent-dx-session.mjs
+
 # Generate, inspect and run cross-caller tests against isolated Todo and Folio fixtures
 behaviors action="demo" app="both":
     @node --import tsx ./examples/concepts/typescript/devtools/cli.ts {{ quote(action) }} {{ quote(app) }}
@@ -452,7 +460,7 @@ api-surface: build
     node ./scripts/check/api-surface.mjs
 
 # L3 — pre-PR: packed artifacts + real framework builds + strict Rust
-gate: check harness-packed rust-mcp-modern-smoke native-abi-smoke pack-smoke adapter-independence framework-smoke rust-gate test-cross-language
+gate: check test-agent-session harness-packed rust-mcp-modern-smoke native-abi-smoke pack-smoke adapter-independence framework-smoke rust-gate test-cross-language
     @echo "✓ gate — pre-merge: just ci"
 
 # L4 — full acceptance, including localhost transport proofs
