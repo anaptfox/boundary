@@ -54,7 +54,7 @@ export async function callBlood(
 ): Promise<HandoffOutcome> {
   const manifest = validateProjectionBindingManifest(target.manifest);
   const child = spawn(binary, [], {
-    cwd: dirname(binary), env: { HOME: dirname(binary) }, timeout: 10_000,
+    cwd: dirname(binary), env: { NODE_ENV: "test", HOME: dirname(binary) }, timeout: 10_000,
     stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = once(child, "close");

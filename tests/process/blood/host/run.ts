@@ -33,7 +33,7 @@ function launch(input: string | Buffer, member: boolean) {
   // The launcher controls the role independently of the invocation and parent environment.
   const child = spawnSync(executable, [], {
     cwd,
-    env: { HOME: cwd, SHOP_ACTOR: member ? "member" : undefined },
+    env: { NODE_ENV: "test", HOME: cwd, SHOP_ACTOR: member ? "member" : undefined },
     input,
     encoding: "utf8",
     timeout: 5_000,
