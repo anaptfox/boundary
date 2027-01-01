@@ -60,4 +60,7 @@ export async function runSession(review?: Review) {
     await board.dispose?.();
   }
 }
-if (import.meta.main) await runSession();
+if (import.meta.main) {
+  try { await runSession(); }
+  finally { process.stdin.destroy(); }
+}

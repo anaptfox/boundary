@@ -9,7 +9,9 @@ import { toolsFor, type ToolReply } from "./tools";
 
 // A trusted host supplies the human decision separately from the agent protocol.
 export type Review = (draft: Readonly<RoomDraft>) => Promise<"Apply" | "Keep as draft">;
-type Reply = ToolReply | { kind: "drafted"; certainty: "not-started" };
+type Reply = ToolReply | {
+  kind: "drafted"; certainty: "not-started"; draft: Pick<RoomDraft, "id" | "expectedRevision">;
+};
 const draftInput = documentSchemas.save.omit({ richText: true });
 const draft = {
   name: "draft", mode: "draft",
@@ -50,7 +52,10 @@ export async function folioTools(binding: DocumentHost["binding"], review?: Revi
     });
     const question = room.snapshot().messages.findLast(m => m.question?.state === "pending")?.question;
     if (!question?.work.draft) return { kind: "denied", certainty: "not-started" };
-    if (!review) return { kind: "drafted", certainty: "not-started" };
+    if (!review) return {
+      kind: "drafted", certainty: "not-started",
+      draft: { id: question.work.draft.id, expectedRevision },
+    };
     const value = await review(Object.freeze(question.work.draft));
     await room.submit(editor, { ...message, id: randomUUID(), answer: { questionId: question.id, value } });
     let reply: ToolReply = { kind: "denied", certainty: "not-started" };

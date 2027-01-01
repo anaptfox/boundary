@@ -71,7 +71,9 @@ it("limits the Folio model to drafts, reads and publication requests", async () 
       expect(await author.invoke(name, draft)).toMatchObject({ kind: "unavailable" });
     }
     expect(await author.invoke("draft", { ...draft, assistantMaySave: true })).toMatchObject({ kind: "invalid" });
-    expect(await author.invoke("draft", draft)).toEqual({ kind: "drafted", certainty: "not-started" });
+    expect(await author.invoke("draft", draft)).toEqual({
+      kind: "drafted", certainty: "not-started", draft: { id: expect.any(String), expectedRevision: 1 },
+    });
     expect(await viewer.invoke("get", key)).toMatchObject({ kind: "ok", value: { revision: 1 } });
     expect(author.describe("publish")).toMatchObject({ mode: "request" });
     expect(await author.invoke("publish", { ...publish, mode: "direct" })).toMatchObject({ kind: "invalid" });

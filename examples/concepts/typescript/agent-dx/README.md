@@ -77,7 +77,7 @@ Send one JSON object per line, then `done` to see independent reader results.
 {"app":"folio","method":"invoke","name":"draft","input":{"id":"doc-1","title":"Launch brief","body":"Ready for review.","expectedRevision":1}}
 ```
 
-The standalone session leaves the draft pending. Its input cannot approve,
+The standalone session returns the draft ID and expected revision. Its input cannot approve,
 save or publish. A host can supply a separate reviewer to `runSession`.
 [Folio](./folio.ts) uses the document room to apply the exact approved draft
 once. A conflict requires another read, a revised draft and fresh approval.

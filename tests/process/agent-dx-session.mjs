@@ -1,6 +1,7 @@
 // Real JSON lines on stdin. Only the test host can supply an independent reviewer.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 
 const session = "examples/concepts/typescript/agent-dx/session.ts";
 const key = { id: "doc-1" };
@@ -9,24 +10,33 @@ const concurrent = "A persisted document shared by the two demo sessions. Keep t
 const revised = { ...draft, body: concurrent + " Ready for review.", expectedRevision: 2 };
 const invoke = (name, input) => ({ app: "folio", method: "invoke", name, input });
 
-function run(args, calls) {
+async function run(args, calls, keepOpen = false) {
   const input = [...calls.map(call => JSON.stringify(call)), "done", ""].join("\n");
-  const output = execFileSync(process.execPath, ["--import", "tsx", ...args], {
-    input, encoding: "utf8", timeout: 20_000,
+  const child = spawn(process.execPath, ["--import", "tsx", ...args], {
+    stdio: ["pipe", "pipe", "inherit"], timeout: 20_000,
   });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", chunk => { output += chunk; });
+  // A terminal stays open after "done". The standalone CLI must exit without waiting for EOF.
+  if (keepOpen) child.stdin.write(input);
+  else child.stdin.end(input);
+  const [code, signal] = await once(child, "close");
+  assert.equal(code, 0, signal ?? "session failed");
   return output.trim().split("\n").map(line => JSON.parse(line));
 }
 
-const [catalog, saved, approved, submitted, untouched] = run([session], [
+const [catalog, saved, approved, submitted, untouched] = await run([session], [
   { app: "folio", method: "list" },
   invoke("save", draft),
   invoke("approve", draft),
   { ...invoke("draft", draft), answer: "Apply", assistantMaySave: true },
-]);
+], true);
 assert.deepEqual(catalog.map(tool => tool.name), ["get", "publicationStatus", "publish", "draft"]);
 assert.equal(saved.kind, "unavailable");
 assert.equal(approved.kind, "unavailable");
 assert.equal(submitted.kind, "drafted");
+assert.ok(submitted.draft.id);
+assert.equal(submitted.draft.expectedRevision, 1);
 assert.equal(untouched.reader.revision, 1);
 assert.equal(untouched.published, false);
 
@@ -44,7 +54,7 @@ const host = `
   });
   assert.equal(reviewed.size, 2);
 `;
-const [completed, conflict, latest, applied, requested, status, final] = run([
+const [completed, conflict, latest, applied, requested, status, final] = await run([
   "--input-type=module", "--eval", host, "--", "--conflict",
 ], [
   { app: "todo", method: "invoke", name: "complete", input: { id: 2 } },
