@@ -1,18 +1,14 @@
-import type { SeamOutcome, SeamTap } from "@foxworth/boundary";
+import type { SeamOutcome } from "@foxworth/boundary";
 import {
   footprintSubsumes, jsonEquals, normalizeJson,
-  type InvocationCertainty, type JsonValue, type ProjectionBindingManifest, type Sha256Digest,
+  type InvocationCertainty, type JsonValue, type Sha256Digest,
 } from "@foxworth/boundary/program";
 import {
   analyzeBoundaryDebt, createRingBufferTap, createTelemetryAggregator, type BoundaryDebtReport,
 } from "@foxworth/boundary/telemetry";
+import { withFixture, type OpenFixture } from "./fixture";
 
-/** Each invocation must supply an isolated fixture, including its dependencies. */
-export type OpenFixture<T> = (tap: SeamTap) => Promise<{
-  subject: T;
-  bindings: Record<string, { readonly manifest: ProjectionBindingManifest }>;
-  dispose?: () => void | Promise<void>;
-}>;
+export type { OpenFixture } from "./fixture";
 
 export type Behavior<T> = {
   id: string;
@@ -104,8 +100,7 @@ export async function observe<T>(
   open: OpenFixture<T>, exercise: (subject: T) => Promise<unknown>, options: { capacity?: number } = {},
 ): Promise<DevToolsTrace> {
   const ring = createRingBufferTap(options);
-  const fixture = await open(ring.tap);
-  async function collect(): Promise<DevToolsTrace> {
+  return withFixture(open, ring.tap, async fixture => {
     const bindings = Object.entries(fixture.bindings);
     const manifests = bindings.map(([, binding]) => binding.manifest);
     if (!bindings.length || new Set(manifests.map(m => m.installationDigest)).size !== 1 ||
@@ -143,18 +138,7 @@ export async function observe<T>(
       calls, debt, complete,
       readbacks: complete ? readbacks(calls, readers) : [],
     };
-  }
-  let trace: DevToolsTrace;
-  try {
-    trace = await collect();
-  } catch (error) {
-    try { await fixture.dispose?.(); } catch (cleanup) {
-      throw new AggregateError([error, cleanup], "Fixture exercise and cleanup failed");
-    }
-    throw error;
-  }
-  await fixture.dispose?.();
-  return trace;
+  });
 }
 
 /** Keep the prepared input local to one comparison, including simultaneous runs of the same rule. */

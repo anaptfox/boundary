@@ -10,3 +10,4 @@ export {
 } from "./drafts";
 export type { ReadbackSample } from "./samples";
 export { draftReadbacks, renderReadbacks, type ReadbackDraft, type ReadbackRenderOptions, type SampleSource } from "./render";
+export { testApp } from "./test-app";

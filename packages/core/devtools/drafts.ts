@@ -1,4 +1,4 @@
-import { object, planSample, type ReadbackSample } from "./samples";
+import { object, planSample, UnsupportedSample, type ReadbackSample } from "./samples";
 import type { JsonSchema, JsonValue, ProjectionBindingManifest } from "@foxworth/boundary/program";
 import { observe, type Behavior, type DevToolsTrace, type OpenFixture, type Readback } from "./behavior";
 
@@ -97,6 +97,15 @@ export async function planReadbacks<App>(
   exercise: (app: App) => Promise<unknown>,
   options: { capacity?: number } = {},
 ): Promise<ReadbackPlan> {
+  return discoverReadbacks(open, exercise, options);
+}
+
+// Generation fills gaps. Behavioral probes also test pairs already exercised by the host.
+export async function discoverReadbacks<App>(
+  open: OpenFixture<App>,
+  exercise: (app: App) => Promise<unknown>,
+  options: { capacity?: number; includeObserved?: boolean; unsupported?: Set<string> },
+): Promise<ReadbackPlan> {
   const bindings = new Map<string, ProjectionBindingManifest>();
   const trace = await observe(async tap => {
     const fixture = await open(tap);
@@ -114,7 +123,7 @@ export async function planReadbacks<App>(
   }
   const drafts = new Map<string, PlannedReadback>();
   for (const pair of trace.readbacks) {
-    if (pair.observed) continue;
+    if (pair.observed && !options.includeObserved) continue;
     const from = pair.after.caller, to = pair.read.caller;
     const write = direct(manifest(from), pair.after.interaction);
     const read = direct(manifest(to), pair.read.interaction);
@@ -129,10 +138,17 @@ export async function planReadbacks<App>(
     const keys = sharedFields(write.contract.outputSchema, target);
     const match = list && keys.includes("id");
     const fields = list && !match ? [] : keys;
-    const sample = planSample(
-      write.inputArity ? write.contract.inputSchema : undefined,
-      read.inputArity ? read.contract.inputSchema : undefined, target, list,
-    );
+    let sample: ReadbackSample;
+    try {
+      sample = planSample(
+        write.inputArity ? write.contract.inputSchema : undefined,
+        read.inputArity ? read.contract.inputSchema : undefined, target, list,
+      );
+    } catch (error) {
+      if (!(error instanceof UnsupportedSample) || !options.unsupported) throw error;
+      options.unsupported.add(id);
+      continue;
+    }
     drafts.set(id, { id, pair, writeAlias: write.alias, readAlias: read.alias, sample, matchById: match, fields });
   }
   const ordered = [...drafts.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

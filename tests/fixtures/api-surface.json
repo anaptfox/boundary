@@ -456,7 +456,8 @@
     "planReadbacks": "function planReadbacks<App>(open:OpenFixture<App>,exercise:(app:App)=>Promise<unknown>,options?:{capacity?:number;}):Promise<ReadbackPlan>;",
     "readbackTest": "function readbackTest<App,Result>(id:string,exercise:(app:App)=>Promise<Result>,suggestions?:ReadbackChecks<Result>):ReadbackTest<App,Result>;",
     "renderReadbacks": "function renderReadbacks(plan:ReadbackPlan,options?:ReadbackRenderOptions):string;",
-    "sampledReadback": "function sampledReadback<App,Input extends JsonValue,Result>(id:string,prepare:(app:App,matches?:(input:JsonValue)=>boolean)=>Promise<Input|undefined>,exercise:(app:App,input:Input)=>Promise<Result>,suggestions?:ReadbackChecks<Result>):ReadbackTest<App,Result,Input>;"
+    "sampledReadback": "function sampledReadback<App,Input extends JsonValue,Result>(id:string,prepare:(app:App,matches?:(input:JsonValue)=>boolean)=>Promise<Input|undefined>,exercise:(app:App,input:Input)=>Promise<Result>,suggestions?:ReadbackChecks<Result>):ReadbackTest<App,Result,Input>;",
+    "testApp": "function testApp<T,R extends Roles>(fixture:AppFixture<T,R>,exercise:(host:T)=>Promise<unknown>):TestApp<R>;"
   },
   "./drafts": {
     "DRAFT_REJECT_REASONS": "const DRAFT_REJECT_REASONS:readonly DraftRejectReason[];",

@@ -1,9 +1,33 @@
 import type { ProjectedInteractionHandle, ProjectionBinding, SeamTap } from "@foxworth/boundary";
 import type { ProjectionBindingManifest } from "@foxworth/boundary/program";
-import type { OpenFixture } from "./behavior";
 
 type Cleanup = () => void | Promise<void>;
-type Caller = { binding: { readonly manifest: ProjectionBindingManifest }; direct: unknown; contextArgs: readonly unknown[] };
+export type Caller = { binding: { readonly manifest: ProjectionBindingManifest }; direct: unknown; contextArgs: readonly unknown[] };
+
+/** Each invocation must supply an isolated fixture, including its dependencies. */
+export type OpenFixture<T> = (tap: SeamTap) => Promise<{
+  subject: T;
+  bindings: Record<string, { readonly manifest: ProjectionBindingManifest }>;
+  dispose?: () => void | Promise<void>;
+}>;
+
+/** Close a successfully opened fixture even when the workflow throws. */
+export async function withFixture<T, V>(
+  open: OpenFixture<T>, tap: SeamTap, run: (fixture: Awaited<ReturnType<OpenFixture<T>>>) => Promise<V>,
+): Promise<V> {
+  const fixture = await open(tap);
+  let result: V;
+  try {
+    result = await run(fixture);
+  } catch (error) {
+    try { await fixture.dispose?.(); } catch (cleanup) {
+      throw new AggregateError([error, cleanup], "Fixture exercise and cleanup failed");
+    }
+    throw error;
+  }
+  await fixture.dispose?.();
+  return result;
+}
 
 function caller<Handles extends Readonly<Record<string, ProjectedInteractionHandle>>, Context>(
   binding: ProjectionBinding<Handles, Context>,

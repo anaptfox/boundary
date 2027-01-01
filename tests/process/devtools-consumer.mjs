@@ -48,9 +48,23 @@ await writeFile("readbacks.generated.ts", source);
   run("--import", import.meta.resolve("tsx"), "generate-readbacks.mjs");
   writeFileSync(path.join(root, "check-readbacks.ts"), `
 import assert from "node:assert/strict";
-import { check } from "@foxworth/boundary/devtools";
+import { check, testApp } from "@foxworth/boundary/devtools";
 import { workspace } from "./my-fixture.js";
 import { readbacks } from "./readbacks.generated.js";
+const exercise = (editor: { save(input: { title: string }): Promise<unknown> }) => editor.save({ title: "first" });
+const app = testApp(workspace, exercise);
+await app.run(async ({editor, reader}) => {
+  await editor.save({title: "packed"});
+  assert.equal((await reader.get()).title, "packed");
+});
+const report = await app.compare(workspace);
+assert.equal(report.cases.length, 1);
+assert.equal(report.cases[0].status, "same");
+assert.deepEqual(await report.rerun(report.cases[0].id), report.cases[0]);
+const [probe] = (await app.probe()).cases;
+assert.ok(probe.sample.status === "observed");
+assert.deepEqual(probe.sample.changed, ["title"]);
+assert.equal(probe.variations[0]?.status, "observed");
 const rule = readbacks["editor.save.reader.get"].expect({
   savedTitle: ({ input, seen }) => seen.title === input.title,
 });
@@ -61,5 +75,5 @@ assert.deepEqual(result.trace.calls.map(call => call.interaction), ["packed.save
   run("node_modules/typescript/bin/tsc", "--strict", "--skipLibCheck", "--types", "node", "--target", "ES2023",
     "--module", "NodeNext", "--moduleResolution", "NodeNext", "--outDir", "devtools-dist", "check-readbacks.ts");
   run("devtools-dist/check-readbacks.js");
-  console.log("Packed DevTools generated, compiled and executed contextless write and read calls.");
+  console.log("Packed DevTools probed, varied, compared and ran generated contextless calls.");
 }

@@ -11,10 +11,12 @@ export function required(schema: JsonSchema, key: string) {
   return object(property) ? property : undefined;
 }
 
+export class UnsupportedSample extends Error {}
+
 /** Separate equal placeholders without changing fixed values or violating sibling constraints. */
 export function sample(schema: JsonSchema): JsonValue {
   const value = generateValidSamples(schema, { maxSamples: 1 })[0];
-  if (value === undefined) throw new Error("No valid synthetic input for readback");
+  if (value === undefined) throw new UnsupportedSample("No valid synthetic input for readback");
   if (!object(value)) return value;
   let result = value;
   for (const [key, original] of Object.entries(value)) {
