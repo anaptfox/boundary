@@ -366,7 +366,7 @@ test-cross-language:
     node ./tests/typescript/cross-language/generate.mjs
     pnpm exec vitest run --config config/vitest.cross-language.config.ts
 
-# Native Blood library and standalone consumer (Blood 0.0.19 only)
+# Native Blood library and standalone consumer (0.0.28 or core 0.0.19)
 blood-check:
     sh scripts/check/blood.sh --native check
     sh scripts/check/blood.sh --native lint
@@ -393,7 +393,7 @@ test-blood: blood-check example-blood example-blood-interop
     sh scripts/check/blood.sh node tests/process/blood/control/run.mjs
     sh scripts/check/blood.sh node tests/process/blood/evidence/run.mjs
 
-# Assemble the standalone Blood workspace package with its license and notice
+# Assemble the core, typed and optional host packages with licenses and notices
 pack-blood:
     sh scripts/build/blood.sh
 
@@ -406,7 +406,19 @@ bench-blood:
     sh scripts/check/blood.sh sh tests/process/blood/wasm/run.sh --bench
 
 # All Blood proofs including pinned-source model replay and Wasm
-blood-ci: test-blood test-blood-conformance test-blood-wasm test-blood-typed
+blood-ci: test-blood test-blood-conformance test-blood-wasm test-blood-typed test-blood-control-native test-blood-devtools test-blood-wasm-host
+
+# Compare observed multi-caller behavior and trust tiers with TypeScript.
+test-blood-devtools:
+    sh scripts/check/blood.sh sh tests/process/blood/devtools/run.sh
+
+# Exercise a filesystem-backed Blood host across process crashes and restarts.
+test-blood-control-native:
+    sh scripts/check/blood.sh node tests/process/blood/control-native/run.mjs
+
+# Build the separate Wasmtime engine and execute real components from Blood.
+test-blood-wasm-host:
+    sh scripts/check/blood.sh sh tests/process/blood/wasm-host/run.sh
 
 # Check derived wire codecs and the packed Living Sand consumer on Blood 0.0.28
 test-blood-typed:
@@ -415,6 +427,7 @@ test-blood-typed:
 
 # Additional reviewed vectors and finite model (also needs BLOOD_SOURCE)
 test-blood-conformance:
+    node scripts/build/blood-patterns.mjs --check
     sh scripts/check/blood.sh --source sh tests/process/blood/core/run.sh
     sh scripts/check/blood.sh sh tests/process/blood/plans/run.sh
     sh scripts/check/blood.sh sh tests/process/blood/plugin/run.sh

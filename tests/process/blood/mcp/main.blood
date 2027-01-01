@@ -6,10 +6,19 @@ priv fn principal(_actor: Session) -> Option<str> { .Some("agent") }
 // Blood v0.0.28 (43475fb3), std/io_tests.blood:349-360 and std/io/lib.blood:413-421.
 // Each response is written immediately. Stop on oversized lines instead of
 // treating a suffix of that line as a fresh request.
-pub fn main() needs { std.sys.Stdio } fails {
+pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Env } fails {
     std.sys.IoError, std.io.TooLong, std.Malformed, std.json.Bad, boundary.IdentityError,
-    boundary.Unrealized, boundary.GrantError, boundary.ProtocolError, boundary.McpError,
+    boundary.Unrealized, boundary.GrantError, boundary.ProtocolError, boundary.McpError, boundary_http.LimitError,
 } {
+    let args = std.os.args()
+    let experimental = false
+    let http = false
+    for arg in args {
+        if arg == "experimental" { experimental = true }
+        if arg == "http" { http = true }
+    }
+    if experimental { run_experimental()?; return }
+    if http { run_http()?; return }
     let program = release_program()?
     let handlers = release_handlers()?
     let installation = boundary.install_interactions<Session>(program, "deploy:local", handlers)?

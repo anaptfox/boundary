@@ -1,0 +1,1105 @@
+namespace boundary
+
+/// Fixture-local snapshots for a single read -> write -> read trial.
+/// Only sanitized field names and relationship results leave a probe.
+pub struct ProbeObservation {
+    pub input: Option<std.json.Value>,
+    pub before: std.json.Value,
+    pub reply: std.json.Value,
+    pub after: std.json.Value,
+}
+
+pub struct InferredRelationship {
+    pub agreement: Vec<str>,
+    pub inferred: Vec<str>,
+}
+
+pub struct LearningResult {
+    pub affected: Vec<str>,
+    pub follows: bool,
+}
+
+priv struct IndexedRow {
+    id_key: str,
+    row: std.json.Value,
+}
+
+priv fn is_row_id(v: std.json.Value) -> bool {
+    v.is_str() || v.is_number()
+}
+
+priv fn index_rows(value: std.json.Value) -> Option<Vec<IndexedRow>> {
+    let .List { items } = value else { return .None }
+    let rows = Vec.new<IndexedRow>()
+    let seen = Vec.new<str>()
+    for i in 0u64..items.len() {
+        let row = items[i].clone()
+        if !row.is_object() || !wire_has(row, "id") { return .None }
+        let id = wire_value(row, "id")
+        if !is_row_id(id) { return .None }
+        let .Some(key) = (try canonical_json(id)).ok() else { return .None }
+        if seen.contains(key) { return .None }
+        seen.push(key.clone())
+        rows.push(IndexedRow { id_key: key, row })
+    }
+    .Some(rows)
+}
+
+priv fn lookup_indexed(rows: Vec<IndexedRow>, id: std.json.Value) -> Option<std.json.Value> {
+    let .Some(key) = (try canonical_json(id)).ok() else { return .None }
+    for entry in rows {
+        if entry.id_key == key { return .Some(entry.row.clone()) }
+    }
+    .None
+}
+
+priv fn read_record(value: std.json.Value, id: std.json.Value) -> Option<std.json.Value> {
+    if value.is_object() { return .Some(value.clone()) }
+    let .Some(rows) = index_rows(value) else { return .None }
+    lookup_indexed(rows, id)
+}
+
+/// Sort an array of objects with unique string/number IDs by canonical ID.
+/// Leaves non-indexed arrays and non-arrays unchanged.
+pub fn canonical_rows(value: std.json.Value) -> std.json.Value {
+    let .Some(rows) = index_rows(value) else { return value.clone() }
+    rows.sort_by_key(|r: IndexedRow| -> str { r.id_key.clone() })
+    let items = std.buf.new<std.json.Value>()
+    for r in rows { items.push(r.row.clone()) }
+    .List { items }
+}
+
+priv fn changed_object_fields(a: std.json.Value, b: std.json.Value) -> Vec<str> {
+    let keys = Vec.new<str>()
+    if a is .Object { keys: ka, .. } {
+        for i in 0u64..ka.len() {
+            if !keys.contains(ka[i]) { keys.push(ka[i].clone()) }
+        }
+    }
+    if b is .Object { keys: kb, .. } {
+        for i in 0u64..kb.len() {
+            if !keys.contains(kb[i]) { keys.push(kb[i].clone()) }
+        }
+    }
+    let diff = Vec.new<str>()
+    for key in keys {
+        let has_a = wire_has(a, key)
+        let has_b = wire_has(b, key)
+        if !has_a || !has_b || !json_equal(wire_value(a, key), wire_value(b, key)) {
+            diff.push(key.clone())
+        }
+    }
+    diff.sort()
+    diff
+}
+
+/// Separate cross-caller disagreement (reply vs read) from inferred input
+/// relationships (requested input vs read).
+pub fn infer_relationships(obs: ProbeObservation, fields: Vec<str>) -> InferredRelationship {
+    if !obs.reply.is_object() {
+        return InferredRelationship { agreement: fields.clone(), inferred: [] }
+    }
+    let reply_id = wire_value(obs.reply, "id")
+    let seen = read_record(obs.after, reply_id)
+    let agreement = Vec.new<str>()
+    for key in fields {
+        let ok = if seen is .Some(rec) {
+            wire_has(rec, key) && wire_has(obs.reply, key) && json_equal(wire_value(rec, key), wire_value(obs.reply, key))
+        } else { false }
+        if !ok { agreement.push(key.clone()) }
+    }
+    let inferred = Vec.new<str>()
+    if obs.input is .Some(inp) && inp.is_object() {
+        let requested = if fields.contains("id") && wire_has(inp, "id") {
+            read_record(obs.after, wire_value(inp, "id"))
+        } else { seen.clone() }
+        for key in fields {
+            if key == "id" {
+                if wire_has(inp, "id") {
+                    let inp_id = wire_value(inp, "id")
+                    let req_matches = if requested is .Some(rec) {
+                        wire_has(rec, "id") && json_equal(wire_value(rec, "id"), inp_id)
+                    } else { false }
+                    if !wire_has(obs.reply, "id") || !json_equal(inp_id, reply_id) || !req_matches {
+                        inferred.push(key.clone())
+                    }
+                }
+            } else if wire_has(inp, key) && wire_value(inp, key).is_str() {
+                let req_matches = if requested is .Some(rec) {
+                    wire_has(rec, key) && json_equal(wire_value(rec, key), wire_value(inp, key))
+                } else { false }
+                if !req_matches { inferred.push(key.clone()) }
+            }
+        }
+    }
+    InferredRelationship { agreement, inferred }
+}
+
+/// Compare two visible snapshots without leaking values or row order when IDs
+/// identify rows uniquely. Emits sorted field names, "membership", or "value".
+pub fn diff_effects(a: std.json.Value, b: std.json.Value) -> Vec<str> {
+    if a.is_object() && b.is_object() { return changed_object_fields(a, b) }
+    let .Some(left) = index_rows(a) else {
+        if json_equal(a, b) { return [] }
+        return ["value"]
+    }
+    let .Some(right) = index_rows(b) else {
+        if json_equal(a, b) { return [] }
+        return ["value"]
+    }
+    let changed = Vec.new<str>()
+    if left.len() != right.len() { changed.push("membership") }
+    for entry in left {
+        let found = Option<std.json.Value>.None
+        for other in right {
+            if other.id_key == entry.id_key { found = .Some(other.row.clone()); break }
+        }
+        if found is .Some(other_row) {
+            for key in changed_object_fields(entry.row, other_row) {
+                if !changed.contains(key) { changed.push(key.clone()) }
+            }
+        } else if !changed.contains("membership") {
+            changed.push("membership")
+        }
+    }
+    changed.sort()
+    changed
+}
+
+priv fn tracks_field(obs: ProbeObservation, field: str) -> bool {
+    let .Some(inp) = obs.input else { return false }
+    if !inp.is_object() || !wire_has(inp, field) { return false }
+    if field != "id" {
+        let .Some(rec) = read_record(obs.after, wire_value(inp, "id")) else { return false }
+        return wire_has(rec, field) && json_equal(wire_value(rec, field), wire_value(inp, field))
+    }
+    let .Some(left) = index_rows(obs.before) else { return false }
+    let .Some(right) = index_rows(obs.after) else { return false }
+    if left.len() != right.len() { return false }
+    let .Some(target_key) = (try canonical_json(wire_value(inp, "id"))).ok() else { return false }
+    let has_target = false
+    for entry in left {
+        if entry.id_key == target_key { has_target = true }
+        let found = Option<std.json.Value>.None
+        for other in right {
+            if other.id_key == entry.id_key { found = .Some(other.row.clone()); break }
+        }
+        let .Some(other_row) = found else { return false }
+        let did_change = !json_equal(entry.row, other_row)
+        if did_change != (entry.id_key == target_key) { return false }
+    }
+    has_target
+}
+
+/// Evidence from one controlled single-field variation. Never asserts business intent.
+pub fn learn_variation(base: ProbeObservation, variant: ProbeObservation, field: str) -> LearningResult {
+    let affected = diff_effects(base.after, variant.after)
+    let inputs = if base.input is .Some(bi) && variant.input is .Some(vi) && bi.is_object() && vi.is_object() {
+        changed_object_fields(bi, vi)
+    } else { Vec.new<str>() }
+    let follows = inputs.len() == 1 &&
+        inputs[0] == field &&
+        diff_effects(base.before, variant.before).len() == 0 &&
+        tracks_field(base, field) &&
+        tracks_field(variant, field)
+    LearningResult { affected, follows }
+}
+
+// =========================================================================
+// Controlled Behavioral Probes (mirroring packages/core/devtools/probes.ts)
+// =========================================================================
+
+pub struct ProbeDifference {
+    pub reply: Vec<str>,
+    pub read: Vec<str>,
+}
+
+pub struct ProbeRepeat {
+    pub ok: bool,
+    pub changed: Vec<str>,
+    pub reason: Option<str>,
+    pub code: Option<str>,
+    pub certainty: Option<str>,
+}
+
+pub struct ProbeSample {
+    pub status: str,
+    pub reason: Option<str>,
+    pub code: Option<str>,
+    pub certainty: Option<str>,
+    pub changed: Vec<str>,
+    pub disagreements: Option<Vec<str>>,
+    pub input_mismatches: Vec<str>,
+    pub difference: Option<ProbeDifference>,
+    pub repeat: Option<ProbeRepeat>,
+}
+
+pub struct ProbeVariation {
+    pub field: str,
+    pub sample: ProbeSample,
+    pub affected: Option<Vec<str>>,
+    pub follows: Option<bool>,
+}
+
+pub struct ProbeCase {
+    pub id: str,
+    pub status: str,
+    pub reason: Option<str>,
+    pub sample: ProbeSample,
+    pub variations: Vec<ProbeVariation>,
+}
+
+pub struct ProbeIssue {
+    pub id: str,
+    pub reason: str,
+}
+
+pub struct ProbeCoverage {
+    pub planned: u64,
+    pub observed_pairs: u64,
+    pub calls: u64,
+    pub measured: u64,
+}
+
+pub struct ProbeReport {
+    pub status: str,
+    pub coverage: ProbeCoverage,
+    pub cases: Vec<ProbeCase>,
+    pub issues: Vec<ProbeIssue>,
+}
+
+/// Request passed to a native probe fixture runner.
+/// The runner opens fresh HostBindings on `tap`, executes `read -> write -> read`
+/// (and optional repeat write -> read), and returns the raw outcomes.
+pub struct ProbeTrialStep {
+    pub read_alias: str,
+    pub write_alias: str,
+    pub read_caller: str,
+    pub write_caller: str,
+    pub lookup: std.json.Value,
+    pub has_lookup: bool,
+}
+
+priv struct TrialData {
+    observation: ProbeObservation,
+    writer_input_schema: Option<std.json.Value>,
+    visible: Vec<str>,
+    reply_fields: Vec<str>,
+    repeat: Option<ProbeRepeat>,
+}
+
+priv enum TrialOutcome {
+    Ok { data: TrialData },
+    Failed { reason: str, code: Option<str>, certainty: Option<str> },
+}
+
+priv fn schema_property_names(schema: std.json.Value) -> Vec<str> {
+    let target = if schema_text(schema, "type") == "array" { schema_member(schema, "items") } else { schema.clone() }
+    let props = schema_member(target, "properties")
+    let out = Vec.new<str>()
+    if props is .Object { keys, .. } {
+        for i in 0u64..keys.len() { out.push(keys[i].clone()) }
+    }
+    out
+}
+
+priv fn sanitize_field_names(fields: Vec<str>, visible: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for f in fields {
+        let name = if visible.contains(f) || f == "membership" { f.clone() } else { "value" }
+        if !out.contains(name) { out.push(name) }
+    }
+    out.sort()
+    out
+}
+
+priv fn valid_optional_input(schema: Option<std.json.Value>, input: Option<std.json.Value>) -> bool {
+    if schema is .Some(s) {
+        if input is .Some(v) { return accepts_value(s, v) }
+        return false
+    }
+    input is .None
+}
+
+priv fn seed_input(draft: PlannedReadback, before: std.json.Value) -> Option<std.json.Value> {
+    match draft.sample {
+        .ListedId => {
+            let .List { items } = before else { return .None }
+            if items.len() == 0 { return .None }
+            let row = if items.len() > 1 { items[1].clone() } else { items[0].clone() }
+            if !row.is_object() || !wire_has(row, "id") { return .None }
+            let o = std.json.object()
+            o.push("id", wire_value(row, "id"))
+            .Some(o.finish())
+        },
+        .CurrentRevision { draft: base_draft } => {
+            if !before.is_object() || !wire_value(before, "revision").is_number() { return .None }
+            .Some(artifact_field(base_draft, "expectedRevision", wire_value(before, "revision")))
+        },
+        .Schema { value, .. } => .Some(value.clone()),
+        .None { .. } => .None,
+    }
+}
+
+priv fn lookup_input(sample: ReadbackSample) -> Option<std.json.Value> {
+    match sample {
+        .CurrentRevision { draft } => {
+            let o = std.json.object()
+            o.push("id", wire_value(draft, "id"))
+            .Some(o.finish())
+        },
+        .ListedId => .None,
+        .Schema { lookup, .. } => lookup.clone(),
+        .None { lookup } => lookup.clone(),
+    }
+}
+
+priv fn outcome_failure(outcome: HostOutcome) -> Option<ProbeRepeat> {
+    match outcome {
+        .Returned { .. } => .None,
+        .Declared { error } => .Some(ProbeRepeat {
+            ok: false, changed: [], reason: .Some("declared-error"),
+            code: .Some(wire_text(error, "code")), certainty: .Some("completed"),
+        }),
+        .Denied => .Some(ProbeRepeat {
+            ok: false, changed: [], reason: .Some("denied"),
+            code: .None, certainty: .Some("not-started"),
+        }),
+        .Fault { certainty, .. } => .Some(ProbeRepeat {
+            ok: false, changed: [], reason: .Some("fault"),
+            code: .None, certainty: .Some(certainty.clone()),
+        }),
+        .Proposed { .. } => .Some(ProbeRepeat {
+            ok: false, changed: [], reason: .Some("fault"),
+            code: .None, certainty: .Some("not-started"),
+        }),
+    }
+}
+
+priv fn describe_trial(draft: PlannedReadback, actual: TrialData, reference: Option<TrialData>) -> ProbeSample {
+    let rel = infer_relationships(actual.observation, draft.fields)
+    let changed = sanitize_field_names(diff_effects(actual.observation.before, actual.observation.after), actual.visible)
+    let disagreements = if draft.fields.len() > 0 { Option<Vec<str>>.Some(rel.agreement) } else { Option<Vec<str>>.None }
+    if reference is .Some(ref_data) {
+        let rep = sanitize_field_names(diff_effects(ref_data.observation.reply, actual.observation.reply), actual.reply_fields)
+        let rd = sanitize_field_names(diff_effects(ref_data.observation.after, actual.observation.after), actual.visible)
+        let status = if rep.len() > 0 || rd.len() > 0 { "different" } else { "same" }
+        return ProbeSample {
+            status, reason: .None, code: .None, certainty: .None,
+            changed, disagreements, input_mismatches: rel.inferred,
+            difference: .Some(ProbeDifference { reply: rep, read: rd }),
+            repeat: actual.repeat.clone(),
+        }
+    }
+    ProbeSample {
+        status: "observed", reason: .None, code: .None, certainty: .None,
+        changed, disagreements, input_mismatches: rel.inferred,
+        difference: .None, repeat: actual.repeat.clone(),
+    }
+}
+
+priv struct AlternativeInput {
+    field: str,
+    input: std.json.Value,
+}
+
+priv fn object_contains_value(obj: std.json.Value, val: std.json.Value) -> bool {
+    if obj is .Object { values, .. } {
+        for i in 0u64..values.len() {
+            if json_equal(values[i], val) { return true }
+        }
+    }
+    false
+}
+
+priv fn generate_alternatives(draft: PlannedReadback, base: TrialData) -> Vec<AlternativeInput> {
+    let out = Vec.new<AlternativeInput>()
+    let .Some(inp) = base.observation.input else { return out }
+    let .Some(schema) = base.writer_input_schema else { return out }
+    if !inp.is_object() { return out }
+    for field in draft.fields {
+        if !wire_has(inp, field) { continue }
+        let original = wire_value(inp, field)
+        let candidates = Vec.new<std.json.Value>()
+        if field == "id" {
+            if draft.sample is .ListedId {
+                if base.observation.before is .List { items } {
+                    for i in 0u64..items.len() {
+                        if items[i].is_object() && wire_has(items[i], "id") {
+                            candidates.push(wire_value(items[i], "id"))
+                        }
+                    }
+                }
+            }
+        } else if original.as_str() is .Some(s) {
+            candidates.push(host_str("${s} 2"))
+            candidates.push(host_str("other ${field}"))
+            candidates.push(host_str("b"))
+            candidates.push(host_str("a"))
+        }
+        for cand in candidates {
+            if json_equal(cand, original) || object_contains_value(inp, cand) { continue }
+            let next = artifact_field(inp, field, cand)
+            if accepts_value(schema, next) {
+                out.push(AlternativeInput { field: field.clone(), input: next })
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn summarize_probe_case(id: str, sample: ProbeSample, variations: Vec<ProbeVariation>) -> ProbeCase {
+    let all = Vec.new<ProbeSample>()
+    all.push(sample.clone())
+    for v in variations { all.push(v.sample.clone()) }
+
+    let any_diff = false
+    let any_reply_diff = false
+    let any_read_diff = false
+    for s in all {
+        if s.status == "different" {
+            any_diff = true
+            if s.difference is .Some(d) {
+                if d.reply.len() > 0 { any_reply_diff = true }
+                if d.read.len() > 0 { any_read_diff = true }
+            }
+        }
+    }
+    if any_diff {
+        let reason = if any_reply_diff && any_read_diff { "reply-and-read-changed" }
+            else if any_reply_diff { "reply-changed" }
+            else { "read-changed" }
+        return ProbeCase { id: id.clone(), status: "different", reason: .Some(reason), sample: sample.clone(), variations: variations.clone() }
+    }
+    for s in all {
+        if s.status == "inconclusive" {
+            return ProbeCase { id: id.clone(), status: "inconclusive", reason: s.reason.clone(), sample: sample.clone(), variations: variations.clone() }
+        }
+        if s.repeat is .Some(rep) && !rep.ok && rep.reason != .Some("declared-error") {
+            return ProbeCase { id: id.clone(), status: "inconclusive", reason: rep.reason.clone(), sample: sample.clone(), variations: variations.clone() }
+        }
+    }
+    let status = sample.status.clone()
+    for s in all {
+        if s.status != "inconclusive" && s.disagreements is .Some(d) && d.len() > 0 {
+            return ProbeCase { id: id.clone(), status, reason: .Some("reply-disagrees"), sample: sample.clone(), variations: variations.clone() }
+        }
+    }
+    for s in all {
+        if s.status != "inconclusive" && s.input_mismatches.len() > 0 {
+            return ProbeCase { id: id.clone(), status, reason: .Some("check-input"), sample: sample.clone(), variations: variations.clone() }
+        }
+    }
+    let any_changed = false
+    for s in all {
+        if s.status != "inconclusive" && s.changed.len() > 0 { any_changed = true; break }
+    }
+    if !any_changed {
+        return ProbeCase { id: id.clone(), status: "inconclusive", reason: .Some("no-transition"), sample: sample.clone(), variations: variations.clone() }
+    }
+    ProbeCase { id: id.clone(), status, reason: .None, sample: sample.clone(), variations: variations.clone() }
+}
+
+/// Callback executed on a fresh fixture: opens bindings on `tap`, registers them,
+/// and runs the probe's `read -> write -> read` sequence using its own live HostBindings.
+pub struct ProbeStepResult {
+    pub read_before: HostOutcome,
+    pub write_reply: Option<HostOutcome>,
+    pub read_after: Option<HostOutcome>,
+    pub repeat_write: Option<HostOutcome>,
+    pub repeat_read: Option<HostOutcome>,
+    pub input_used: Option<std.json.Value>,
+}
+
+/// Run a single controlled behavioral probe trial against a fresh fixture.
+/// `dispatch` receives `(tap, caller, alias, input)` inside a fresh fixture invocation:
+/// the `run_session` closure opens fresh HostBindings on `tap`, runs the provided
+/// step sequence via `ProbeDriver`, and closes them cleanly with `defer`.
+pub struct ProbePlanStep {
+    pub read_caller: str,
+    pub read_alias: str,
+    pub write_caller: str,
+    pub write_alias: str,
+    pub lookup: std.json.Value,
+    pub match_before: Option<std.json.Value>,
+    pub forced_input: Option<std.json.Value>,
+    pub repeat: bool,
+    pub draft: PlannedReadback,
+    pub writer_input_schema: Option<std.json.Value>,
+}
+
+/// Execute one trial's `read -> write -> read` (+ optional repeat) using a caller-provided
+/// dispatch callback bound to live HostBindings inside an `observe` closure.
+pub fn run_probe_sequence(
+    step: ProbePlanStep,
+    dispatch: |str, str, std.json.Value| -> HostOutcome,
+) -> ProbeStepResult {
+    let before_out = dispatch(step.read_caller.clone(), step.read_alias.clone(), step.lookup.clone())
+    let .Returned { value: raw_before } = before_out else {
+        return ProbeStepResult {
+            read_before: before_out, write_reply: .None, read_after: .None,
+            repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let before = canonical_rows(raw_before)
+    if step.match_before is .Some(expected_before) && !json_equal(before, expected_before) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .None, read_after: .None,
+            repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let input = if step.forced_input is .Some(v) { Option<std.json.Value>.Some(v.clone()) } else { seed_input(step.draft, before) }
+    if !valid_optional_input(step.writer_input_schema, input) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .None, read_after: .None,
+            repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let write_arg = input ?? .Null
+    let write_out = dispatch(step.write_caller.clone(), step.write_alias.clone(), write_arg.clone())
+    if !(write_out is .Returned) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out), read_after: .None,
+            repeat_write: .None, repeat_read: .None, input_used: input,
+        }
+    }
+    let after_out = dispatch(step.read_caller.clone(), step.read_alias.clone(), step.lookup.clone())
+    let .Returned { value: raw_after } = after_out else {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out), read_after: .Some(after_out),
+            repeat_write: .None, repeat_read: .None, input_used: input,
+        }
+    }
+    let after = canonical_rows(raw_after)
+    if !step.repeat {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out),
+            read_after: .Some(.Returned { value: after }),
+            repeat_write: .None, repeat_read: .None, input_used: input,
+        }
+    }
+    let next_input = if step.draft.sample is .CurrentRevision { .. } { seed_input(step.draft, after) } else { input.clone() }
+    if !valid_optional_input(step.writer_input_schema, next_input) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out),
+            read_after: .Some(.Returned { value: after }),
+            repeat_write: .None, repeat_read: .None, input_used: input,
+        }
+    }
+    let rep_w = dispatch(step.write_caller.clone(), step.write_alias.clone(), next_input ?? .Null)
+    if !(rep_w is .Returned) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out),
+            read_after: .Some(.Returned { value: after }),
+            repeat_write: .Some(rep_w), repeat_read: .None, input_used: input,
+        }
+    }
+    let rep_r = dispatch(step.read_caller.clone(), step.read_alias.clone(), step.lookup.clone())
+    let rep_r_canon = match rep_r {
+        .Returned { value } => HostOutcome.Returned { value: canonical_rows(value) },
+        other => other,
+    }
+    ProbeStepResult {
+        read_before: .Returned { value: before }, write_reply: .Some(write_out),
+        read_after: .Some(.Returned { value: after }),
+        repeat_write: .Some(rep_w), repeat_read: .Some(rep_r_canon), input_used: input,
+    }
+}
+
+/// Execute one trial's `read -> write -> read` (+ optional repeat) directly against
+/// two borrowed live HostBindings without capturing linear handles in a closure.
+pub fn run_probe_bindings<C>(
+    step: ProbePlanStep,
+    writer: HostBinding<C>,
+    reader: HostBinding<C>,
+    actor: C,
+) -> ProbeStepResult {
+    let before_out = reader.call(step.read_alias.clone(), step.lookup.clone(), actor)
+    let .Returned { value: raw_before } = before_out else {
+        return ProbeStepResult {
+            read_before: before_out, write_reply: .None, read_after: .None,
+            repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let before = canonical_rows(raw_before)
+    if step.match_before is .Some(expected_before) && !json_equal(before, expected_before) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .None, read_after: .None,
+            repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let input = if step.forced_input is .Some(v) { Option<std.json.Value>.Some(v.clone()) } else { seed_input(step.draft, before) }
+    if !valid_optional_input(step.writer_input_schema, input) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .None, read_after: .None,
+            repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let write_arg = input ?? std.json.Value.Null
+    let write_out = writer.call(step.write_alias.clone(), write_arg.clone(), actor)
+    if !(write_out is .Returned) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out), read_after: .None,
+            repeat_write: .None, repeat_read: .None, input_used: input,
+        }
+    }
+    let after_out = reader.call(step.read_alias.clone(), step.lookup.clone(), actor)
+    let .Returned { value: raw_after } = after_out else {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out), read_after: .Some(after_out),
+            repeat_write: .None, repeat_read: .None, input_used: input,
+        }
+    }
+    let after = canonical_rows(raw_after)
+    if !step.repeat {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out),
+            read_after: .Some(.Returned { value: after }),
+            repeat_write: .None, repeat_read: .None, input_used: input,
+        }
+    }
+    let next_input = if step.draft.sample is .CurrentRevision { .. } { seed_input(step.draft, after) } else { input.clone() }
+    if !valid_optional_input(step.writer_input_schema, next_input) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out),
+            read_after: .Some(.Returned { value: after }),
+            repeat_write: .None, repeat_read: .None, input_used: input,
+        }
+    }
+    let rep_w = writer.call(step.write_alias.clone(), next_input ?? std.json.Value.Null, actor)
+    if !(rep_w is .Returned) {
+        return ProbeStepResult {
+            read_before: .Returned { value: before }, write_reply: .Some(write_out),
+            read_after: .Some(.Returned { value: after }),
+            repeat_write: .Some(rep_w), repeat_read: .None, input_used: input,
+        }
+    }
+    let rep_r = reader.call(step.read_alias.clone(), step.lookup.clone(), actor)
+    let rep_r_canon = match rep_r {
+        .Returned { value } => HostOutcome.Returned { value: canonical_rows(value) },
+        other => other,
+    }
+    ProbeStepResult {
+        read_before: .Returned { value: before }, write_reply: .Some(write_out),
+        read_after: .Some(.Returned { value: after }),
+        repeat_write: .Some(rep_w), repeat_read: .Some(rep_r_canon), input_used: input,
+    }
+}
+
+priv fn execute_single_trial(
+    anchor: DevToolsTrace,
+    draft: PlannedReadback,
+    match_obs: Option<ProbeObservation>,
+    repeat: bool,
+    run_fixture: |DevToolsTap, ProbePlanStep| -> ProbeStepResult,
+) -> TrialOutcome {
+    let writer_in_schema = Option<std.json.Value>.None
+    let match_before = if match_obs is .Some(m) { Option<std.json.Value>.Some(m.before.clone()) } else { Option<std.json.Value>.None }
+    let forced_input = if match_obs is .Some(m) { m.input.clone() } else { Option<std.json.Value>.None }
+
+    let inner = DevToolsTapState {
+        callers: [], events: [], capacity: DEFAULT_RING_BUFFER_CAPACITY,
+        first: 0, count: 0, observed: 0, dropped: 0,
+    }
+    let state = std.sync.Mutex.new<DevToolsTapState>(move inner)
+    let tap = DevToolsTap { state }
+    let lookup = lookup_input(draft.sample) ?? std.json.Value.Null
+    let plan_step = ProbePlanStep {
+        read_caller: draft.pair.read.caller.clone(),
+        read_alias: draft.read_alias.clone(),
+        write_caller: draft.pair.after.caller.clone(),
+        write_alias: draft.write_alias.clone(),
+        lookup,
+        match_before: match_before.clone(),
+        forced_input: forced_input.clone(),
+        repeat,
+        draft: draft.clone(),
+        writer_input_schema: draft.write_input_schema.clone(),
+    }
+    let res = run_fixture(tap, plan_step)
+    let final_state = std.sync.Mutex.into_inner<DevToolsTapState>(move state)
+    let callers_seen = final_state.callers.clone()
+    let .Some(trace) = (try finalize_trace(final_state)).ok() else {
+        return .Failed { reason: "incomplete-trace", code: .None, certainty: .None }
+    }
+
+    // Validate anchor program and projection digests match observed callers.
+    if callers_seen.len() != anchor.programs.len() {
+        return .Failed { reason: "contract-mismatch", code: .None, certainty: .None }
+    }
+    if !json_equal(trace.programs_json(), anchor.programs_json()) ||
+       !json_equal(trace.projections_json(), anchor.projections_json()) {
+        return .Failed { reason: "contract-mismatch", code: .None, certainty: .None }
+    }
+
+    let wm = Option<std.json.Value>.None
+    let rm = Option<std.json.Value>.None
+    for c in callers_seen {
+        if c.caller == draft.pair.after.caller { wm = .Some(c.manifest.clone()) }
+        if c.caller == draft.pair.read.caller { rm = .Some(c.manifest.clone()) }
+    }
+    let .Some(w_manifest) = wm else { return .Failed { reason: "contract-mismatch", code: .None, certainty: .None } }
+    let .Some(r_manifest) = rm else { return .Failed { reason: "contract-mismatch", code: .None, certainty: .None } }
+    let .Some(w_entry) = find_direct_entry(w_manifest, draft.pair.after.interaction) else {
+        return .Failed { reason: "contract-mismatch", code: .None, certainty: .None }
+    }
+    let .Some(r_entry) = find_direct_entry(r_manifest, draft.pair.read.interaction) else {
+        return .Failed { reason: "contract-mismatch", code: .None, certainty: .None }
+    }
+    if w_entry.alias != draft.write_alias || r_entry.alias != draft.read_alias {
+        return .Failed { reason: "contract-mismatch", code: .None, certainty: .None }
+    }
+    if w_entry.input_arity > 0 { writer_in_schema = .Some(wire_value(w_entry.contract, "inputSchema")) }
+    let r_in_schema = if r_entry.input_arity > 0 { Option<std.json.Value>.Some(wire_value(r_entry.contract, "inputSchema")) } else { Option<std.json.Value>.None }
+    if !valid_optional_input(r_in_schema, lookup_input(draft.sample)) {
+        return .Failed { reason: "invalid-input", code: .None, certainty: .None }
+    }
+    let visible = schema_property_names(wire_value(r_entry.contract, "outputSchema"))
+    let reply_fields = schema_property_names(wire_value(w_entry.contract, "outputSchema"))
+
+    if outcome_failure(res.read_before) is .Some(fail_info) {
+        return .Failed { reason: fail_info.reason ?? "fault", code: fail_info.code, certainty: fail_info.certainty }
+    }
+    let .Returned { value: before } = res.read_before else {
+        return .Failed { reason: "fault", code: .None, certainty: .None }
+    }
+    if match_before is .Some(exp_b) && !json_equal(before, exp_b) {
+        return .Failed { reason: "state-mismatch", code: .None, certainty: .None }
+    }
+    let .Some(write_out) = res.write_reply else {
+        return .Failed { reason: "invalid-input", code: .None, certainty: .None }
+    }
+    if outcome_failure(write_out) is .Some(fail_info) {
+        return .Failed { reason: fail_info.reason ?? "fault", code: fail_info.code, certainty: fail_info.certainty }
+    }
+    let .Returned { value: reply } = write_out else {
+        return .Failed { reason: "fault", code: .None, certainty: .None }
+    }
+    let .Some(after_out) = res.read_after else {
+        return .Failed { reason: "incomplete-trace", code: .None, certainty: .None }
+    }
+    if outcome_failure(after_out) is .Some(fail_info) {
+        return .Failed { reason: fail_info.reason ?? "fault", code: fail_info.code, certainty: fail_info.certainty }
+    }
+    let .Returned { value: after } = after_out else {
+        return .Failed { reason: "fault", code: .None, certainty: .None }
+    }
+
+    let expected_seq = Vec.new<ReadbackEndpoint>()
+    expected_seq.push(draft.pair.read.clone())
+    expected_seq.push(draft.pair.after.clone())
+    expected_seq.push(draft.pair.read.clone())
+    let last_expected_outcome = "returned"
+    let repeat_info = Option<ProbeRepeat>.None
+
+    if res.repeat_write is .Some(rw) {
+        expected_seq.push(draft.pair.after.clone())
+        if outcome_failure(rw) is .Some(fail_info) {
+            let reason_text = fail_info.reason ?? "fault"
+            last_expected_outcome = reason_text.clone()
+            repeat_info = .Some(fail_info.clone())
+        } else if res.repeat_read is .Some(rr) {
+            expected_seq.push(draft.pair.read.clone())
+            if outcome_failure(rr) is .Some(fail_info) {
+                let reason_text = fail_info.reason ?? "fault"
+                last_expected_outcome = reason_text.clone()
+                repeat_info = .Some(fail_info.clone())
+            } else if rr is .Returned { value: rep_after } {
+                repeat_info = .Some(ProbeRepeat {
+                    ok: true,
+                    changed: sanitize_field_names(diff_effects(after, rep_after), visible),
+                    reason: .None, code: .None, certainty: .None,
+                })
+            }
+        }
+    }
+
+    if !trace.complete || trace.calls.len() != expected_seq.len() {
+        return .Failed { reason: "incomplete-trace", code: .None, certainty: .None }
+    }
+    for i in 0u64..expected_seq.len() {
+        let want_outcome = if i + 1u64 == expected_seq.len() { last_expected_outcome.clone() } else { "returned" }
+        if trace.calls[i].outcome != want_outcome ||
+           trace.calls[i].caller != expected_seq[i].caller ||
+           trace.calls[i].interaction != expected_seq[i].interaction {
+            return .Failed { reason: "incomplete-trace", code: .None, certainty: .None }
+        }
+    }
+
+    .Ok {
+        data: TrialData {
+            observation: ProbeObservation { input: res.input_used, before, reply, after },
+            writer_input_schema: writer_in_schema,
+            visible,
+            reply_fields,
+            repeat: repeat_info,
+        },
+    }
+}
+
+priv fn failed_sample(reason: str, code: Option<str>, certainty: Option<str>) -> ProbeSample {
+    ProbeSample {
+        status: "inconclusive", reason: .Some(reason.clone()), code: code.clone(), certainty: certainty.clone(),
+        changed: [], disagreements: .None, input_mismatches: [], difference: .None, repeat: .None,
+    }
+}
+
+/// Probe a single PlannedReadback on a baseline fixture (with repeat + controlled
+/// single-field variations). Only sanitized field names leave the probe.
+pub fn probe_baseline(
+    anchor: DevToolsTrace,
+    draft: PlannedReadback,
+    baseline: |DevToolsTap, ProbePlanStep| -> ProbeStepResult,
+) -> ProbeCase {
+    let base = execute_single_trial(anchor, draft, .None, true, baseline)
+    let .Ok { data: base_data } = base else {
+        if base is .Failed { reason, code, certainty } {
+            let s = failed_sample(reason, code, certainty)
+            return summarize_probe_case(draft.id, s, [])
+        }
+        return summarize_probe_case(draft.id, failed_sample("fault", .None, .None), [])
+    }
+    let first_sample = describe_trial(draft, base_data, .None)
+    let variations = Vec.new<ProbeVariation>()
+    let repeat_bad = base_data.repeat is .Some(rep) && !rep.ok && rep.reason != .Some("declared-error")
+    if !repeat_bad {
+        for alt in generate_alternatives(draft, base_data) {
+            let match_obs = ProbeObservation {
+                input: .Some(alt.input.clone()),
+                before: base_data.observation.before.clone(),
+                reply: base_data.observation.reply.clone(),
+                after: base_data.observation.after.clone(),
+            }
+            let next = execute_single_trial(anchor, draft, .Some(match_obs), false, baseline)
+            if next is .Ok { data: next_data } {
+                let learn = learn_variation(base_data.observation, next_data.observation, alt.field)
+                variations.push(ProbeVariation {
+                    field: alt.field.clone(),
+                    sample: describe_trial(draft, next_data, .None),
+                    affected: .Some(sanitize_field_names(learn.affected, next_data.visible)),
+                    follows: .Some(learn.follows),
+                })
+            } else if next is .Failed { reason, code, certainty } {
+                let stop = certainty == .Some("unknown")
+                variations.push(ProbeVariation {
+                    field: alt.field.clone(),
+                    sample: failed_sample(reason, code, certainty),
+                    affected: .None, follows: .None,
+                })
+                if stop { break }
+            }
+        }
+    }
+    summarize_probe_case(draft.id, first_sample, variations)
+}
+
+/// Compare a baseline fixture against a candidate fixture on one PlannedReadback.
+/// Checks baseline stability on a fresh replay before comparing candidate, then
+/// runs controlled single-field variations across both fixtures.
+pub fn probe_compare(
+    anchor: DevToolsTrace,
+    draft: PlannedReadback,
+    baseline: |DevToolsTap, ProbePlanStep| -> ProbeStepResult,
+    candidate: |DevToolsTap, ProbePlanStep| -> ProbeStepResult,
+) -> ProbeCase {
+    let base = execute_single_trial(anchor, draft, .None, false, baseline)
+    let .Ok { data: base_data } = base else {
+        if base is .Failed { reason, code, certainty } {
+            return summarize_probe_case(draft.id, failed_sample(reason, code, certainty), [])
+        }
+        return summarize_probe_case(draft.id, failed_sample("fault", .None, .None), [])
+    }
+
+    // Verify baseline stability via fresh replay.
+    let replay = execute_single_trial(anchor, draft, .Some(base_data.observation.clone()), false, baseline)
+    let stable = if replay is .Ok { data: rep_data } {
+        json_equal(base_data.observation.after, rep_data.observation.after) &&
+        json_equal(base_data.observation.reply, rep_data.observation.reply)
+    } else { false }
+    if !stable {
+        return summarize_probe_case(draft.id, failed_sample("unstable-baseline", .None, .None), [])
+    }
+
+    let cand = execute_single_trial(anchor, draft, .Some(base_data.observation.clone()), false, candidate)
+    let .Ok { data: cand_data } = cand else {
+        if cand is .Failed { reason, code, certainty } {
+            return summarize_probe_case(draft.id, failed_sample(reason, code, certainty), [])
+        }
+        return summarize_probe_case(draft.id, failed_sample("fault", .None, .None), [])
+    }
+
+    let first_sample = describe_trial(draft, cand_data, .Some(base_data.clone()))
+    let variations = Vec.new<ProbeVariation>()
+    for alt in generate_alternatives(draft, base_data) {
+        let match_obs = ProbeObservation {
+            input: .Some(alt.input.clone()),
+            before: base_data.observation.before.clone(),
+            reply: base_data.observation.reply.clone(),
+            after: base_data.observation.after.clone(),
+        }
+        let b_var = execute_single_trial(anchor, draft, .Some(match_obs), false, baseline)
+        let .Ok { data: b_var_data } = b_var else {
+            if b_var is .Failed { reason, code, certainty } {
+                let stop = certainty == .Some("unknown")
+                variations.push(ProbeVariation {
+                    field: alt.field.clone(), sample: failed_sample(reason, code, certainty),
+                    affected: .None, follows: .None,
+                })
+                if stop { break }
+            }
+            continue
+        }
+        let b_rep = execute_single_trial(anchor, draft, .Some(b_var_data.observation.clone()), false, baseline)
+        let v_stable = if b_rep is .Ok { data: br } {
+            json_equal(b_var_data.observation.after, br.observation.after) &&
+            json_equal(b_var_data.observation.reply, br.observation.reply)
+        } else { false }
+        if !v_stable {
+            variations.push(ProbeVariation {
+                field: alt.field.clone(), sample: failed_sample("unstable-baseline", .None, .None),
+                affected: .None, follows: .None,
+            })
+            continue
+        }
+        let c_var = execute_single_trial(anchor, draft, .Some(b_var_data.observation.clone()), false, candidate)
+        if c_var is .Ok { data: c_var_data } {
+            let learn = learn_variation(cand_data.observation, c_var_data.observation, alt.field)
+            variations.push(ProbeVariation {
+                field: alt.field.clone(),
+                sample: describe_trial(draft, c_var_data, .Some(b_var_data.clone())),
+                affected: .Some(sanitize_field_names(learn.affected, c_var_data.visible)),
+                follows: .Some(learn.follows),
+            })
+        } else if c_var is .Failed { reason, code, certainty } {
+            let stop = certainty == .Some("unknown")
+            variations.push(ProbeVariation {
+                field: alt.field.clone(), sample: failed_sample(reason, code, certainty),
+                affected: .None, follows: .None,
+            })
+            if stop { break }
+        }
+    }
+    summarize_probe_case(draft.id, first_sample, variations)
+}
+
+/// Build an aggregate ProbeReport matching TypeScript's testApp().probe() / compare().
+pub fn build_probe_report(plan: ReadbackPlan, cases: Vec<ProbeCase>) -> ProbeReport {
+    let all_cases = cases.clone()
+    for id in plan.unsupported {
+        let s = failed_sample("unsupported-sample", .None, .None)
+        all_cases.push(ProbeCase { id: id.clone(), status: "inconclusive", reason: .Some("unsupported-sample"), sample: s, variations: [] })
+    }
+    let issues = Vec.new<ProbeIssue>()
+    let measured = 0u64
+    for c in all_cases {
+        if c.status != "inconclusive" { measured += 1u64 }
+        if c.reason is .Some(r) { issues.push(ProbeIssue { id: c.id.clone(), reason: r.clone() }) }
+    }
+    let observed_pairs = 0u64
+    for p in plan.trace.readbacks { if p.observed { observed_pairs += 1u64 } }
+    let status = if measured == 0 { "no-evidence" }
+        else if issues.len() > 0 { "review" }
+        else { "observed" }
+    ProbeReport {
+        status,
+        coverage: ProbeCoverage {
+            planned: all_cases.len(),
+            observed_pairs,
+            calls: plan.trace.calls.len(),
+            measured,
+        },
+        cases: all_cases,
+        issues,
+    }
+}
+
+priv fn probe_sample_json(s: ProbeSample) -> std.json.Value {
+    let o = std.json.object()
+    o.push("status", host_str(s.status))
+    if s.reason is .Some(r) { o.push("reason", host_str(r)) }
+    if s.code is .Some(c) { o.push("code", host_str(c)) }
+    if s.certainty is .Some(cert) { o.push("certainty", host_str(cert)) }
+    if s.status != "inconclusive" {
+        o.push("changed", artifact_strings(s.changed))
+        if s.disagreements is .Some(d) { o.push("disagreements", artifact_strings(d)) }
+        else { o.push("disagreements", .Null) }
+        o.push("inputMismatches", artifact_strings(s.input_mismatches))
+        if s.difference is .Some(diff) {
+            let d = std.json.object()
+            d.push("reply", artifact_strings(diff.reply))
+            d.push("read", artifact_strings(diff.read))
+            o.push("difference", d.finish())
+        }
+        if s.repeat is .Some(rep) {
+            let r = std.json.object()
+            if rep.ok {
+                r.push("changed", artifact_strings(rep.changed))
+            } else {
+                if rep.reason is .Some(rr) { r.push("reason", host_str(rr)) }
+                if rep.code is .Some(rc) { r.push("code", host_str(rc)) }
+                if rep.certainty is .Some(rcert) { r.push("certainty", host_str(rcert)) }
+            }
+            o.push("repeat", r.finish())
+        }
+    }
+    o.finish()
+}
+
+pub fn ProbeCase.to_json(c: ProbeCase) -> std.json.Value {
+    let vars = std.buf.new<std.json.Value>()
+    for v in c.variations {
+        let vo = std.json.object()
+        vo.push("field", host_str(v.field))
+        vo.push("status", host_str(v.sample.status))
+        if v.sample.reason is .Some(r) { vo.push("reason", host_str(r)) }
+        if v.sample.status != "inconclusive" {
+            vo.push("changed", artifact_strings(v.sample.changed))
+            if v.sample.disagreements is .Some(d) { vo.push("disagreements", artifact_strings(d)) }
+            else { vo.push("disagreements", .Null) }
+            vo.push("inputMismatches", artifact_strings(v.sample.input_mismatches))
+            if v.sample.difference is .Some(diff) {
+                let d = std.json.object()
+                d.push("reply", artifact_strings(diff.reply))
+                d.push("read", artifact_strings(diff.read))
+                vo.push("difference", d.finish())
+            }
+        }
+        if v.affected is .Some(aff) { vo.push("affected", artifact_strings(aff)) }
+        if v.follows is .Some(f) { vo.push("follows", .Bool { value: f }) }
+        vars.push(vo.finish())
+    }
+    let o = std.json.object()
+    o.push("id", host_str(c.id))
+    o.push("status", host_str(c.status))
+    if c.reason is .Some(r) { o.push("reason", host_str(r)) }
+    o.push("sample", probe_sample_json(c.sample))
+    o.push("variations", .List { items: vars })
+    o.finish()
+}
+
+pub fn ProbeReport.to_json(r: ProbeReport) -> std.json.Value {
+    let cov = std.json.object()
+    cov.push("planned", host_num(r.coverage.planned))
+    cov.push("observedPairs", host_num(r.coverage.observed_pairs))
+    cov.push("calls", host_num(r.coverage.calls))
+    cov.push("measured", host_num(r.coverage.measured))
+
+    let c_items = std.buf.new<std.json.Value>()
+    for c in r.cases { c_items.push(c.to_json()) }
+
+    let i_items = std.buf.new<std.json.Value>()
+    for iss in r.issues {
+        let io = std.json.object()
+        io.push("id", host_str(iss.id))
+        io.push("reason", host_str(iss.reason))
+        i_items.push(io.finish())
+    }
+
+    let o = std.json.object()
+    o.push("status", host_str(r.status))
+    o.push("coverage", cov.finish())
+    o.push("cases", .List { items: c_items })
+    o.push("issues", .List { items: i_items })
+    o.finish()
+}

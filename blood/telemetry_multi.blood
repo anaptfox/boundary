@@ -1,0 +1,1066 @@
+namespace boundary
+
+pub const TELEMETRY_SCHEMA_VERSION: u64 = 1u64
+pub const DEFAULT_TRUST_TIER: str = "unspecified"
+pub const UNTRUSTED_EXTERNAL_TIER: str = "untrusted-external"
+pub const DEFAULT_RING_BUFFER_CAPACITY: u64 = 4096u64
+pub const DEFAULT_RETRY_THRASH_THRESHOLD: u64 = 3u64
+
+@derive(Copy)
+pub struct TelemetryCaps {
+    pub max_trust_tiers: u64,
+    pub max_interactions_per_tier: u64,
+    pub max_schema_issues_per_tier: u64,
+    pub max_seam_misses_per_tier: u64,
+    pub max_denials_per_tier: u64,
+    pub max_declared_errors_per_tier: u64,
+    pub max_retry_thrash_per_tier: u64,
+    pub max_sessions_per_tier: u64,
+    pub max_offers_per_tier: u64,
+}
+
+pub fn default_telemetry_caps() -> TelemetryCaps {
+    TelemetryCaps {
+        max_trust_tiers: 32,
+        max_interactions_per_tier: 512,
+        max_schema_issues_per_tier: 512,
+        max_seam_misses_per_tier: 256,
+        max_denials_per_tier: 256,
+        max_declared_errors_per_tier: 256,
+        max_retry_thrash_per_tier: 256,
+        max_sessions_per_tier: 256,
+        max_offers_per_tier: 128,
+    }
+}
+
+/// Zero-payload telemetry fact attributed to a trust tier.
+/// Carries only sanitized identifiers, outcome kinds, codes, and schema paths.
+pub struct TieredFact {
+    pub kind: str,
+    pub trust_tier: str = "",
+    pub projection_digest: str,
+    pub binding_digest: str,
+    pub installation_id: str,
+    pub interaction_id: str = "",
+    pub mode: str = "direct",
+    pub declared_effect_class: str = "read-only",
+    pub session: str = "",
+    pub certainty: str = "completed",
+    pub code: str = "",
+    pub schema_path: str = "",
+    pub schema_rule: str = "",
+    pub denial_stage: u64 = 0,
+    pub seam_miss_reason: str = "",
+    pub elapsed_ns: Option<u64> = .None,
+}
+
+pub struct TierDropCount {
+    pub trust_tier: str,
+    pub count: u64,
+}
+
+pub struct TieredTapStats {
+    pub capacity: u64,
+    pub observed: u64,
+    pub drained: u64,
+    pub buffered: u64,
+    pub dropped: u64,
+    pub dropped_since_last_drain: u64,
+    pub dropped_by_tier: Vec<TierDropCount>,
+    pub lagged: bool,
+}
+
+pub struct TieredBatch {
+    pub facts: Vec<TieredFact>,
+    pub dropped: u64,
+    pub dropped_by_tier: Vec<TierDropCount>,
+    pub lagged: bool,
+}
+
+/// Fixed-capacity circular tap attributing drops per trust tier.
+/// Preserves observed == drained + buffered + dropped at every instant.
+pub struct TieredTap {
+    priv slots: Vec<TieredFact>,
+    priv policy: DropPolicy,
+    priv capacity: u64,
+    priv first: u64,
+    priv count: u64,
+    priv seen: u64,
+    priv drained: u64,
+    priv dropped: u64,
+    priv pending_dropped: u64,
+    priv dropped_by_tier: Vec<TierDropCount>,
+    priv pending_by_tier: Vec<TierDropCount>,
+}
+
+priv fn normalize_tier(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.len == 0 { return DEFAULT_TRUST_TIER.clone() }
+    trimmed.clone()
+}
+
+priv fn add_tier_drop(mut counts: Vec<TierDropCount>, tier: str, delta: u64) {
+    if delta == 0 { return }
+    for i in 0u64..counts.len() {
+        if counts[i].trust_tier == tier {
+            counts[i].count += delta
+            return
+        }
+    }
+    counts.push(TierDropCount { trust_tier: tier.clone(), count: delta })
+}
+
+priv fn sorted_drop_counts(counts: Vec<TierDropCount>) -> Vec<TierDropCount> {
+    let out = counts.clone()
+    out.sort_by_key(|row: TierDropCount| -> str { row.trust_tier.clone() })
+    out
+}
+
+pub fn tiered_tap(capacity: u64, policy: DropPolicy) -> Option<TieredTap> {
+    if capacity == 0 { return .None }
+    .Some(TieredTap {
+        slots: [], policy, capacity, first: 0, count: 0,
+        seen: 0, drained: 0, dropped: 0, pending_dropped: 0,
+        dropped_by_tier: [], pending_by_tier: [],
+    })
+}
+
+pub fn TieredTap.stats(t: TieredTap) -> TieredTapStats {
+    TieredTapStats {
+        capacity: t.capacity,
+        observed: t.seen,
+        drained: t.drained,
+        buffered: t.count,
+        dropped: t.dropped,
+        dropped_since_last_drain: t.pending_dropped,
+        dropped_by_tier: sorted_drop_counts(t.dropped_by_tier),
+        lagged: t.dropped > 0,
+    }
+}
+
+pub fn TieredTap.push(mut t: TieredTap, move fact: TieredFact) {
+    t.seen += 1u64
+    if t.count == t.capacity {
+        t.dropped += 1u64
+        t.pending_dropped += 1u64
+        if t.policy == .Newest {
+            let tier = normalize_tier(fact.trust_tier)
+            add_tier_drop(mut t.dropped_by_tier, tier, 1u64)
+            add_tier_drop(mut t.pending_by_tier, tier, 1u64)
+            return
+        }
+        let evicted_tier = normalize_tier(t.slots[t.first].trust_tier)
+        add_tier_drop(mut t.dropped_by_tier, evicted_tier, 1u64)
+        add_tier_drop(mut t.pending_by_tier, evicted_tier, 1u64)
+        t.first = (t.first + 1u64) % t.capacity
+        t.count -= 1u64
+    }
+    let index = (t.first + t.count) % t.capacity
+    if index == t.slots.len() { t.slots.push(move fact) }
+    else { t.slots[index] = move fact }
+    t.count += 1u64
+}
+
+pub fn TieredTap.drain(mut t: TieredTap, limit: u64) -> TieredBatch {
+    let facts = Vec.new<TieredFact>()
+    while facts.len() < limit && t.count > 0 {
+        facts.push(t.slots[t.first].clone())
+        t.first = (t.first + 1u64) % t.capacity
+        t.drained += 1u64
+        t.count -= 1u64
+    }
+    let dropped = t.pending_dropped
+    let by_tier = sorted_drop_counts(t.pending_by_tier)
+    t.pending_dropped = 0
+    t.pending_by_tier = []
+    TieredBatch { facts, dropped, dropped_by_tier: by_tier, lagged: dropped > 0 }
+}
+
+pub fn TieredTap.drain_all(mut t: TieredTap) -> TieredBatch {
+    let cap = t.count
+    t.drain(cap)
+}
+
+pub fn TieredTap.reset(mut t: TieredTap) {
+    t.slots = []
+    t.first = 0
+    t.count = 0
+    t.seen = 0
+    t.drained = 0
+    t.dropped = 0
+    t.pending_dropped = 0
+    t.dropped_by_tier = []
+    t.pending_by_tier = []
+}
+
+/// Convert a native HostBinding observation event (from bind_observed) into a
+/// zero-payload TieredFact. Returns None if the event fails observation shape checks.
+pub fn tiered_fact_from_observation(
+    event: std.json.Value,
+    trust_tier: str,
+    session: str,
+    code: str,
+    schema_path: str,
+    schema_rule: str,
+) -> Option<TieredFact> {
+    if !valid_observation(event) { return .None }
+    let mode = wire_text(event, "mode")
+    let changes = schema_names(wire_value(event, "changes"))
+    .Some(TieredFact {
+        kind: wire_text(event, "resultKind"),
+        trust_tier: trust_tier.clone(),
+        projection_digest: wire_text(event, "projectionDigest"),
+        binding_digest: wire_text(event, "bindingDigest"),
+        installation_id: wire_text(event, "installationId"),
+        interaction_id: wire_text(event, "interactionId"),
+        mode: mode.clone(),
+        declared_effect_class: declared_effect_class(mode, changes),
+        session: session.clone(),
+        certainty: wire_text(event, "certainty"),
+        code: code.clone(),
+        schema_path: schema_path.clone(),
+        schema_rule: schema_rule.clone(),
+    })
+}
+
+priv struct InteractionBucket {
+    projection_digest: str,
+    installation_id: str,
+    interaction_id: str,
+    mode: str,
+    declared_effect_class: str,
+    total: u64,
+    returned: u64,
+    proposed: u64,
+    declared_errors: u64,
+    denied: u64,
+    faults: u64,
+    unknown_certainty: u64,
+    realization_faults: u64,
+    invalid_input_faults: u64,
+    elapsed_ns_count: u64,
+    elapsed_ns_sum: u64,
+    elapsed_ns_max: u64,
+}
+
+priv struct SchemaIssueBucket {
+    projection_digest: str,
+    interaction_id: str,
+    schema_path: str,
+    rule: str,
+    count: u64,
+}
+
+priv struct SeamMissBucket {
+    projection_digest: str,
+    binding_digest: str,
+    installation_id: str,
+    reason: str,
+    count: u64,
+}
+
+priv struct DenialBucket {
+    projection_digest: str,
+    interaction_id: str,
+    code: str,
+    stage: u64,
+    count: u64,
+}
+
+priv struct DeclaredErrorBucket {
+    projection_digest: str,
+    interaction_id: str,
+    code: str,
+    count: u64,
+}
+
+priv struct RetryThrashBucket {
+    projection_digest: str,
+    interaction_id: str,
+    error_code: str,
+    episodes: u64,
+    max_consecutive: u64,
+    total_repeated_errors: u64,
+}
+
+priv struct TierSessionState {
+    id: str,
+    last_key: str,
+    consecutive: u64,
+    recorded: bool,
+}
+
+priv struct OfferBucket {
+    projection_digest: str,
+    offer_count: u64,
+    interactions: Vec<str>,
+}
+
+priv struct TierOverflow {
+    interactions: u64,
+    schema_issues: u64,
+    seam_misses: u64,
+    denials: u64,
+    declared_errors: u64,
+    retry_thrash: u64,
+    offers: u64,
+}
+
+priv fn TierOverflow.total(o: TierOverflow) -> u64 {
+    o.interactions + o.schema_issues + o.seam_misses + o.denials +
+    o.declared_errors + o.retry_thrash + o.offers
+}
+
+priv struct TierAccumulator {
+    trust_tier: str,
+    observed: u64,
+    dropped: u64,
+    evicted: u64,
+    unknown_certainty_count: u64,
+    realization_fault_count: u64,
+    overflow: TierOverflow,
+    interactions: Vec<InteractionBucket>,
+    schema_issues: Vec<SchemaIssueBucket>,
+    seam_misses: Vec<SeamMissBucket>,
+    denials: Vec<DenialBucket>,
+    declared_errors: Vec<DeclaredErrorBucket>,
+    retry_thrash: Vec<RetryThrashBucket>,
+    sessions: Vec<TierSessionState>,
+    offers: Vec<OfferBucket>,
+}
+
+priv fn empty_tier(trust_tier: str) -> TierAccumulator {
+    TierAccumulator {
+        trust_tier: trust_tier.clone(),
+        observed: 0, dropped: 0, evicted: 0,
+        unknown_certainty_count: 0, realization_fault_count: 0,
+        overflow: TierOverflow {
+            interactions: 0, schema_issues: 0, seam_misses: 0,
+            denials: 0, declared_errors: 0, retry_thrash: 0, offers: 0,
+        },
+        interactions: [], schema_issues: [], seam_misses: [],
+        denials: [], declared_errors: [], retry_thrash: [],
+        sessions: [], offers: [],
+    }
+}
+
+@derive(Copy)
+pub struct AuthorityVerdictCounts {
+    pub unchanged: u64,
+    pub narrowed: u64,
+    pub breaking: u64,
+    pub indeterminate: u64,
+    pub widened: u64,
+    pub footprint_expanded: u64,
+    pub mode_escalated: u64,
+}
+
+priv fn empty_verdicts() -> AuthorityVerdictCounts {
+    AuthorityVerdictCounts {
+        unchanged: 0, narrowed: 0, breaking: 0, indeterminate: 0,
+        widened: 0, footprint_expanded: 0, mode_escalated: 0,
+    }
+}
+
+/// Multi-trust-tier isolated telemetry aggregator.
+/// Each trust tier owns independent bounded maps and LRU session state so
+/// untrusted caller floods cannot evict trusted sessions or overflow trusted buckets.
+pub struct TelemetryAggregator {
+    priv caps: TelemetryCaps,
+    priv retry_threshold: u64,
+    priv fallback_session_to_binding: bool,
+    priv observed: u64,
+    priv dropped: u64,
+    priv unattributed_dropped: u64,
+    priv tier_overflow: u64,
+    priv authority_widening_count: u64,
+    priv contract_churn_count: u64,
+    priv verdicts: AuthorityVerdictCounts,
+    priv tiers: Vec<TierAccumulator>,
+}
+
+pub fn telemetry_aggregator(caps: TelemetryCaps, retry_threshold: u64, fallback_session_to_binding: bool) -> Option<TelemetryAggregator> {
+    if retry_threshold < 2 { return .None }
+    .Some(TelemetryAggregator {
+        caps, retry_threshold, fallback_session_to_binding,
+        observed: 0, dropped: 0, unattributed_dropped: 0, tier_overflow: 0,
+        authority_widening_count: 0, contract_churn_count: 0,
+        verdicts: empty_verdicts(), tiers: [],
+    })
+}
+
+pub fn default_telemetry_aggregator() -> TelemetryAggregator {
+    TelemetryAggregator {
+        caps: default_telemetry_caps(),
+        retry_threshold: DEFAULT_RETRY_THRASH_THRESHOLD,
+        fallback_session_to_binding: true,
+        observed: 0, dropped: 0, unattributed_dropped: 0, tier_overflow: 0,
+        authority_widening_count: 0, contract_churn_count: 0,
+        verdicts: empty_verdicts(), tiers: [],
+    }
+}
+
+pub fn TelemetryAggregator.reset(mut agg: TelemetryAggregator) {
+    agg.observed = 0
+    agg.dropped = 0
+    agg.unattributed_dropped = 0
+    agg.tier_overflow = 0
+    agg.authority_widening_count = 0
+    agg.contract_churn_count = 0
+    agg.verdicts = empty_verdicts()
+    agg.tiers = []
+}
+
+priv fn is_realization_fault_cause(code: str) -> bool {
+    code == "realization-failed" || code == "invalid-realization-outcome" ||
+    code == "request-failed" || code == "admission-failed"
+}
+
+priv fn TelemetryAggregator.ensure_tier(mut agg: TelemetryAggregator, raw_tier: str) -> Option<u64> {
+    let tier = normalize_tier(raw_tier)
+    for i in 0u64..agg.tiers.len() {
+        if agg.tiers[i].trust_tier == tier { return .Some(i) }
+    }
+    if agg.tiers.len() >= agg.caps.max_trust_tiers {
+        agg.tier_overflow += 1u64
+        return .None
+    }
+    let idx = agg.tiers.len()
+    agg.tiers.push(empty_tier(tier))
+    .Some(idx)
+}
+
+priv fn TierAccumulator.record_retry_thrash(
+    mut tier: TierAccumulator,
+    caps: TelemetryCaps,
+    threshold: u64,
+    fallback: bool,
+    fact: TieredFact,
+) {
+    let session = if fact.session != "" { fact.session.clone() }
+        else if fallback && fact.binding_digest != "" { fact.binding_digest.clone() }
+        else { "" }
+    if session == "" || caps.max_sessions_per_tier == 0 { return }
+
+    let state = TierSessionState { id: session.clone(), last_key: "", consecutive: 0, recorded: false }
+    for i in 0u64..tier.sessions.len() {
+        if tier.sessions[i].id == session {
+            state = tier.sessions[i].clone()
+            let _ = (try tier.sessions.remove(i)).ok()
+            break
+        }
+    }
+    if tier.sessions.len() >= caps.max_sessions_per_tier {
+        let _ = (try tier.sessions.remove(0)).ok()
+        tier.evicted += 1u64
+    }
+
+    if fact.kind == "declared-error" {
+        let key_parts: Vec<str> = [fact.binding_digest.clone(), fact.interaction_id.clone(), fact.code.clone()]
+        let key = std.json.encode(key_parts)
+        if state.last_key == key {
+            state.consecutive += 1u64
+        } else {
+            state.last_key = key
+            state.consecutive = 1u64
+            state.recorded = false
+        }
+        if state.consecutive >= threshold {
+            let found = false
+            for i in 0u64..tier.retry_thrash.len() {
+                if tier.retry_thrash[i].projection_digest == fact.projection_digest &&
+                   tier.retry_thrash[i].interaction_id == fact.interaction_id &&
+                   tier.retry_thrash[i].error_code == fact.code {
+                    if !state.recorded {
+                        state.recorded = true
+                        tier.retry_thrash[i].episodes += 1u64
+                        tier.retry_thrash[i].total_repeated_errors += state.consecutive
+                    } else {
+                        tier.retry_thrash[i].total_repeated_errors += 1u64
+                    }
+                    if state.consecutive > tier.retry_thrash[i].max_consecutive {
+                        tier.retry_thrash[i].max_consecutive = state.consecutive
+                    }
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                if tier.retry_thrash.len() >= caps.max_retry_thrash_per_tier {
+                    tier.overflow.retry_thrash += 1u64
+                } else {
+                    state.recorded = true
+                    tier.retry_thrash.push(RetryThrashBucket {
+                        projection_digest: fact.projection_digest.clone(),
+                        interaction_id: fact.interaction_id.clone(),
+                        error_code: fact.code.clone(),
+                        episodes: 1u64,
+                        max_consecutive: state.consecutive,
+                        total_repeated_errors: state.consecutive,
+                    })
+                }
+            }
+        }
+    } else {
+        state.last_key = ""
+        state.consecutive = 0
+        state.recorded = false
+    }
+
+    tier.sessions.push(move state)
+}
+
+priv fn TierAccumulator.ingest_fact(
+    mut tier: TierAccumulator,
+    caps: TelemetryCaps,
+    threshold: u64,
+    fallback: bool,
+    fact: TieredFact,
+) {
+    tier.observed += 1u64
+    if fact.kind == "seam-miss" {
+        let reason = if fact.seam_miss_reason != "" { fact.seam_miss_reason.clone() } else { fact.code.clone() }
+        for i in 0u64..tier.seam_misses.len() {
+            if tier.seam_misses[i].projection_digest == fact.projection_digest &&
+               tier.seam_misses[i].binding_digest == fact.binding_digest &&
+               tier.seam_misses[i].reason == reason {
+                tier.seam_misses[i].count += 1u64
+                return
+            }
+        }
+        if tier.seam_misses.len() >= caps.max_seam_misses_per_tier {
+            tier.overflow.seam_misses += 1u64
+            return
+        }
+        tier.seam_misses.push(SeamMissBucket {
+            projection_digest: fact.projection_digest.clone(),
+            binding_digest: fact.binding_digest.clone(),
+            installation_id: fact.installation_id.clone(),
+            reason,
+            count: 1u64,
+        })
+        return
+    }
+
+    if fact.certainty == "unknown" { tier.unknown_certainty_count += 1u64 }
+
+    let b_idx = Option<u64>.None
+    for i in 0u64..tier.interactions.len() {
+        if tier.interactions[i].projection_digest == fact.projection_digest &&
+           tier.interactions[i].interaction_id == fact.interaction_id {
+            b_idx = .Some(i)
+            break
+        }
+    }
+    if b_idx is .None {
+        if tier.interactions.len() >= caps.max_interactions_per_tier {
+            tier.overflow.interactions += 1u64
+        } else {
+            b_idx = .Some(tier.interactions.len())
+            tier.interactions.push(InteractionBucket {
+                projection_digest: fact.projection_digest.clone(),
+                installation_id: fact.installation_id.clone(),
+                interaction_id: fact.interaction_id.clone(),
+                mode: fact.mode.clone(),
+                declared_effect_class: fact.declared_effect_class.clone(),
+                total: 0, returned: 0, proposed: 0, declared_errors: 0,
+                denied: 0, faults: 0, unknown_certainty: 0, realization_faults: 0,
+                invalid_input_faults: 0, elapsed_ns_count: 0, elapsed_ns_sum: 0, elapsed_ns_max: 0,
+            })
+        }
+    }
+
+    if b_idx is .Some(idx) {
+        tier.interactions[idx].total += 1u64
+        if fact.certainty == "unknown" { tier.interactions[idx].unknown_certainty += 1u64 }
+        if fact.elapsed_ns is .Some(ns) {
+            tier.interactions[idx].elapsed_ns_count += 1u64
+            tier.interactions[idx].elapsed_ns_sum += ns
+            if ns > tier.interactions[idx].elapsed_ns_max { tier.interactions[idx].elapsed_ns_max = ns }
+        }
+    }
+
+    if fact.kind == "returned" {
+        if b_idx is .Some(idx) { tier.interactions[idx].returned += 1u64 }
+    } else if fact.kind == "proposed" {
+        if b_idx is .Some(idx) { tier.interactions[idx].proposed += 1u64 }
+    } else if fact.kind == "declared-error" {
+        if b_idx is .Some(idx) { tier.interactions[idx].declared_errors += 1u64 }
+        let found = false
+        for i in 0u64..tier.declared_errors.len() {
+            if tier.declared_errors[i].projection_digest == fact.projection_digest &&
+               tier.declared_errors[i].interaction_id == fact.interaction_id &&
+               tier.declared_errors[i].code == fact.code {
+                tier.declared_errors[i].count += 1u64
+                found = true
+                break
+            }
+        }
+        if !found {
+            if tier.declared_errors.len() >= caps.max_declared_errors_per_tier {
+                tier.overflow.declared_errors += 1u64
+            } else {
+                tier.declared_errors.push(DeclaredErrorBucket {
+                    projection_digest: fact.projection_digest.clone(),
+                    interaction_id: fact.interaction_id.clone(),
+                    code: fact.code.clone(),
+                    count: 1u64,
+                })
+            }
+        }
+    } else if fact.kind == "denied" {
+        if b_idx is .Some(idx) { tier.interactions[idx].denied += 1u64 }
+        let code = if fact.code != "" { fact.code.clone() } else { "CALL_NOT_ADMITTED" }
+        let found = false
+        for i in 0u64..tier.denials.len() {
+            if tier.denials[i].projection_digest == fact.projection_digest &&
+               tier.denials[i].interaction_id == fact.interaction_id &&
+               tier.denials[i].code == code &&
+               tier.denials[i].stage == fact.denial_stage {
+                tier.denials[i].count += 1u64
+                found = true
+                break
+            }
+        }
+        if !found {
+            if tier.denials.len() >= caps.max_denials_per_tier {
+                tier.overflow.denials += 1u64
+            } else {
+                tier.denials.push(DenialBucket {
+                    projection_digest: fact.projection_digest.clone(),
+                    interaction_id: fact.interaction_id.clone(),
+                    code,
+                    stage: fact.denial_stage,
+                    count: 1u64,
+                })
+            }
+        }
+    } else if fact.kind == "fault" {
+        if b_idx is .Some(idx) { tier.interactions[idx].faults += 1u64 }
+        if is_realization_fault_cause(fact.code) {
+            tier.realization_fault_count += 1u64
+            if b_idx is .Some(idx) { tier.interactions[idx].realization_faults += 1u64 }
+        }
+        if fact.code == "invalid-input" {
+            if b_idx is .Some(idx) { tier.interactions[idx].invalid_input_faults += 1u64 }
+            if fact.schema_path != "" && fact.schema_rule != "" {
+                let found = false
+                for i in 0u64..tier.schema_issues.len() {
+                    if tier.schema_issues[i].projection_digest == fact.projection_digest &&
+                       tier.schema_issues[i].interaction_id == fact.interaction_id &&
+                       tier.schema_issues[i].schema_path == fact.schema_path &&
+                       tier.schema_issues[i].rule == fact.schema_rule {
+                        tier.schema_issues[i].count += 1u64
+                        found = true
+                        break
+                    }
+                }
+                if !found {
+                    if tier.schema_issues.len() >= caps.max_schema_issues_per_tier {
+                        tier.overflow.schema_issues += 1u64
+                    } else {
+                        tier.schema_issues.push(SchemaIssueBucket {
+                            projection_digest: fact.projection_digest.clone(),
+                            interaction_id: fact.interaction_id.clone(),
+                            schema_path: fact.schema_path.clone(),
+                            rule: fact.schema_rule.clone(),
+                            count: 1u64,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    tier.record_retry_thrash(caps, threshold, fallback, fact)
+}
+
+pub fn TelemetryAggregator.ingest(mut agg: TelemetryAggregator, fact: TieredFact) {
+    agg.observed += 1u64
+    let .Some(idx) = agg.ensure_tier(fact.trust_tier) else { return }
+    let tier = agg.tiers[idx].clone()
+    tier.ingest_fact(agg.caps, agg.retry_threshold, agg.fallback_session_to_binding, fact)
+    agg.tiers[idx] = move tier
+}
+
+pub fn TelemetryAggregator.record_dropped(mut agg: TelemetryAggregator, count: u64, trust_tier: Option<str>) {
+    if count == 0 { return }
+    agg.dropped += count
+    if trust_tier is .Some(raw) {
+        if agg.ensure_tier(raw) is .Some(idx) {
+            agg.tiers[idx].dropped += count
+        } else {
+            agg.unattributed_dropped += count
+        }
+    } else {
+        agg.unattributed_dropped += count
+    }
+}
+
+pub fn TelemetryAggregator.ingest_batch(mut agg: TelemetryAggregator, batch: TieredBatch) {
+    let attributed = 0u64
+    for row in batch.dropped_by_tier {
+        if row.count > 0 {
+            agg.record_dropped(row.count, .Some(row.trust_tier.clone()))
+            attributed += row.count
+        }
+    }
+    if batch.dropped > attributed {
+        agg.record_dropped(batch.dropped - attributed, .None)
+    }
+    for fact in batch.facts {
+        agg.ingest(fact)
+    }
+}
+
+pub fn TelemetryAggregator.register_offer(mut agg: TelemetryAggregator, trust_tier: str, projection_digest: str, interaction_ids: Vec<str>) {
+    let .Some(idx) = agg.ensure_tier(trust_tier) else { return }
+    for i in 0u64..agg.tiers[idx].offers.len() {
+        if agg.tiers[idx].offers[i].projection_digest == projection_digest {
+            agg.tiers[idx].offers[i].offer_count += 1u64
+            return
+        }
+    }
+    if agg.tiers[idx].offers.len() >= agg.caps.max_offers_per_tier {
+        agg.tiers[idx].overflow.offers += 1u64
+        return
+    }
+    let unique = Vec.new<str>()
+    for id in interaction_ids {
+        if !unique.contains(id) { unique.push(id.clone()) }
+    }
+    unique.sort()
+    agg.tiers[idx].offers.push(OfferBucket {
+        projection_digest: projection_digest.clone(),
+        offer_count: 1u64,
+        interactions: move unique,
+    })
+}
+
+/// Register a Projection.manifest() or HostBinding.manifest() as a surface offer.
+pub fn TelemetryAggregator.register_manifest_offer(mut agg: TelemetryAggregator, trust_tier: str, manifest: std.json.Value) -> bool {
+    let digest = wire_text(manifest, "projectionDigest")
+    if !valid_digest(digest) { return false }
+    let .List { items } = wire_value(manifest, "interactions") else { return false }
+    let ids = Vec.new<str>()
+    for i in 0u64..items.len() {
+        let id = wire_text(items[i], "interactionId")
+        if id != "" && !ids.contains(id) { ids.push(id) }
+    }
+    agg.register_offer(trust_tier, digest, ids)
+    true
+}
+
+pub fn TelemetryAggregator.record_authority_diff(mut agg: TelemetryAggregator, verdict: str) -> bool {
+    match verdict {
+        "unchanged" => { agg.verdicts.unchanged += 1u64; return true },
+        "narrowed" => { agg.verdicts.narrowed += 1u64; agg.contract_churn_count += 1u64; return true },
+        "breaking" => { agg.verdicts.breaking += 1u64; agg.contract_churn_count += 1u64; return true },
+        "indeterminate" => { agg.verdicts.indeterminate += 1u64; agg.contract_churn_count += 1u64; return true },
+        "widened" => {
+            agg.verdicts.widened += 1u64
+            agg.contract_churn_count += 1u64
+            agg.authority_widening_count += 1u64
+            return true
+        },
+        "footprint-expanded" => {
+            agg.verdicts.footprint_expanded += 1u64
+            agg.contract_churn_count += 1u64
+            agg.authority_widening_count += 1u64
+            return true
+        },
+        "mode-escalated" => {
+            agg.verdicts.mode_escalated += 1u64
+            agg.contract_churn_count += 1u64
+            agg.authority_widening_count += 1u64
+            return true
+        },
+        _ => false,
+    }
+}
+
+pub struct DebtAnalysisOptions {
+    pub include_trust_tiers: Option<Vec<str>> = .None,
+    pub reliability_fault_rate_threshold: f64 = 0.05,
+    pub min_reliability_invocations: u64 = 1,
+    pub min_schema_friction_count: u64 = 3,
+    pub min_unmet_demand_count: u64 = 3,
+    pub min_overbroad_cohort_observations: u64 = 1,
+}
+
+pub fn default_debt_analysis_options() -> DebtAnalysisOptions {
+    DebtAnalysisOptions {}
+}
+
+priv struct RankedFinding {
+    rank: u64,
+    sort_key: str,
+    value: std.json.Value,
+}
+
+priv fn json_f64_value(n: f64) -> std.json.Value {
+    let text: str = ""
+    text.push_f64_shortest_compact(n)
+    .Number { value: std.json.Number { text } }
+}
+
+priv fn verdict_counts_json(v: AuthorityVerdictCounts) -> std.json.Value {
+    let o = std.json.object()
+    o.push("unchanged", host_num(v.unchanged))
+    o.push("narrowed", host_num(v.narrowed))
+    o.push("breaking", host_num(v.breaking))
+    o.push("indeterminate", host_num(v.indeterminate))
+    o.push("widened", host_num(v.widened))
+    o.push("footprint-expanded", host_num(v.footprint_expanded))
+    o.push("mode-escalated", host_num(v.mode_escalated))
+    o.finish()
+}
+
+/// Analyze a multi-trust-tier TelemetryAggregator into a portable version 1
+/// BoundaryDebtReport JSON object matching TypeScript's analyzeBoundaryDebt.
+///
+/// Enforces:
+/// - Trust-tier quarantine ("untrusted-external" excluded by default).
+/// - Lag, eviction, and overflow honesty (withholding narrowing candidates when incomplete).
+/// - Per-tier drop isolation (quarantined drops do not corrupt trusted completeness).
+pub fn analyze_boundary_debt(agg: TelemetryAggregator, options: DebtAnalysisOptions) -> std.json.Value {
+    let ordered = agg.tiers.clone()
+    ordered.sort_by_key(|t: TierAccumulator| -> str { t.trust_tier.clone() })
+
+    let included = Vec.new<TierAccumulator>()
+    let included_names = Vec.new<str>()
+    let excluded_untrusted = 0u64
+    let quarantined_dropped = 0u64
+
+    for tier in ordered {
+        let is_included = if options.include_trust_tiers is .Some(allow) {
+            allow.contains(tier.trust_tier)
+        } else {
+            tier.trust_tier != UNTRUSTED_EXTERNAL_TIER
+        }
+        if is_included {
+            included_names.push(tier.trust_tier.clone())
+            included.push(tier.clone())
+        } else {
+            if tier.trust_tier == UNTRUSTED_EXTERNAL_TIER { excluded_untrusted += tier.observed }
+            quarantined_dropped += tier.dropped
+        }
+    }
+
+    let observed = 0u64
+    let dropped = agg.unattributed_dropped
+    let evicted = 0u64
+    let overflowed = agg.tier_overflow
+    let unknown_certainty = 0u64
+    let realization_faults = 0u64
+
+    for tier in included {
+        observed += tier.observed
+        dropped += tier.dropped
+        evicted += tier.evicted
+        overflowed += tier.overflow.total()
+        unknown_certainty += tier.unknown_certainty_count
+        realization_faults += tier.realization_fault_count
+    }
+
+    let complete = dropped == 0 && evicted == 0 && overflowed == 0
+
+    let ranked = Vec.new<RankedFinding>()
+
+    for tier in included {
+        for b in tier.interactions {
+            if b.total == 0 { continue }
+            let rel_faults = if b.faults >= b.invalid_input_faults { b.faults - b.invalid_input_faults } else { 0u64 }
+            let fault_rate = rel_faults.to_f64() / b.total.to_f64()
+            let triggers = b.unknown_certainty > 0 || b.realization_faults > 0 ||
+                (b.total >= options.min_reliability_invocations && rel_faults > 0 &&
+                 fault_rate >= options.reliability_fault_rate_threshold)
+            if triggers {
+                let o = std.json.object()
+                o.push("kind", host_str("reliability-debt"))
+                o.push("trustTier", host_str(tier.trust_tier))
+                o.push("projectionDigest", host_str(b.projection_digest))
+                o.push("installationId", host_str(b.installation_id))
+                o.push("interactionId", host_str(b.interaction_id))
+                o.push("totalInvocations", host_num(b.total))
+                o.push("faultCount", host_num(rel_faults))
+                o.push("realizationFaultCount", host_num(b.realization_faults))
+                o.push("unknownCertaintyCount", host_num(b.unknown_certainty))
+                o.push("faultRate", json_f64_value(fault_rate))
+                ranked.push(RankedFinding {
+                    rank: 0,
+                    sort_key: "0\u{0}${tier.trust_tier}\u{0}${b.projection_digest}\u{0}${b.interaction_id}",
+                    value: o.finish(),
+                })
+            }
+        }
+
+        for issue in tier.schema_issues {
+            if issue.count < options.min_schema_friction_count { continue }
+            let o = std.json.object()
+            o.push("kind", host_str("schema-friction"))
+            o.push("trustTier", host_str(tier.trust_tier))
+            o.push("projectionDigest", host_str(issue.projection_digest))
+            o.push("interactionId", host_str(issue.interaction_id))
+            o.push("schemaPath", host_str(issue.schema_path))
+            o.push("rule", host_str(issue.rule))
+            o.push("count", host_num(issue.count))
+            ranked.push(RankedFinding {
+                rank: 1,
+                sort_key: "1\u{0}${tier.trust_tier}\u{0}${issue.projection_digest}\u{0}${issue.interaction_id}\u{0}${issue.schema_path}\u{0}${issue.rule}",
+                value: o.finish(),
+            })
+        }
+
+        for thrash in tier.retry_thrash {
+            if thrash.episodes == 0 { continue }
+            let o = std.json.object()
+            o.push("kind", host_str("retry-thrash"))
+            o.push("trustTier", host_str(tier.trust_tier))
+            o.push("projectionDigest", host_str(thrash.projection_digest))
+            o.push("interactionId", host_str(thrash.interaction_id))
+            o.push("errorCode", host_str(thrash.error_code))
+            o.push("episodes", host_num(thrash.episodes))
+            o.push("maxConsecutive", host_num(thrash.max_consecutive))
+            o.push("totalRepeatedErrors", host_num(thrash.total_repeated_errors))
+            ranked.push(RankedFinding {
+                rank: 2,
+                sort_key: "2\u{0}${tier.trust_tier}\u{0}${thrash.projection_digest}\u{0}${thrash.interaction_id}\u{0}${thrash.error_code}",
+                value: o.finish(),
+            })
+        }
+
+        for miss in tier.seam_misses {
+            if miss.count < options.min_unmet_demand_count { continue }
+            let o = std.json.object()
+            o.push("kind", host_str("unmet-demand"))
+            o.push("trustTier", host_str(tier.trust_tier))
+            o.push("projectionDigest", host_str(miss.projection_digest))
+            o.push("source", host_str("seam-miss"))
+            o.push("reason", host_str(miss.reason))
+            o.push("bindingDigest", host_str(miss.binding_digest))
+            o.push("count", host_num(miss.count))
+            ranked.push(RankedFinding {
+                rank: 3,
+                sort_key: "3\u{0}${tier.trust_tier}\u{0}${miss.projection_digest}\u{0}seam-miss\u{0}\u{0}${miss.reason}",
+                value: o.finish(),
+            })
+        }
+
+        for denial in tier.denials {
+            if denial.count < options.min_unmet_demand_count { continue }
+            let o = std.json.object()
+            o.push("kind", host_str("unmet-demand"))
+            o.push("trustTier", host_str(tier.trust_tier))
+            o.push("projectionDigest", host_str(denial.projection_digest))
+            o.push("source", host_str("denied"))
+            o.push("reason", host_str(denial.code))
+            o.push("interactionId", host_str(denial.interaction_id))
+            o.push("count", host_num(denial.count))
+            ranked.push(RankedFinding {
+                rank: 3,
+                sort_key: "3\u{0}${tier.trust_tier}\u{0}${denial.projection_digest}\u{0}denied\u{0}${denial.interaction_id}\u{0}${denial.code}",
+                value: o.finish(),
+            })
+        }
+
+        for offer in tier.offers {
+            let unused = Vec.new<str>()
+            for id in offer.interactions {
+                let seen = false
+                for b in tier.interactions {
+                    if b.total > 0 && b.projection_digest == offer.projection_digest && b.interaction_id == id {
+                        seen = true
+                        break
+                    }
+                }
+                if !seen { unused.push(id.clone()) }
+            }
+            if unused.len() == 0 { continue }
+            if complete && observed < options.min_overbroad_cohort_observations { continue }
+            if !complete && observed == 0 && dropped == 0 && evicted == 0 && overflowed == 0 { continue }
+            unused.sort()
+            let observed_count = offer.interactions.len() - unused.len()
+            let o = std.json.object()
+            o.push("kind", host_str("overbroad-projection"))
+            o.push("trustTier", host_str(tier.trust_tier))
+            o.push("projectionDigest", host_str(offer.projection_digest))
+            if complete {
+                o.push("disposition", host_str("candidate-narrowing"))
+            } else {
+                o.push("disposition", host_str("indeterminate-under-lag"))
+            }
+            o.push("offeredCount", host_num(offer.interactions.len()))
+            o.push("observedCount", host_num(observed_count))
+            o.push("unusedCount", host_num(unused.len()))
+            if complete {
+                o.push("narrowingCandidates", artifact_strings(unused))
+            }
+            ranked.push(RankedFinding {
+                rank: 4,
+                sort_key: "4\u{0}${tier.trust_tier}\u{0}${offer.projection_digest}",
+                value: o.finish(),
+            })
+        }
+    }
+
+    ranked.sort_by_key(|f: RankedFinding| -> str { f.sort_key.clone() })
+    let findings = std.buf.new<std.json.Value>()
+    for f in ranked { findings.push(f.value.clone()) }
+
+    let comp = std.json.object()
+    comp.push("complete", .Bool { value: complete })
+    comp.push("observed", host_num(observed))
+    comp.push("dropped", host_num(dropped))
+    if quarantined_dropped > 0 { comp.push("quarantinedDropped", host_num(quarantined_dropped)) }
+    comp.push("evicted", host_num(evicted))
+    comp.push("overflowed", host_num(overflowed))
+    comp.push("includedTrustTiers", artifact_strings(included_names))
+    comp.push("excludedUntrustedCount", host_num(excluded_untrusted))
+
+    let guard = std.json.object()
+    guard.push("unknownCertaintyCount", host_num(unknown_certainty))
+    guard.push("realizationFaultCount", host_num(realization_faults))
+    guard.push("authorityWideningCount", host_num(agg.authority_widening_count))
+    guard.push("contractChurnCount", host_num(agg.contract_churn_count))
+    guard.push("authorityByVerdict", verdict_counts_json(agg.verdicts))
+
+    let report = std.json.object()
+    report.push("version", host_num(TELEMETRY_SCHEMA_VERSION))
+    report.push("completeness", comp.finish())
+    report.push("guardrails", guard.finish())
+    report.push("findings", .List { items: findings })
+    report.finish()
+}
+
+/// Validate a portable version 1 BoundaryDebtReport JSON object.
+pub fn valid_debt_report(report: std.json.Value) -> bool {
+    if !report.is_object() { return false }
+    if wire_value(report, "version").as_i64() != .Some(1) { return false }
+    let comp = wire_value(report, "completeness")
+    let guard = wire_value(report, "guardrails")
+    let .List { items: findings } = wire_value(report, "findings") else { return false }
+    if !comp.is_object() || !guard.is_object() { return false }
+    if !wire_value(comp, "complete").is_bool() { return false }
+    for key in ["observed", "dropped", "evicted", "overflowed", "excludedUntrustedCount"] {
+        let .Some(n) = wire_value(comp, key).as_i64() else { return false }
+        if n < 0 { return false }
+    }
+    if wire_has(comp, "quarantinedDropped") {
+        let .Some(q) = wire_value(comp, "quarantinedDropped").as_i64() else { return false }
+        if q < 0 { return false }
+    }
+    let .List { items: tiers } = wire_value(comp, "includedTrustTiers") else { return false }
+    for i in 0u64..tiers.len() { if !tiers[i].is_str() { return false } }
+    for key in ["unknownCertaintyCount", "realizationFaultCount", "authorityWideningCount", "contractChurnCount"] {
+        let .Some(n) = wire_value(guard, key).as_i64() else { return false }
+        if n < 0 { return false }
+    }
+    let valid_kinds: Vec<str> = [
+        "reliability-debt", "schema-friction", "retry-thrash", "unmet-demand", "overbroad-projection",
+    ]
+    for i in 0u64..findings.len() {
+        if !findings[i].is_object() || !valid_kinds.contains(wire_text(findings[i], "kind")) { return false }
+    }
+    true
+}

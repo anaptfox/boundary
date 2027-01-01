@@ -4,7 +4,7 @@ test "admission checks every branch, literal and object key before accepting" {
     let value = parse_identity_json(r#"{"id":2}"#)?
     for raw in [r#"{"anyOf":[{},{"unknown":0}]}"#, r#"{"type":"object","type":"object"}"#,
                 r#"{"properties":{"id":{"enum":[2,2.0]}}}"#, r#"{"minimum":1e400}"#,
-                r#"{"type":"object","not":{"pattern":"(?=a)"}}"#, r#"{"pattern":"[z-a]"}"#] {
+                r#"{"type":"object","not":{"pattern":"(?=a"}}"#, r#"{"pattern":"[z-a]"}"#] {
         let schema = parse_identity_json(raw)?
         assert !valid_schema(schema)
         assert !accepts_value(schema, value)
@@ -22,6 +22,9 @@ test "patterns handle overlapping repetitions, anchors and scalar lengths" {
     assert accepts_value(s, .Str { value: "Ab_5x" })
     assert !accepts_value(s, .Str { value: "éAb_5x" })
     assert !accepts_value(s, .Str { value: "Ab_5xx" })
+    let ahead = parse_identity_json(r#"{"pattern":"(?=a)"}"#)?
+    assert valid_schema(ahead) && accepts_value(ahead, .Str { value: "ba" })
+    assert !accepts_value(ahead, .Str { value: "bb" })
     let search = parse_identity_json(r#"{"pattern":"ab+c","maxLength":5}"#)?
     assert accepts_value(search, .Str { value: "🌱abc!" })
     assert !accepts_value(search, .Str { value: "🌱abbc!" })

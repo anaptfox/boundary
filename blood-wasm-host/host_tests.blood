@@ -1,0 +1,14 @@
+namespace boundary_wasm_host
+
+test "valid_limits rejects zero bounds and accepts defaults" {
+    assert valid_limits(ResourceLimits {})
+    assert !valid_limits(ResourceLimits { startup_fuel: 0 })
+    assert !valid_limits(ResourceLimits { call_fuel: 0 })
+    assert !valid_limits(ResourceLimits { memory_bytes: 0 })
+    assert !valid_limits(ResourceLimits { memories: 0 })
+    assert !valid_limits(ResourceLimits { tables: 0 })
+    assert !valid_limits(ResourceLimits { instances: 0 })
+    assert !valid_limits(ResourceLimits { table_elements: 0 })
+    assert !valid_limits(ResourceLimits { ipc_timeout_ms: 0 })
+    assert !valid_limits(ResourceLimits { max_frame_bytes: 512 })
+}

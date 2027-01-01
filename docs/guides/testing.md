@@ -28,14 +28,15 @@ names and run the same tier:
 | L5 | `just e2e` | Native Blood and its cross-language process tests, the WebAssembly guest matrix (Zig, Rust, JavaScript, Python, Go); native Next, Worker, Durable Object, Vite, and Electron smokes; Harness Electron ports; Bun packed consumers; the persistent-bot and native WebSocket room workflows; and the in-process Todo fixture |
 
 For [Blood](./blood.md), `just blood-check` checks, lints and tests the
-native workspace with Blood 0.0.19 alone. `just test-blood` adds both deploy
+native workspace with Blood 0.0.28 alone. `just test-blood` adds both deploy
 examples, the three-language caller and host matrix, native loopback HTTP,
-Unix Bus, MCP stdio, persistent grants, Control recovery and evidence.
+Unix Bus, MCP stdio and HTTP, persistent grants, Control recovery and evidence.
 It runs at L5. The separate `just test-blood-conformance` needs the pinned
 Blood source for the regex and verification packages. Run `just blood-ci`
-to include these checks, real Wasm components, an import-free Wasm guest
-and the packed typed consumer. The latter uses Blood 0.0.28 through
-`BLOOD_TYPED_BIN` or its default toolchain directory. L1 checks the guide's
+to include these checks, native filesystem crash recovery, behavioral comparisons,
+Wasmtime components, an import-free Wasm guest and the packed typed consumer.
+Use the same 0.0.28 compiler and source checkout for every step.
+`BLOOD_TYPED_BIN` overrides the typed compiler for compatibility runs. L1 checks the guide's
 Blood snippet against the executable example and typechecks the TypeScript
 drivers. L2 checks the generated caller for drift. Neither requires Blood.
 

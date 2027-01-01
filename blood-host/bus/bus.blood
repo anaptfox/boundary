@@ -1,0 +1,371 @@
+namespace boundary_bus
+
+// Optional Unix-socket Bus host. Possession is proved by fetching the
+// manifest named on the Reach record. The core registry stays in boundary.
+
+@derive(Copy)
+pub struct BusLimits {
+    pub max_connections: u64,
+    pub line_bytes: u64,
+    pub idle_timeout_ns: u64,
+    pub proof_timeout_ns: u64,
+    pub poll_timeout_ns: u64,
+    pub backlog: i32,
+}
+
+@derive(Copy)
+pub enum LimitError { InvalidLimits }
+pub enum BindError { PathTooLong, AlreadyBound, Io { error: std.sys.IoError } }
+
+pub fn default_limits() -> BusLimits {
+    BusLimits {
+        max_connections: 32u64,
+        line_bytes: 65536u64,
+        idle_timeout_ns: 30000000000u64,
+        proof_timeout_ns: 1000000000u64,
+        poll_timeout_ns: 50000000u64,
+        backlog: 16,
+    }
+}
+
+pub fn checked_limits(limits: BusLimits) -> BusLimits fails { LimitError } {
+    if limits.max_connections == 0u64 || limits.max_connections > 256u64 { fail LimitError.InvalidLimits }
+    if limits.line_bytes < 32u64 || limits.line_bytes > 65536u64 { fail LimitError.InvalidLimits }
+    if limits.idle_timeout_ns < 1000000u64 || limits.proof_timeout_ns < 1000000u64 { fail LimitError.InvalidLimits }
+    if limits.poll_timeout_ns == 0u64 || limits.backlog <= 0 { fail LimitError.InvalidLimits }
+    limits
+}
+
+linear struct Peer {
+    fd: std.os.Fd,
+    owner: u64,
+    pending: std.bytes.Bytes,
+    overflow: bool,
+    active_ns: u64,
+}
+
+priv fn expired(started_ns: u64, timeout_ns: u64) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    now >= started_ns && now - started_ns >= timeout_ns
+}
+
+priv fn would_block(err: std.sys.IoError) -> bool { err.kind is .WouldBlock }
+
+priv fn accept_retry(err: std.sys.IoError) -> bool {
+    match err.kind {
+        // A peer that connects and closes before accept can surface Invalid
+        // once; the listener itself is still usable.
+        .WouldBlock | .Invalid => true,
+        .Other { code } => code == std.os.EINTR || code == std.os.ECONNABORTED || code == std.os.ECONNRESET,
+        _ => false,
+    }
+}
+
+priv fn send_all(fd: std.os.Fd, bytes: [u8], started_ns: u64, timeout_ns: u64)
+    needs { std.sys.Net, std.sys.Clock } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(bytes)
+    let sent = 0u64
+    while sent < buf.len() {
+        if expired(started_ns, timeout_ns) { return }
+        match (try std.sys.Net.send_from(fd, buf, sent)) {
+            .Ok(n) => {
+                if n == 0u64 { std.sys.Clock.sleep(std.time.millis(1)) }
+                else { sent += n }
+            },
+            .Err(err) => {
+                if would_block(err) { std.sys.Clock.sleep(std.time.millis(1)) }
+                else { return }
+            },
+        }
+    }
+}
+
+priv fn close_peer(move peer: Peer) needs { std.sys.Net } {
+    let Peer { fd, .. } = move peer
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn drain_peers(move peers: Vec<Peer>) needs { std.sys.Net } {
+    Vec.drain_with<Peer>(move peers, |move p: Peer| { close_peer(move p) })
+}
+
+priv fn stopped(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    match (try std.sys.Signals.try_recv(watcher)) {
+        .Ok(sig) => sig is .Some(_),
+        .Err(_) => true,
+    }
+}
+
+pub linear struct Listener {
+    priv fd: std.os.Fd,
+    priv path: str,
+    priv identity: std.sys.FileId,
+}
+
+// Blood v0.0.28 std/os/unix_tests.blood:436-464 preserves ordinary files
+// and symlinks on bind failure. Fs.lstat returns the entry itself on POSIX.
+priv fn socket_identity(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let .Some(st) = (try std.sys.Fs.lstat(path)).ok() else { return .None }
+    if (st.mode & 0o170000u16) != 0o140000u16 { return .None }
+    st.file_id()
+}
+
+priv fn refused(path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
+    match (try std.sys.Unix.connect(path)) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            false
+        },
+        .Err(err) => err.kind == std.sys.io_of(std.os.ECONNREFUSED, path).kind,
+    }
+}
+
+/// Use a private directory controlled by the host. Reclaim only a refused
+/// socket that still names the same filesystem entry after probing.
+pub fn bind(path: str, limits: BusLimits) -> Listener
+    needs { std.sys.Unix, std.sys.Net, std.sys.Fs } fails { BindError, LimitError } {
+    let limits = checked_limits(limits)?
+    if path.len == 0u64 || path.len > std.os.UNIX_PATH_MAX { fail BindError.PathTooLong }
+    let parent = try { std.path.parent(path)? } catch { std.NotFound {} => "" }
+    if parent != "" && parent != "/" {
+        if !(std.sys.Fs.exists(parent) ?? false) {
+            try { std.sys.Fs.create_dir_mode(parent, 448u32)? } catch {
+                err => fail BindError.Io { error: err },
+            }
+        }
+    }
+    let fd = try { std.sys.Unix.listen(path, limits.backlog)? } catch {
+        err => {
+            let .Some(old) = socket_identity(path) else { fail BindError.Io { error: err } }
+            if !refused(path) || socket_identity(path) != .Some(old) { fail BindError.AlreadyBound }
+            try { std.sys.Fs.remove(path)? } catch { e => fail BindError.Io { error: e } }
+            try { std.sys.Unix.listen(path, limits.backlog)? } catch {
+                retry => fail BindError.Io { error: retry },
+            }
+        },
+    }
+    let .Some(identity) = socket_identity(path) else {
+        std.sys.Net.close_quiet(move fd)
+        fail BindError.AlreadyBound
+    }
+    let listener = Listener { fd: move fd, path: path.clone(), identity }
+    try { std.sys.Net.set_nonblocking(listener.fd, true)? } catch {
+        err => {
+            unbind(move listener)
+            fail BindError.Io { error: err }
+        },
+    }
+    listener
+}
+
+pub fn unbind(move listener: Listener) needs { std.sys.Net, std.sys.Fs } {
+    let Listener { fd, path, identity } = move listener
+    if socket_identity(path) == .Some(identity) { let _ = try std.sys.Fs.remove(path) }
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn parse_http_url(url: str) -> Option<(str, u16, str)> {
+    if !url.starts_with("http://") { return .None }
+    let rest = url[7u64..url.len]
+    let slash = rest.find("/") ?? { return .None }
+    let hostport = rest[0..slash]
+    let base = rest[slash..rest.len]
+    if base.ends_with("/") || !base.starts_with("/") { return .None }
+    let host = hostport.clone()
+    let port = 80u16
+    if hostport.contains(":") {
+        let pair = hostport.split_once(":") ?? { return .None }
+        host = pair.before.clone()
+        let n = std.num.parse_u64(pair.after) ?? { return .None }
+        if n == 0u64 || n > 65535u64 { return .None }
+        port = n.to_u16()
+    }
+    if host != "127.0.0.1" && host != "localhost" { return .None }
+    .Some((host, port, base.clone()))
+}
+
+priv fn fetch_http(fd: std.os.Fd, base: str, started_ns: u64, timeout_ns: u64) -> Option<str>
+    needs { std.sys.Net, std.sys.Clock } {
+    let req = std.bytes.Bytes.new()
+    req.push_str("GET ${base}/manifest HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    send_all(fd, req.view_of(), started_ns, timeout_ns)
+    std.sys.Net.set_nonblocking(fd, true) ?? { return .None }
+    let data = std.bytes.Bytes.new()
+    loop {
+        if expired(started_ns, timeout_ns) || data.len() > 270336u64 { return .None }
+        match (try std.sys.Net.recv_upto(fd, mut data, 8192u64)) {
+            .Ok(n) => {
+                if n == 0u64 {
+                    let .Some(text) = (try std.bytes.to_str(data.view_of())).ok() else { return .None }
+                    let parts = text.split("\r\n\r\n")
+                    if parts.len() != 2u64 || !parts[0].starts_with("HTTP/1.1 200 ") { return .None }
+                    let size = parts[1].len
+                    if !parts[0].concat("\r\n").contains("\r\nContent-Length: ${size}\r\n") { return .None }
+                    return .Some(parts[1].clone())
+                }
+            },
+            .Err(err) => {
+                if !would_block(err) { return .None }
+                std.sys.Clock.sleep(std.time.millis(1))
+            },
+        }
+    }
+}
+
+priv fn prove_unix(path: str, base: str, started_ns: u64, timeout_ns: u64) -> Option<str>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let fd = std.sys.Unix.connect(path) ?? { return .None }
+    defer std.sys.Net.close_quiet(move fd)
+    fetch_http(fd, base, started_ns, timeout_ns)
+}
+
+priv fn prove_tcp(port: u16, base: str, started_ns: u64, timeout_ns: u64) -> Option<str>
+    needs { std.sys.Net, std.sys.Clock } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) ?? { return .None }
+    defer std.sys.Net.close_quiet(move fd)
+    fetch_http(fd, base, started_ns, timeout_ns)
+}
+
+/// Fetch a fresh manifest from a transport on `record`. Never trust the peer.
+pub fn prove(record: std.json.Value, limits: BusLimits) -> Option<boundary.CheckedManifest>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    let .Some(transports) = (try record.get("transports")).ok() else { return .None }
+    let .List { items } = transports else { return .None }
+    for i in 0u64..items.len() {
+        if expired(started, limits.proof_timeout_ns) { return .None }
+        let kind = (try items[i].get("kind")).ok()?.as_str() ?? ""
+        let body: Option<str> = .None
+        if kind == "unix" {
+            let path = (try items[i].get("path")).ok()?.as_str() ?? ""
+            let base = (try items[i].get("base")).ok()?.as_str() ?? ""
+            body = prove_unix(path, base, started, limits.proof_timeout_ns)
+        } else if kind == "http" {
+            let url = (try items[i].get("url")).ok()?.as_str() ?? ""
+            let .Some(parsed) = parse_http_url(url) else { continue }
+            body = prove_tcp(parsed.1, parsed.2, started, limits.proof_timeout_ns)
+        }
+        let .Some(text) = body else { continue }
+        let checked = try { boundary.discover_manifest(record, text)? } catch { _ => { continue } }
+        return .Some(checked)
+    }
+    .None
+}
+
+priv fn answer(mut registry: boundary.BusRegistry, peer: Peer, limits: BusLimits) -> str
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    if peer.overflow { return boundary.bus_error_line("LINE_TOO_LONG") }
+    let .Some(line) = (try std.bytes.to_str(peer.pending.view_of())).ok() else {
+        return boundary.bus_error_line("INVALID_REQUEST")
+    }
+    if std.text.trim(line).len == 0 { return "" }
+    let request = try { boundary.bus_request(line)? } catch {
+        boundary.ReachError.InvalidFrame => { return boundary.bus_error_line("INVALID_REQUEST") },
+        _ => { return boundary.bus_error_line("REGISTER_REFUSED") },
+    }
+    let proof: Option<boundary.CheckedManifest> = .None
+    if request is .Register { record } { proof = prove(record, limits) }
+    registry.reply(peer.owner, request, proof)
+}
+
+priv fn tick(mut registry: boundary.BusRegistry, mut peer: Peer, limits: BusLimits) -> bool
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    if expired(peer.active_ns, limits.idle_timeout_ns) { return false }
+    let chunk = std.bytes.Bytes.new()
+    let n = try { std.sys.Net.recv_upto(peer.fd, mut chunk, 8192u64)? } catch {
+        err => { return would_block(err) },
+    }
+    if n == 0u64 { return false }
+    peer.active_ns = std.sys.Clock.now()
+    for i in 0u64..n {
+        let c = chunk.byte(i)
+        if c == 10u8 {
+            let response = answer(mut registry, peer, limits)
+            if response.len > 0u64 {
+                send_all(peer.fd, response, peer.active_ns, limits.idle_timeout_ns)
+            }
+            peer.pending.clear()
+            peer.overflow = false
+        } else if peer.pending.len() >= limits.line_bytes { peer.overflow = true }
+        else { peer.pending.push_byte(c) }
+    }
+    true
+}
+
+/// Serve until SIGINT or SIGTERM. Disconnect withdraws that owner's records.
+pub fn serve(listener: Listener, limits: BusLimits)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    fails { std.sys.IoError, LimitError } {
+    let limits = checked_limits(limits)?
+    let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer {
+        let _ = try std.sys.Signals.close(move watcher)
+    }
+    let poll = std.sys.Poll.open()?
+    defer {
+        let _ = try std.sys.Poll.close(mut poll)
+    }
+    std.sys.Poll.register_fd(mut poll, listener.fd.borrow(), std.sys.Token { raw: 1u64 },
+        std.sys.Interest.of(.Readable))?
+    let registry = boundary.bus_registry()
+    let peers = Vec.new_linear<Peer>()
+    let ready = Vec.new<std.sys.PollEvent>()
+    let next = 1u64
+    let running = true
+    loop {
+        if !running || stopped(watcher) { break }
+        let _ = try std.sys.Poll.wait(mut poll, mut ready, .Some(limits.poll_timeout_ns))
+        if stopped(watcher) { break }
+        let accepting = true
+        let budget = limits.max_connections
+        while accepting && budget > 0u64 {
+            budget -= 1u64
+            match (try std.sys.Unix.accept(listener.fd)) {
+                .Ok(fd) => {
+                    if peers.len_linear() >= limits.max_connections {
+                        std.sys.Net.close_quiet(move fd)
+                    } else if (try std.sys.Net.set_nonblocking(fd, true)).ok() is .None {
+                        std.sys.Net.close_quiet(move fd)
+                    } else {
+                        peers.push_linear(Peer {
+                            fd: move fd, owner: next, pending: std.bytes.Bytes.new(),
+                            overflow: false, active_ns: std.sys.Clock.now(),
+                        })
+                        next += 1u64
+                    }
+                },
+                .Err(err) => {
+                    accepting = false
+                    if !accept_retry(err) { running = false }
+                },
+            }
+        }
+        if !running { break }
+        let keep = Vec.new_linear<Peer>()
+        while !peers.is_empty_linear() {
+            match (try peers.pop_linear()) {
+                .Ok(peer) => {
+                    if tick(mut registry, mut peer, limits) { keep.push_linear(move peer) }
+                    else {
+                        registry.disconnect(peer.owner)
+                        close_peer(move peer)
+                    }
+                },
+                .Err { .. } => break,
+            }
+        }
+        drain_peers(move peers)
+        peers = move keep
+    }
+    while !peers.is_empty_linear() {
+        match (try peers.pop_linear()) {
+            .Ok(peer) => {
+                registry.disconnect(peer.owner)
+                close_peer(move peer)
+            },
+            .Err { .. } => break,
+        }
+    }
+    drain_peers(move peers)
+}

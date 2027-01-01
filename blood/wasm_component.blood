@@ -227,3 +227,110 @@ pub fn check_guest_component(bytes: [u8], iface: str, provided: Vec<str>) -> std
     }
     try { check_guest_imports(iface, provided, required)? } catch { _ => fail ComponentError.InvalidOffer }
 }
+
+/// Content-addressed SHA-256 digest of immutable Wasm component bytes.
+pub fn component_digest(bytes: [u8]) -> str {
+    let hex = std.enc.hex_32(std.crypto.sha256(bytes))
+    "sha256:${hex}"
+}
+
+/// Content-derived realization id pairing component bytes, WIT world digest,
+/// and instance lifetime ("per-call" or "persistent").
+pub fn realization_id(digest: str, wit_digest: str, persistent: bool) -> str {
+    let buf = std.bytes.Bytes.with_capacity(128)
+    buf.push_str("boundary.wasm-realization/v1")
+    buf.push_byte(0)
+    buf.push_str(digest)
+    buf.push_byte(0)
+    buf.push_str(wit_digest)
+    buf.push_byte(0)
+    buf.push_str(if persistent { "persistent" } else { "per-call" })
+    let hex = std.enc.hex_32(std.crypto.sha256(buf.view_of()))
+    "sha256:${hex}"
+}
+
+/// An immutable Wasm component whose exact bytes passed Boundary's import
+/// subset and synchronous string ABI check. Fields are private so only
+/// `admit_guest_component` can construct one; hosts must execute the exact
+/// carried bytes and verify `component_digest` rather than re-reading a path.
+pub struct CheckedComponent {
+    priv bytes: std.bytes.Bytes,
+    priv digest: str,
+    priv authority: str,
+    priv iface: str,
+    priv provided: Vec<str>,
+    priv used: Vec<str>,
+}
+
+/// Result of pre-start admission for a Wasm component binary.
+pub enum ComponentAdmission {
+    Admitted { component: CheckedComponent },
+    Refused { report: std.json.Value },
+}
+
+pub fn CheckedComponent.bytes_copy(c: CheckedComponent) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(c.bytes.len())
+    out.push_bytes(c.bytes.view_of())
+    out
+}
+
+pub fn CheckedComponent.byte_len(c: CheckedComponent) -> u64 { c.bytes.len() }
+pub fn CheckedComponent.component_digest(c: CheckedComponent) -> str { c.digest.clone() }
+pub fn CheckedComponent.authority_digest(c: CheckedComponent) -> str { c.authority.clone() }
+pub fn CheckedComponent.iface(c: CheckedComponent) -> str { c.iface.clone() }
+pub fn CheckedComponent.provided(c: CheckedComponent) -> Vec<str> { c.provided.clone() }
+pub fn CheckedComponent.used(c: CheckedComponent) -> Vec<str> { c.used.clone() }
+pub fn CheckedComponent.verify_integrity(c: CheckedComponent) -> bool {
+    component_digest(c.bytes.view_of()) == c.digest
+}
+
+priv fn normalized_offer_names(provided: Vec<str>) -> Vec<str> fails { ComponentError } {
+    let names = Vec.new<str>()
+    let seen = Vec.new<str>()
+    for source in provided {
+        if seen.contains(source) { continue }
+        let .Some(name) = wit_identifier(source) else { fail ComponentError.InvalidOffer }
+        if names.contains(name) { fail ComponentError.InvalidOffer }
+        seen.push(source.clone())
+        names.push(name.clone())
+    }
+    names.sort()
+    names
+}
+
+priv fn json_string_vec(v: std.json.Value) -> Vec<str> fails { ComponentError } {
+    let .List { items } = v else { fail ComponentError.Malformed }
+    let out = Vec.new<str>()
+    for i in 0u64..items.len() {
+        let .Some(text) = items[i].as_str() else { fail ComponentError.Malformed }
+        out.push(text.clone())
+    }
+    out
+}
+
+/// Copy `bytes` once, check the exact bytes against `iface` and `provided`,
+/// and return either an unforgeable `CheckedComponent` carrying those exact
+/// bytes and their SHA-256 digest, or a pre-start refusal report.
+pub fn admit_guest_component(bytes: [u8], iface: str, provided: Vec<str>) -> ComponentAdmission fails { ComponentError } {
+    let owned = std.bytes.Bytes.with_capacity(bytes.len)
+    owned.push_bytes(bytes)
+    let report = check_guest_component(owned.view_of(), iface, provided)?
+    let status = wire_text(report, "status")
+    if status != "satisfied" {
+        return .Refused { report }
+    }
+    let authority = wire_text(report, "authorityDigest")
+    let used = json_string_vec(wire_value(report, "used"))?
+    let norm_provided = normalized_offer_names(provided)?
+    let digest = component_digest(owned.view_of())
+    .Admitted {
+        component: CheckedComponent {
+            bytes: owned,
+            digest,
+            authority,
+            iface: iface.clone(),
+            provided: norm_provided,
+            used,
+        },
+    }
+}

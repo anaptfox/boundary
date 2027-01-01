@@ -1,0 +1,245 @@
+namespace boundary
+
+priv const MULTI_PIN_A: str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const MULTI_PIN_B: str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+priv const MULTI_PIN_C: str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+priv fn multi_fact(tier: str, id: str, session: str, kind: str, code: str) -> TieredFact {
+    TieredFact {
+        kind: kind.clone(),
+        trust_tier: tier.clone(),
+        projection_digest: MULTI_PIN_A.clone(),
+        binding_digest: MULTI_PIN_B.clone(),
+        installation_id: "inst:multi:v1",
+        interaction_id: id.clone(),
+        session: session.clone(),
+        certainty: if code == "realization-failed" { "unknown" } else { "completed" },
+        code: code.clone(),
+    }
+}
+
+test "tiered tap conserves events and attributes drops per trust tier" {
+    for policy in [DropPolicy.Oldest, DropPolicy.Newest] {
+        let .Some(tap) = tiered_tap(2, policy) else { assert false; return }
+        tap.push(multi_fact("trusted", "doc.read", "s1", "returned", ""))
+        tap.push(multi_fact("trusted", "doc.read", "s2", "returned", ""))
+        tap.push(multi_fact("untrusted-external", "doc.read", "u1", "returned", ""))
+        let stats = tap.stats()
+        assert stats.observed == stats.drained + stats.buffered + stats.dropped
+        assert stats.dropped == 1 && stats.lagged
+        let batch = tap.drain_all()
+        assert batch.dropped == 1 && batch.lagged && batch.facts.len() == 2
+        assert batch.dropped_by_tier.len() == 1
+        if policy == .Newest {
+            assert batch.dropped_by_tier[0].trust_tier == "untrusted-external"
+            assert batch.dropped_by_tier[0].count == 1
+        } else {
+            assert batch.dropped_by_tier[0].trust_tier == "trusted"
+            assert batch.dropped_by_tier[0].count == 1
+        }
+        assert tap.drain_all().dropped == 0
+    }
+}
+
+test "untrusted flood cannot evict trusted sessions, overflow trusted buckets, or break trusted completeness" {
+    let caps = TelemetryCaps {
+        max_trust_tiers: 8,
+        max_interactions_per_tier: 4,
+        max_schema_issues_per_tier: 4,
+        max_seam_misses_per_tier: 4,
+        max_denials_per_tier: 4,
+        max_declared_errors_per_tier: 4,
+        max_retry_thrash_per_tier: 4,
+        max_sessions_per_tier: 2,
+        max_offers_per_tier: 4,
+    }
+    let .Some(agg) = telemetry_aggregator(caps, 3, true) else { assert false; return }
+    agg.register_offer("trusted", MULTI_PIN_A, ["doc.read", "doc.write", "doc.unused"])
+
+    // Trusted session s1 starts a declared-error streak (2 of 3).
+    agg.ingest(multi_fact("trusted", "doc.write", "s1", "declared-error", "CONFLICT"))
+    agg.ingest(multi_fact("trusted", "doc.write", "s1", "declared-error", "CONFLICT"))
+
+    // Flood untrusted-external with distinct sessions, interactions, and attributed drops.
+    let .Some(tap) = tiered_tap(2, .Newest) else { assert false; return }
+    for i in 0u64..15u64 {
+        tap.push(multi_fact("untrusted-external", "evil.op.${i}", "attacker-${i}", "declared-error", "BAD"))
+    }
+    agg.ingest_batch(tap.drain_all())
+    for i in 0u64..10u64 {
+        agg.ingest(multi_fact("untrusted-external", "flood.${i}", "flood-s-${i}", "fault", "realization-failed"))
+    }
+
+    // Trusted session s1 completes its 3rd consecutive declared-error -> retry-thrash MUST fire intact!
+    agg.ingest(multi_fact("trusted", "doc.write", "s1", "declared-error", "CONFLICT"))
+    agg.ingest(multi_fact("trusted", "doc.read", "s2", "returned", ""))
+
+    let report = analyze_boundary_debt(agg, default_debt_analysis_options())
+    assert valid_debt_report(report)
+    let comp = wire_value(report, "completeness")
+    assert wire_value(comp, "complete").as_bool() == .Some(true)
+    assert wire_value(comp, "observed").as_i64() == .Some(4)
+    assert wire_value(comp, "dropped").as_i64() == .Some(0)
+    assert wire_value(comp, "evicted").as_i64() == .Some(0)
+    assert wire_value(comp, "overflowed").as_i64() == .Some(0)
+    assert wire_value(comp, "quarantinedDropped").as_i64() == .Some(13)
+    assert wire_value(comp, "excludedUntrustedCount").as_i64() == .Some(12)
+
+    let guard = wire_value(report, "guardrails")
+    assert wire_value(guard, "unknownCertaintyCount").as_i64() == .Some(0)
+    assert wire_value(guard, "realizationFaultCount").as_i64() == .Some(0)
+
+    let .List { items: findings } = wire_value(report, "findings") else { assert false; return }
+    assert findings.len() == 2
+    assert wire_text(findings[0], "kind") == "retry-thrash"
+    assert wire_text(findings[0], "errorCode") == "CONFLICT"
+    assert wire_value(findings[0], "episodes").as_i64() == .Some(1)
+    assert wire_value(findings[0], "maxConsecutive").as_i64() == .Some(3)
+    assert wire_text(findings[1], "kind") == "overbroad-projection"
+    assert wire_text(findings[1], "disposition") == "candidate-narrowing"
+    assert wire_has(findings[1], "narrowingCandidates")
+
+    // Explicitly including untrusted-external exposes its evictions, overflows, drops, and faults.
+    let all_opts = DebtAnalysisOptions { include_trust_tiers: .Some(["trusted", "untrusted-external"]) }
+    let full = analyze_boundary_debt(agg, all_opts)
+    let full_comp = wire_value(full, "completeness")
+    assert wire_value(full_comp, "complete").as_bool() == .Some(false)
+    assert wire_value(full_comp, "dropped").as_i64() == .Some(13)
+    assert (wire_value(full_comp, "evicted").as_i64() ?? 0) > 0
+    assert (wire_value(full_comp, "overflowed").as_i64() ?? 0) > 0
+}
+
+test "multi-tier aggregator detects all five findings, authority verdicts, and LRU session eviction" {
+    let caps = default_telemetry_caps()
+    caps.max_sessions_per_tier = 2
+    let .Some(agg) = telemetry_aggregator(caps, 3, true) else { assert false; return }
+    agg.register_offer("internal", MULTI_PIN_A, ["doc.read", "doc.write", "doc.unused"])
+
+    assert agg.record_authority_diff("unchanged")
+    assert agg.record_authority_diff("narrowed")
+    assert agg.record_authority_diff("widened")
+    assert agg.record_authority_diff("footprint-expanded")
+    assert agg.record_authority_diff("mode-escalated")
+    assert !agg.record_authority_diff("bogus")
+
+    // Reliability debt (realization fault + unknown certainty)
+    agg.ingest(multi_fact("internal", "doc.write", "s1", "fault", "realization-failed"))
+    // Schema friction (3 invalid-input faults at $.title minLength)
+    for _i in 0u64..3u64 {
+        let f = multi_fact("internal", "doc.write", "s1", "fault", "invalid-input")
+        f.schema_path = "$.title"
+        f.schema_rule = "minLength"
+        agg.ingest(f)
+    }
+    // Retry thrash (4 consecutive declared-errors on s1)
+    for _i in 0u64..4u64 {
+        agg.ingest(multi_fact("internal", "doc.write", "s1", "declared-error", "STALE"))
+    }
+    // Unmet demand: 3 seam misses and 3 denials
+    for _i in 0u64..3u64 {
+        let m = TieredFact {
+            kind: "seam-miss", trust_tier: "internal",
+            projection_digest: MULTI_PIN_A.clone(), binding_digest: MULTI_PIN_C.clone(),
+            installation_id: "inst:multi:v1", seam_miss_reason: "disallowed-mode",
+        }
+        agg.ingest(m)
+        agg.ingest(multi_fact("internal", "doc.read", "s2", "denied", "POLICY_DENIED"))
+    }
+
+    let report = analyze_boundary_debt(agg, default_debt_analysis_options())
+    assert valid_debt_report(report)
+    let guard = wire_value(report, "guardrails")
+    assert wire_value(guard, "unknownCertaintyCount").as_i64() == .Some(1)
+    assert wire_value(guard, "realizationFaultCount").as_i64() == .Some(1)
+    assert wire_value(guard, "authorityWideningCount").as_i64() == .Some(3)
+    assert wire_value(guard, "contractChurnCount").as_i64() == .Some(4)
+    assert wire_value(wire_value(guard, "authorityByVerdict"), "widened").as_i64() == .Some(1)
+
+    let .List { items: findings } = wire_value(report, "findings") else { assert false; return }
+    assert findings.len() == 6
+    assert wire_text(findings[0], "kind") == "reliability-debt"
+    assert wire_text(findings[1], "kind") == "schema-friction"
+    assert wire_text(findings[1], "schemaPath") == "$.title"
+    assert wire_text(findings[2], "kind") == "retry-thrash"
+    assert wire_value(findings[2], "maxConsecutive").as_i64() == .Some(4)
+    assert wire_value(findings[2], "totalRepeatedErrors").as_i64() == .Some(4)
+    assert wire_text(findings[3], "kind") == "unmet-demand"
+    assert wire_text(findings[4], "kind") == "unmet-demand"
+    assert wire_text(findings[5], "kind") == "overbroad-projection"
+    assert wire_text(findings[5], "disposition") == "candidate-narrowing"
+
+    // Touch s1, then add s3 -> evicts LRU s2 -> completeness drops to false and narrowing withheld.
+    agg.ingest(multi_fact("internal", "doc.read", "s1", "returned", ""))
+    agg.ingest(multi_fact("internal", "doc.read", "s3", "returned", ""))
+    let lagged = analyze_boundary_debt(agg, default_debt_analysis_options())
+    assert wire_value(wire_value(lagged, "completeness"), "complete").as_bool() == .Some(false)
+    assert wire_value(wire_value(lagged, "completeness"), "evicted").as_i64() == .Some(1)
+    let .List { items: lagged_findings } = wire_value(lagged, "findings") else { assert false; return }
+    assert wire_text(lagged_findings[5], "disposition") == "indeterminate-under-lag"
+    assert !wire_has(lagged_findings[5], "narrowingCandidates")
+}
+
+priv struct TapContext {
+    tier: str,
+    tap: view std.sync.Mutex<TieredTap>,
+}
+
+priv fn tap_release(move tap: std.sync.Mutex<TieredTap>) {
+    let _ = std.sync.Mutex.into_inner<TieredTap>(move tap)
+}
+
+priv fn tap_allow(_pins: Pins, _input: std.json.Value, _ctx: TapContext) -> bool { true }
+
+priv fn tap_echo(input: std.json.Value, _ctx: TapContext) -> Execution {
+    .Value { value: input.clone() }
+}
+
+priv fn tap_publish(event: std.json.Value, ctx: TapContext) {
+    let tier = ctx.tier.clone()
+    if tiered_fact_from_observation(event, tier, "session:live", "", "", "") is .Some(fact) {
+        ctx.tap.with(|mut ring: TieredTap| { ring.push(move fact) })
+    }
+}
+
+test "multi-tier telemetry ingests observations directly from live HostBinding instances" {
+    let read_c = std.json.Value.parse(r#"{"version":1,"id":"notes.read","inputSchema":{"type":"null"},"outputSchema":{"type":"null"},"reads":["notes"],"changes":[]}"#)?
+    let unused_c = std.json.Value.parse(r#"{"version":1,"id":"notes.delete","inputSchema":{"type":"null"},"outputSchema":{"type":"null"},"reads":["notes"],"changes":["notes"]}"#)?
+    let program = compile_interactions([Definition { contract: read_c, arity: 0 }, Definition { contract: unused_c, arity: 0 }])?
+    let projection = project_interactions(program, [
+        Selection { alias: "read", id: "notes.read", modes: .Direct },
+        Selection { alias: "remove", id: "notes.delete", modes: .Direct },
+    ])?
+    let handlers: Vec<Realization<TapContext>> = [
+        Realization<TapContext> { id: "notes.read", mode: .Direct, realization_id: "notes:read:v1", run: tap_echo },
+        Realization<TapContext> { id: "notes.delete", mode: .Direct, realization_id: "notes:delete:v1", run: tap_echo },
+    ]
+    let inst = install_interactions<TapContext>(program, "notes:live", handlers)?
+    defer inst.close()
+    let binding = bind_observed<TapContext>(projection, inst, tap_allow, tap_publish)?
+    defer binding.close()
+
+    let .Some(inner) = tiered_tap(16, .Newest) else { assert false; return }
+    let tap = std.sync.Mutex.new<TieredTap>(move inner)
+    defer tap_release(move tap)
+
+    let trusted = TapContext { tier: "trusted", tap }
+    let untrusted = TapContext { tier: "untrusted-external", tap }
+    assert binding.call("read", .Null, trusted) is .Returned
+    assert binding.call("remove", .Null, untrusted) is .Returned
+
+    let batch = tap.with(|mut ring: TieredTap| -> TieredBatch { ring.drain_all() })
+    let agg = default_telemetry_aggregator()
+    assert agg.register_manifest_offer("trusted", binding.manifest())
+    agg.ingest_batch(batch)
+
+    let report = analyze_boundary_debt(agg, default_debt_analysis_options())
+    assert valid_debt_report(report)
+    let comp = wire_value(report, "completeness")
+    assert wire_value(comp, "complete").as_bool() == .Some(true)
+    assert wire_value(comp, "observed").as_i64() == .Some(1)
+    assert wire_value(comp, "excludedUntrustedCount").as_i64() == .Some(1)
+    let .List { items: findings } = wire_value(report, "findings") else { assert false; return }
+    assert findings.len() == 1
+    assert wire_text(findings[0], "kind") == "overbroad-projection"
+    assert wire_text(findings[0], "disposition") == "candidate-narrowing"
+}

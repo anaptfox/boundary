@@ -124,13 +124,15 @@ function checkCompatibility() {
   for (const outputSchema of [
     { minItems: 0.5 }, { maxLength: -1 }, { pattern: "a{4,2}" }, { pattern: "a{,3}" },
     { not: { type: "unknown" } }, { anyOf: [{}, { items: true }] },
-    { properties: { id: { multipleOf: 2 } } }, { propertyNames: { pattern: "(?=x)" } },
+    { properties: { id: { multipleOf: 2 } } }, { propertyNames: { pattern: "(?=x" } },
   ]) {
     const invalid = { ...defaults, outputSchema };
     for (const [expected, offered] of [[invalid, invalid], [defaults, invalid], [invalid, defaults]]) {
       assert.equal(run("checked-compat", { expected, offered }), "false", JSON.stringify(outputSchema));
     }
   }
+  const ahead = { ...defaults, outputSchema: { propertyNames: { pattern: "(?=x)" } } };
+  assert.equal(run("checked-compat", { expected: ahead, offered: ahead }), "true");
   const scoped = { ...defaults, reads: ["{input.title}"] };
   assert.equal(run("compat", { expected: defaults, offered: scoped }), "unsupported");
   console.log(

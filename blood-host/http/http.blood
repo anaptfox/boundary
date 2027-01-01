@@ -1,0 +1,373 @@
+namespace boundary_http
+
+// Optional Blood host for version 1 Handoff over HTTP/1.1. The core library
+// stays capability-free; this package owns sockets, deadlines and shutdown.
+// Blood 0.0.19: Net.listen/accept/recv_upto, Poll.wait, Signals.try_recv.
+
+@derive(Copy)
+pub struct HttpLimits {
+    pub head_bytes: u64,
+    pub body_bytes: u64,
+    pub max_connections: u64,
+    pub request_timeout_ns: u64,
+    pub poll_timeout_ns: u64,
+}
+
+@derive(Copy)
+pub enum LimitError { InvalidLimits }
+
+pub fn default_limits() -> HttpLimits {
+    HttpLimits {
+        head_bytes: 8192u64,
+        body_bytes: 65536u64,
+        max_connections: 32u64,
+        request_timeout_ns: 5000000000u64,
+        poll_timeout_ns: 50000000u64,
+    }
+}
+
+pub fn checked_limits(limits: HttpLimits) -> HttpLimits fails { LimitError } {
+    if limits.head_bytes < 64u64 || limits.head_bytes > 65536u64 { fail LimitError.InvalidLimits }
+    if limits.body_bytes == 0u64 || limits.body_bytes > 262144u64 { fail LimitError.InvalidLimits }
+    if limits.max_connections == 0u64 || limits.max_connections > 256u64 { fail LimitError.InvalidLimits }
+    if limits.request_timeout_ns < 1000000u64 || limits.poll_timeout_ns == 0u64 { fail LimitError.InvalidLimits }
+    limits
+}
+
+priv enum Frame { Incomplete, Bad, Timeout, Ready { request: boundary.HttpRequest, authorization: str } }
+
+priv linear struct Peer {
+    fd: std.os.Fd,
+    pending: std.bytes.Bytes,
+    started_ns: u64,
+}
+
+priv fn expired(started_ns: u64, timeout_ns: u64) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    now >= started_ns && now - started_ns >= timeout_ns
+}
+
+priv fn would_block(err: std.sys.IoError) -> bool { err.kind is .WouldBlock }
+
+priv fn accept_retry(err: std.sys.IoError) -> bool {
+    match err.kind {
+        .WouldBlock => true,
+        .Other { code } => code == std.os.EINTR || code == std.os.ECONNABORTED || code == std.os.ECONNRESET,
+        _ => false,
+    }
+}
+
+priv fn send_all(fd: std.os.Fd, bytes: [u8], deadline_ns: u64, timeout_ns: u64)
+    needs { std.sys.Net, std.sys.Clock } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(bytes)
+    let sent = 0u64
+    while sent < buf.len() {
+        if expired(deadline_ns, timeout_ns) { return }
+        match (try std.sys.Net.send_from(fd, buf, sent)) {
+            .Ok(n) => {
+                if n == 0u64 { std.sys.Clock.sleep(std.time.millis(1)) }
+                else { sent += n }
+            },
+            .Err(err) => {
+                if would_block(err) { std.sys.Clock.sleep(std.time.millis(1)) }
+                else { return }
+            },
+        }
+    }
+}
+
+priv fn status_text(status: u64) -> str {
+    match status {
+        200u64 => "OK",
+        202u64 => "Accepted",
+        304u64 => "Not Modified",
+        400u64 => "Bad Request",
+        403u64 => "Forbidden",
+        404u64 => "Not Found",
+        408u64 => "Request Timeout",
+        409u64 => "Conflict",
+        413u64 => "Payload Too Large",
+        422u64 => "Unprocessable Entity",
+        429u64 => "Too Many Requests",
+        _ => "Boundary",
+    }
+}
+
+priv fn write_raw(fd: std.os.Fd, status: u64, body: str, started_ns: u64, limits: HttpLimits)
+    needs { std.sys.Net, std.sys.Clock } {
+    let response = std.bytes.Bytes.new()
+    response.push_str("HTTP/1.1 ${status} ${status_text(status)}\r\nConnection: close\r\n")
+    response.push_str("Content-Length: ${body.len}\r\n\r\n")
+    response.push_str(body)
+    send_all(fd, response.view_of(), started_ns, limits.request_timeout_ns)
+}
+
+priv fn write_frame(fd: std.os.Fd, frame: boundary.HttpFrame, started_ns: u64, limits: HttpLimits)
+    needs { std.sys.Net, std.sys.Clock } {
+    let response = std.bytes.Bytes.new()
+    response.push_str("HTTP/1.1 ${frame.status} ${status_text(frame.status)}\r\nConnection: close\r\n")
+    if frame.etag != "" { response.push_str("ETag: ${frame.etag}\r\n") }
+    if frame.cache_control != "" { response.push_str("Cache-Control: ${frame.cache_control}\r\n") }
+    if frame.status != 304u64 {
+        response.push_str("Content-Type: ${frame.content_type}\r\nContent-Length: ${frame.body.len}\r\n")
+    }
+    response.push_str("\r\n")
+    response.push_str(frame.body)
+    send_all(fd, response.view_of(), started_ns, limits.request_timeout_ns)
+}
+
+priv fn parse_request(bytes: std.bytes.Bytes, limits: HttpLimits) -> Frame {
+    if bytes.len() < 4u64 { return .Incomplete }
+    let end = std.bytes.find(bytes.view_of(), 0u64, bytes.len(), b"\r\n\r\n")
+    if end == bytes.len() {
+        if bytes.len() >= limits.head_bytes { return .Bad }
+        return .Incomplete
+    }
+    if end > limits.head_bytes { return .Bad }
+    let .Some(head) = (try std.bytes.to_str_ascii(bytes.view_of()[0..end])).ok() else { return .Bad }
+    let lines = head.split("\r\n")
+    if lines.len() == 0u64 { return .Bad }
+    let line = lines[0].split(" ")
+    if line.len() != 3u64 || line[2] != "HTTP/1.1" { return .Bad }
+    let length: Option<u64> = .None
+    let etag = ""
+    let authorization: Option<str> = .None
+    let json = false
+    let host = false
+    for i in 1u64..lines.len() {
+        let pair = lines[i].split_once(":") ?? { return .Bad }
+        if pair.before == "" { return .Bad }
+        for c: u32 in pair.before.chars() {
+            if c != '-' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
+                !(c >= '0' && c <= '9') { return .Bad }
+        }
+        if pair.after.contains("\r") || pair.after.contains("\n") { return .Bad }
+        let value = pair.after.trim()
+        match pair.before.lower() {
+            "transfer-encoding" | "expect" => { return .Bad },
+            "host" => {
+                if host || value == "" { return .Bad }
+                host = true
+            },
+            "content-length" => {
+                if length is .Some(_) || value == "" { return .Bad }
+                for c: u32 in value.chars() { if c < '0' || c > '9' { return .Bad } }
+                let size = std.num.parse_u64(value) ?? { return .Bad }
+                if size > limits.body_bytes { return .Bad }
+                length = .Some(size)
+            },
+            "content-type" => {
+                if json || value.lower() != "application/json" { return .Bad }
+                json = true
+            },
+            "authorization" => {
+                if authorization is .Some(_) || value == "" { return .Bad }
+                authorization = .Some(value.clone())
+            },
+            "if-none-match" => { etag = value.clone() },
+            _ => {},
+        }
+    }
+    if !host || (line[0] == "POST" && (!json || length is .None)) { return .Bad }
+    let size = length ?? 0u64
+    if line[0] != "POST" && size != 0u64 { return .Bad }
+    let start = end + 4u64
+    let total = start + size
+    if bytes.len() < total { return .Incomplete }
+    if bytes.len() > total { return .Bad }
+    let .Some(body) = (try bytes.to_str_range(start, total)).ok() else { return .Bad }
+    .Ready { request: boundary.HttpRequest {
+        method: line[0].clone(), path: line[1].clone(), if_none_match: etag, body,
+    }, authorization: authorization ?? "" }
+}
+
+priv fn close_peer(move peer: Peer) needs { std.sys.Net } {
+    let Peer { fd, .. } = move peer
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn drain_peers(move peers: Vec<Peer>) needs { std.sys.Net } {
+    Vec.drain_with<Peer>(move peers, |move p: Peer| { close_peer(move p) })
+}
+
+priv fn stopped(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    match (try std.sys.Signals.try_recv(watcher)) {
+        .Ok(sig) => sig is .Some(_),
+        .Err(_) => true,
+    }
+}
+
+/// Bind a loopback listener. Port `0` asks the kernel for an ephemeral port.
+pub fn listen(port: u16, limits: HttpLimits) -> std.os.Fd
+    needs { std.sys.Net } fails { std.sys.IoError, LimitError } {
+    let _ = checked_limits(limits)?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port),
+        std.sys.ListenOptions { backlog: 16 })?
+    try { std.sys.Net.set_nonblocking(listener, true)? } catch {
+        err => {
+            std.sys.Net.close_quiet(move listener)
+            fail err
+        },
+    }
+    listener
+}
+
+pub fn local_port(listener: std.os.Fd) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.local_port(listener)?
+}
+
+/// Serve until SIGINT or SIGTERM. Each connection carries one request.
+/// Incomplete or idle peers are closed at `request_timeout_ns`. Extra
+/// connections past `max_connections` are accepted and closed.
+pub fn serve<C>(listener: std.os.Fd, binding: boundary.HostBinding<C>, base: str,
+    actor: fn() -> C, context: fn(boundary.CheckedInvocation, C) -> Option<C>, limits: HttpLimits)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    fails { std.sys.IoError, LimitError } {
+    let config = Handoff<C> { base: base.clone(), actor, context }
+    let state = false
+    serve_loop<boundary.HostBinding<C>, Handoff<C>, bool>(listener, binding, config, mut state,
+        handoff_frame<C>, handoff_idle<C>, limits)?
+}
+
+priv struct Handoff<C> {
+    base: str,
+    actor: fn() -> C,
+    context: fn(boundary.CheckedInvocation, C) -> Option<C>,
+}
+
+priv fn handoff_frame<C>(binding: boundary.HostBinding<C>, config: Handoff<C>, mut _state: bool,
+    move request: boundary.HttpRequest, move _authorization: str) -> boundary.HttpFrame {
+    let actor = config.actor
+    let resolver = boundary.HttpContext<C> { resolve: config.context }
+    boundary.serve_http_with<C>(binding, config.base, request, actor(), resolver)
+}
+
+priv fn handoff_idle<C>(_binding: boundary.HostBinding<C>, _config: Handoff<C>, mut _state: bool, _now: u64, move _stamp: str) {}
+
+priv fn serve_loop<R: ?Discard, A, S: std.Storable>(listener: std.os.Fd, resource: R, config: A, mut state: S,
+    handle: fn(R, A, mut S, move boundary.HttpRequest, move str) -> boundary.HttpFrame,
+    idle: fn(R, A, mut S, u64, move str) -> (), limits: HttpLimits)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    fails { std.sys.IoError, LimitError } {
+    let limits = checked_limits(limits)?
+    let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer {
+        let _ = try std.sys.Signals.close(move watcher)
+    }
+    let poll = std.sys.Poll.open()?
+    defer {
+        let _ = try std.sys.Poll.close(mut poll)
+    }
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1u64 },
+        std.sys.Interest.of(.Readable))?
+    let peers = Vec.new_linear<Peer>()
+    let ready = Vec.new<std.sys.PollEvent>()
+    let running = true
+    loop {
+        if !running || stopped(watcher) { break }
+        let _ = try std.sys.Poll.wait(mut poll, mut ready, .Some(limits.poll_timeout_ns))
+        if stopped(watcher) { break }
+
+        idle(resource, config, mut state, std.sys.Clock.now() / 1000000u64, std.time.format_rfc3339(std.sys.Clock.wall()))
+        let accepting = true
+        let budget = limits.max_connections
+        while accepting && budget > 0u64 {
+            budget -= 1u64
+            match (try std.sys.Net.accept_nonblocking(listener)) {
+                .Ok(client) => {
+                    if peers.len_linear() >= limits.max_connections {
+                        std.sys.Net.close_quiet(move client)
+                    } else if (try std.sys.Net.set_nonblocking(client, true)).ok() is .None {
+                        std.sys.Net.close_quiet(move client)
+                    } else {
+                        let raw = client.borrow().raw_fd()
+                        let registered = (try std.sys.Poll.register_fd(mut poll, client.borrow(),
+                            std.sys.Token { raw: raw.to_u64() + 2u64 },
+                            std.sys.Interest.of(.Readable))).ok() is .Some(_)
+                        if registered {
+                            peers.push_linear(Peer {
+                                fd: move client, pending: std.bytes.Bytes.new(),
+                                started_ns: std.sys.Clock.now(),
+                            })
+                        } else { std.sys.Net.close_quiet(move client) }
+                    }
+                },
+                .Err(err) => {
+                    accepting = false
+                    if !accept_retry(err) { running = false }
+                },
+            }
+        }
+        if !running { break }
+
+        let keep = Vec.new_linear<Peer>()
+        while !peers.is_empty_linear() {
+            match (try peers.pop_linear()) {
+                .Ok(peer) => {
+                    match tick(mut poll, move peer, resource, config, mut state, handle, limits) {
+                        .Keep(live) => keep.push_linear(move live),
+                        .Done => {},
+                    }
+                },
+                .Err { .. } => break,
+            }
+        }
+        drain_peers(move peers)
+        peers = move keep
+    }
+    drain_peers(move peers)
+}
+
+priv enum Tick { Keep { peer: Peer }, Done }
+
+priv fn tick<R: ?Discard, A, S: std.Storable>(mut poll: std.sys.Poller, move peer: Peer, resource: R, config: A, mut state: S,
+    handle: fn(R, A, mut S, move boundary.HttpRequest, move str) -> boundary.HttpFrame, limits: HttpLimits) -> Tick
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    if expired(peer.started_ns, limits.request_timeout_ns) {
+        write_raw(peer.fd, 408u64, "", peer.started_ns, limits)
+        let raw = peer.fd.borrow().raw_fd()
+        let _ = try std.sys.Poll.deregister(mut poll, raw)
+        close_peer(move peer)
+        return .Done
+    }
+    let n = try { std.sys.Net.recv_upto(peer.fd, mut peer.pending, 8192u64)? } catch {
+        err => {
+            if would_block(err) { return .Keep(move peer) }
+            let raw = peer.fd.borrow().raw_fd()
+            let _ = try std.sys.Poll.deregister(mut poll, raw)
+            close_peer(move peer)
+            return .Done
+        },
+    }
+    if n == 0u64 {
+        let raw = peer.fd.borrow().raw_fd()
+        let _ = try std.sys.Poll.deregister(mut poll, raw)
+        close_peer(move peer)
+        return .Done
+    }
+    match parse_request(peer.pending, limits) {
+        .Incomplete => .Keep(move peer),
+        .Timeout => {
+            let raw = peer.fd.borrow().raw_fd()
+            let _ = try std.sys.Poll.deregister(mut poll, raw)
+            close_peer(move peer)
+            .Done
+        },
+        .Bad => {
+            write_raw(peer.fd, 400u64, "", peer.started_ns, limits)
+            let raw = peer.fd.borrow().raw_fd()
+            let _ = try std.sys.Poll.deregister(mut poll, raw)
+            close_peer(move peer)
+            .Done
+        },
+        .Ready { request, authorization } => {
+            let frame = handle(resource, config, mut state, move request, move authorization)
+            write_frame(peer.fd, frame, peer.started_ns, limits)
+            let raw = peer.fd.borrow().raw_fd()
+            let _ = try std.sys.Poll.deregister(mut poll, raw)
+            close_peer(move peer)
+            .Done
+        },
+    }
+}

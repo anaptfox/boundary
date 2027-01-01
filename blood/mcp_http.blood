@@ -1,0 +1,30 @@
+namespace boundary
+
+/// Host-parsed MCP HTTP exchange. Authorization stays outside the JSON-RPC body.
+pub struct McpHttpRequest {
+    pub method: str,
+    pub path: str,
+    pub body: str = "",
+    pub authorization: str = "",
+}
+
+priv fn mcp_http_frame(status: u64, body: str) -> HttpFrame {
+    HttpFrame { status, body: body.clone(), content_type: if body == "" { "" } else { "application/json; charset=utf-8" } }
+}
+
+/// Compose the existing HTTP frame type. The host owns sockets, TLS and process lifetime.
+pub fn McpServer.serve_http<C>(mut s: McpServer, h: Harness<C>, actor: C, req: McpHttpRequest) -> HttpFrame {
+    if s.closed { return mcp_http_frame(410, "") }
+    if s.token != "" && req.authorization != "Bearer ${s.token}" { return mcp_http_frame(403, "") }
+    if req.path != "/mcp" { return mcp_http_frame(404, "") }
+    if req.method == "GET" || req.method == "DELETE" { return mcp_http_frame(405, "") }
+    if req.method != "POST" { return mcp_http_frame(405, "") }
+    if req.body == "" { return mcp_http_frame(400, "") }
+    if s.handle(h, actor, req.body) is .Some(response) {
+        if wire_value(wire_value(response, "error"), "code").as_i64() == .Some(-32001) {
+            return mcp_http_frame(403, "")
+        }
+        return mcp_http_frame(200, response.encode())
+    }
+    mcp_http_frame(202, "")
+}

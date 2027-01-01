@@ -1,0 +1,439 @@
+namespace boundary
+
+// Shared native Todo fixture backed by real HostBindings + bind_observed.
+priv struct TodoRow {
+    id: u64,
+    title: str,
+    completed: bool,
+}
+
+priv struct TodoStore {
+    next_id: u64,
+    rows: Vec<TodoRow>,
+    lose_complete: bool,
+}
+
+priv struct TodoActor {
+    allowed: bool,
+    tap: DevToolsTap,
+    store: view std.sync.Mutex<TodoStore>,
+}
+
+priv fn release_todo_store(move store: std.sync.Mutex<TodoStore>) {
+    let _ = std.sync.Mutex.into_inner<TodoStore>(move store)
+}
+
+priv fn todo_row_json(row: TodoRow) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", host_num(row.id))
+    o.push("title", host_str(row.title))
+    o.push("completed", .Bool { value: row.completed })
+    o.finish()
+}
+
+priv fn todo_admit(_pins: Pins, _input: std.json.Value, actor: TodoActor) -> bool { actor.allowed }
+
+priv fn todo_observe(event: std.json.Value, actor: TodoActor) {
+    actor.tap.record_observation(event)
+}
+
+priv fn todo_create_run(input: std.json.Value, actor: TodoActor) -> Execution {
+    let title = wire_text(input, "title")
+    let out = actor.store.with(|mut st: TodoStore| -> std.json.Value {
+        let row = TodoRow { id: st.next_id, title: title.clone(), completed: false }
+        st.next_id += 1u64
+        st.rows.push(row.clone())
+        todo_row_json(row)
+    })
+    .Value { value: out }
+}
+
+priv fn todo_complete_run(input: std.json.Value, actor: TodoActor) -> Execution {
+    let target = (wire_value(input, "id").as_i64() ?? -1)
+    if target < 0 { return .Failed }
+    let id = target.to_u64()
+    let found = actor.store.with(|mut st: TodoStore| -> Option<std.json.Value> {
+        for i in 0u64..st.rows.len() {
+            if st.rows[i].id == id {
+                let updated = TodoRow { id: st.rows[i].id, title: st.rows[i].title.clone(), completed: true }
+                if !st.lose_complete { st.rows[i] = updated.clone() }
+                return .Some(todo_row_json(updated))
+            }
+        }
+        .None
+    })
+    if found is .Some(v) { return .Value { value: v } }
+    .Failed
+}
+
+priv fn todo_list_run(_input: std.json.Value, actor: TodoActor) -> Execution {
+    let out = actor.store.with(|mut st: TodoStore| -> std.json.Value {
+        let items = std.buf.new<std.json.Value>()
+        for r in st.rows { items.push(todo_row_json(r)) }
+        .List { items }
+    })
+    .Value { value: out }
+}
+
+priv fn todo_program() -> Program fails { IdentityError, std.json.Bad } {
+    let create_c = std.json.Value.parse(r#"{
+        "version":1,"id":"todos.create",
+        "inputSchema":{"type":"object","properties":{"title":{"type":"string","minLength":1}},"required":["title"],"additionalProperties":false},
+        "outputSchema":{"type":"object","properties":{"id":{"type":"integer"},"title":{"type":"string"},"completed":{"type":"boolean"}},"required":["id","title","completed"],"additionalProperties":false},
+        "reads":["todos"],"changes":["todos"]
+    }"#)?
+    let complete_c = std.json.Value.parse(r#"{
+        "version":1,"id":"todos.complete",
+        "inputSchema":{"type":"object","properties":{"id":{"type":"integer","minimum":1}},"required":["id"],"additionalProperties":false},
+        "outputSchema":{"type":"object","properties":{"id":{"type":"integer"},"title":{"type":"string"},"completed":{"type":"boolean"}},"required":["id","title","completed"],"additionalProperties":false},
+        "reads":["todos"],"changes":["todos"]
+    }"#)?
+    let list_c = std.json.Value.parse(r#"{
+        "version":1,"id":"todos.list",
+        "inputSchema":{"type":"null"},
+        "outputSchema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"},"title":{"type":"string"},"completed":{"type":"boolean"}},"required":["id","title","completed"],"additionalProperties":false}},
+        "reads":["todos"],"changes":[]
+    }"#)?
+    compile_interactions([
+        Definition { contract: create_c },
+        Definition { contract: complete_c },
+        Definition { contract: list_c, arity: 0 },
+    ])?
+}
+
+priv fn todo_handlers(version: str) -> Vec<Realization<TodoActor>> {
+    [
+        Realization<TodoActor> { id: "todos.create", mode: .Direct, realization_id: "todos:create:${version}", run: todo_create_run },
+        Realization<TodoActor> { id: "todos.complete", mode: .Direct, realization_id: "todos:complete:${version}", run: todo_complete_run },
+        Realization<TodoActor> { id: "todos.list", mode: .Direct, realization_id: "todos:list:${version}", run: todo_list_run },
+    ]
+}
+
+priv fn seeded_store(lose_complete: bool) -> TodoStore {
+    TodoStore {
+        next_id: 3,
+        rows: [
+            TodoRow { id: 1, title: "Secret alpha", completed: false },
+            TodoRow { id: 2, title: "Secret beta", completed: false },
+        ],
+        lose_complete,
+    }
+}
+
+priv fn run_completion_expectation(tap: DevToolsTap, version: str, lose_complete: bool, record_events: bool) -> Option<std.json.Value> {
+    let .Some(program) = (try todo_program()).ok() else { return .None }
+    let .Some(screen_p) = (try project_interactions(program, [
+        Selection { alias: "create", id: "todos.create", modes: .Direct },
+        Selection { alias: "list", id: "todos.list", modes: .Direct },
+    ])).ok() else { return .None }
+    let .Some(agent_p) = (try project_interactions(program, [
+        Selection { alias: "complete", id: "todos.complete", modes: .Direct },
+        Selection { alias: "list", id: "todos.list", modes: .Direct },
+    ])).ok() else { return .None }
+    let handlers = todo_handlers(version)
+    let .Some(inst) = (try install_interactions<TodoActor>(program, "todos:${version}", handlers)).ok() else { return .None }
+    defer inst.close()
+    let store = std.sync.Mutex.new<TodoStore>(seeded_store(lose_complete))
+    defer release_todo_store(move store)
+
+    let screen = if record_events {
+        let .Some(b) = (try bind_observed<TodoActor>(screen_p, inst, todo_admit, todo_observe)).ok() else { return .None }
+        b
+    } else {
+        let .Some(b) = (try bind_projection<TodoActor>(screen_p, inst, todo_admit)).ok() else { return .None }
+        b
+    }
+    defer screen.close()
+    let agent = if record_events {
+        let .Some(b) = (try bind_observed<TodoActor>(agent_p, inst, todo_admit, todo_observe)).ok() else { return .None }
+        b
+    } else {
+        let .Some(b) = (try bind_projection<TodoActor>(agent_p, inst, todo_admit)).ok() else { return .None }
+        b
+    }
+    defer agent.close()
+
+    let _ = tap.register_binding<TodoActor>("screen", screen)
+    let _ = tap.register_binding<TodoActor>("agent", agent)
+    let actor = TodoActor { allowed: true, tap, store }
+
+    let .Some(in_create) = (try std.json.Value.parse(r#"{"title":"Readback probe"}"#)).ok() else { return .None }
+    let .Returned { value: created } = screen.call("create", in_create, actor) else { return .None }
+    let id_val = wire_value(created, "id")
+    let comp_in = std.json.object()
+    comp_in.push("id", id_val.clone())
+    let .Returned { value: completed } = agent.call("complete", comp_in.finish(), actor) else { return .None }
+    let .Returned { value: rows } = screen.call("list", .Null, actor) else { return .None }
+
+    let visible = false
+    if rows is .List { items } {
+        for i in 0u64..items.len() {
+            if json_equal(wire_value(items[i], "id"), id_val) && wire_value(items[i], "completed").as_bool() == .Some(true) {
+                visible = true
+            }
+        }
+    }
+    let out = std.json.object()
+    out.push("acknowledged", .Bool { value: wire_value(completed, "completed").as_bool() == .Some(true) })
+    out.push("sameItem", .Bool { value: json_equal(wire_value(completed, "id"), id_val) })
+    out.push("visible", .Bool { value: visible })
+    .Some(out.finish())
+}
+
+test "devtools observe discovers missing cross-caller readbacks, skips denied writes, and withholds under lag" {
+    let trace = observe(|tap: DevToolsTap| -> bool {
+        let .Some(program) = (try todo_program()).ok() else { return false }
+        let .Some(screen_p) = (try project_interactions(program, [
+            Selection { alias: "create", id: "todos.create", modes: .Direct },
+            Selection { alias: "list", id: "todos.list", modes: .Direct },
+        ])).ok() else { return false }
+        let .Some(agent_p) = (try project_interactions(program, [
+            Selection { alias: "complete", id: "todos.complete", modes: .Direct },
+            Selection { alias: "list", id: "todos.list", modes: .Direct },
+        ])).ok() else { return false }
+        let handlers = todo_handlers("v1")
+        let .Some(inst) = (try install_interactions<TodoActor>(program, "todos:v1", handlers)).ok() else { return false }
+        defer inst.close()
+        let store = std.sync.Mutex.new<TodoStore>(seeded_store(false))
+        defer release_todo_store(move store)
+        let .Some(screen) = (try bind_observed<TodoActor>(screen_p, inst, todo_admit, todo_observe)).ok() else { return false }
+        defer screen.close()
+        let .Some(agent) = (try bind_observed<TodoActor>(agent_p, inst, todo_admit, todo_observe)).ok() else { return false }
+        defer agent.close()
+
+        let _ = tap.register_binding<TodoActor>("screen", screen)
+        let _ = tap.register_binding<TodoActor>("agent", agent)
+        let ok_actor = TodoActor { allowed: true, tap, store }
+        let denied_actor = TodoActor { allowed: false, tap, store }
+
+        let .Some(first_in) = (try std.json.Value.parse(r#"{"title":"Ship Boundary"}"#)).ok() else { return false }
+        let .Some(second_in) = (try std.json.Value.parse(r#"{"title":"Second write"}"#)).ok() else { return false }
+        let .Some(comp_in) = (try std.json.Value.parse(r#"{"id":1}"#)).ok() else { return false }
+        let _ = screen.call("create", first_in, ok_actor)
+        let _ = screen.call("create", second_in, ok_actor)
+        let _ = screen.call("create", second_in, denied_actor)
+        let _ = agent.call("list", .Null, ok_actor)
+        let _ = agent.call("complete", comp_in, ok_actor)
+        true
+    })?
+
+    assert trace.complete && trace.calls.len() == 5
+    assert trace.calls[2].outcome == "denied" && trace.calls[2].certainty == "not-started"
+    // 1st screen.create stopped by 2nd screen.create -> observed=false;
+    // 2nd screen.create followed by agent.list (skipping denied 3rd) -> observed=true;
+    // agent.complete not followed by screen.list -> observed=false.
+    assert trace.readbacks.len() == 3
+    assert !trace.readbacks[0].observed && trace.readbacks[1].observed && !trace.readbacks[2].observed
+    assert trace.readbacks[2].after.caller == "agent" && trace.readbacks[2].after.interaction == "todos.complete"
+    assert trace.readbacks[2].read.caller == "screen" && trace.readbacks[2].read.interaction == "todos.list"
+
+    // Zero payload leakage: secret titles never appear in serialized trace.
+    let encoded = trace.to_json().encode()
+    assert !encoded.contains("Ship Boundary") && !encoded.contains("Secret alpha")
+
+    // Withholds readback suggestions under ring-buffer drop.
+    let lagged = observe_with_capacity(2, |tap: DevToolsTap| -> bool {
+        run_completion_expectation(tap, "v1", false, true) is .Some(_)
+    })?
+    assert !lagged.complete && lagged.readbacks.len() == 0
+    assert wire_value(wire_value(lagged.debt, "completeness"), "dropped").as_i64() == .Some(1)
+}
+
+test "devtools check and compare catch lost-write regressions and refuse broken or uninstrumented baselines" {
+    let expected = std.json.Value.parse(r#"{"acknowledged":true,"sameItem":true,"visible":true}"#)?
+
+    // Uninstrumented check never passes.
+    let uninstrumented = check_behavior("todos.complete", expected, 32, |tap: DevToolsTap| -> Option<std.json.Value> {
+        run_completion_expectation(tap, "v1", false, false)
+    })?
+    assert uninstrumented.verdict == .Inconclusive
+
+    // Healthy baseline vs broken candidate -> regression.
+    let reg = compare_behavior("todos.complete", expected, 32,
+        |tap: DevToolsTap| -> Option<std.json.Value> { run_completion_expectation(tap, "v1", false, true) },
+        |tap: DevToolsTap| -> Option<std.json.Value> { run_completion_expectation(tap, "v2", true, true) },
+    )?
+    assert reg.verdict == .Regression
+    assert reg.before.verdict == .Pass && reg.after.verdict == .Fail
+    assert reg.before.trace.installation_digest != reg.after.trace.installation_digest
+    assert wire_value(reg.after.actual, "visible").as_bool() == .Some(false)
+
+    // Healthy baseline vs healthy candidate -> pass.
+    let pass_cmp = compare_behavior("todos.complete", expected, 32,
+        |tap: DevToolsTap| -> Option<std.json.Value> { run_completion_expectation(tap, "v1", false, true) },
+        |tap: DevToolsTap| -> Option<std.json.Value> { run_completion_expectation(tap, "fixed", false, true) },
+    )?
+    assert pass_cmp.verdict == .Pass
+
+    // Broken baseline vs broken candidate -> inconclusive (never blesses a broken baseline).
+    let broken_cmp = compare_behavior("todos.complete", expected, 32,
+        |tap: DevToolsTap| -> Option<std.json.Value> { run_completion_expectation(tap, "bad1", true, true) },
+        |tap: DevToolsTap| -> Option<std.json.Value> { run_completion_expectation(tap, "bad2", true, true) },
+    )?
+    assert broken_cmp.verdict == .Inconclusive
+}
+
+test "devtools relationships match TypeScript infer, effects, and learning laws" {
+    let first = std.json.Value.parse(r#"{"id":7,"completed":false}"#)?
+    let second = std.json.Value.parse(r#"{"id":42,"completed":false}"#)?
+    let done = std.json.Value.parse(r#"{"id":7,"completed":true}"#)?
+    let other_done = std.json.Value.parse(r#"{"id":42,"completed":true}"#)?
+    let b_arr = std.json.Value.parse(r#"[{"id":7,"completed":false},{"id":42,"completed":false}]"#)?
+    let v_arr = std.json.Value.parse(r#"[{"id":42,"completed":false},{"id":7,"completed":false}]"#)?
+    let b_after = std.json.Value.parse(r#"[{"id":7,"completed":true},{"id":42,"completed":false}]"#)?
+    let v_after = std.json.Value.parse(r#"[{"id":42,"completed":true},{"id":7,"completed":false}]"#)?
+
+    let base = ProbeObservation {
+        input: .Some(std.json.Value.parse(r#"{"id":7}"#)?),
+        before: b_arr.clone(), reply: done.clone(), after: b_after.clone(),
+    }
+    let variant = ProbeObservation {
+        input: .Some(std.json.Value.parse(r#"{"id":42}"#)?),
+        before: v_arr.clone(), reply: other_done.clone(), after: v_after.clone(),
+    }
+    let fields: Vec<str> = ["completed", "id"]
+
+    // Lost write -> agreement flags ["completed"], inferred empty.
+    let lost = ProbeObservation { input: base.input.clone(), before: b_arr.clone(), reply: done.clone(), after: b_arr.clone() }
+    let lost_rel = infer_relationships(lost, fields)
+    assert lost_rel.agreement.len() == 1 && lost_rel.agreement[0] == "completed" && lost_rel.inferred.len() == 0
+
+    // Consistent reply for wrong ID -> agreement empty, inferred flags ["id"].
+    let wrong_id = ProbeObservation { input: variant.input.clone(), before: b_arr.clone(), reply: done.clone(), after: b_after.clone() }
+    let wrong_rel = infer_relationships(wrong_id, fields)
+    assert wrong_rel.agreement.len() == 0 && wrong_rel.inferred.len() == 1 && wrong_rel.inferred[0] == "id"
+
+    // Order-independent effects and membership tracking.
+    assert diff_effects(b_arr, v_arr).len() == 0
+    let m_diff = diff_effects(std.json.Value.parse(r#"[{"id":7,"completed":false}]"#)?, std.json.Value.parse(r#"[{"id":42,"completed":false}]"#)?)
+    assert m_diff.len() == 1 && m_diff[0] == "membership"
+    let dup_diff = diff_effects(std.json.Value.parse(r#"[{"id":7},{"id":7}]"#)?, std.json.Value.parse(r#"[{"id":7}]"#)?)
+    assert dup_diff.len() == 1 && dup_diff[0] == "value"
+
+    // Learning confirms controlled ID variation affects ["completed"] and follows=true.
+    let learned = learn_variation(base, variant, "id")
+    assert learned.follows && learned.affected.len() == 1 && learned.affected[0] == "completed"
+    let _ = first
+    let _ = second
+}
+
+priv fn run_todo_probe_fixture(tap: DevToolsTap, step: ProbePlanStep, version: str, lose_complete: bool) -> ProbeStepResult {
+    let .Some(program) = (try todo_program()).ok() else {
+        return ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let .Some(screen_p) = (try project_interactions(program, [
+        Selection { alias: "create", id: "todos.create", modes: .Direct },
+        Selection { alias: "list", id: "todos.list", modes: .Direct },
+    ])).ok() else {
+        return ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let .Some(agent_p) = (try project_interactions(program, [
+        Selection { alias: "complete", id: "todos.complete", modes: .Direct },
+        Selection { alias: "list", id: "todos.list", modes: .Direct },
+    ])).ok() else {
+        return ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let handlers = todo_handlers(version)
+    let .Some(inst) = (try install_interactions<TodoActor>(program, "todos:${version}", handlers)).ok() else {
+        return ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    defer inst.close()
+    let store = std.sync.Mutex.new<TodoStore>(seeded_store(lose_complete))
+    defer release_todo_store(move store)
+    let .Some(screen) = (try bind_observed<TodoActor>(screen_p, inst, todo_admit, todo_observe)).ok() else {
+        return ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    defer screen.close()
+    let .Some(agent) = (try bind_observed<TodoActor>(agent_p, inst, todo_admit, todo_observe)).ok() else {
+        return ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    defer agent.close()
+
+    let _ = tap.register_binding<TodoActor>("screen", screen)
+    let _ = tap.register_binding<TodoActor>("agent", agent)
+    let actor = TodoActor { allowed: true, tap, store }
+
+    if step.write_caller == "screen" {
+        return run_probe_bindings<TodoActor>(step, screen, agent, actor)
+    }
+    run_probe_bindings<TodoActor>(step, agent, screen, actor)
+}
+
+test "devtools plan_readbacks, render_readback_suggestions, and controlled probes exercise live HostBindings" {
+    let callers = Vec.new<CallerManifest>()
+    let trace = observe(|tap: DevToolsTap| -> bool {
+        let .Some(program) = (try todo_program()).ok() else { return false }
+        let .Some(screen_p) = (try project_interactions(program, [
+            Selection { alias: "create", id: "todos.create", modes: .Direct },
+            Selection { alias: "list", id: "todos.list", modes: .Direct },
+        ])).ok() else { return false }
+        let .Some(agent_p) = (try project_interactions(program, [
+            Selection { alias: "complete", id: "todos.complete", modes: .Direct },
+            Selection { alias: "list", id: "todos.list", modes: .Direct },
+        ])).ok() else { return false }
+        let handlers = todo_handlers("v1")
+        let .Some(inst) = (try install_interactions<TodoActor>(program, "todos:v1", handlers)).ok() else { return false }
+        defer inst.close()
+        let store = std.sync.Mutex.new<TodoStore>(seeded_store(false))
+        defer release_todo_store(move store)
+        let .Some(screen) = (try bind_observed<TodoActor>(screen_p, inst, todo_admit, todo_observe)).ok() else { return false }
+        defer screen.close()
+        let .Some(agent) = (try bind_observed<TodoActor>(agent_p, inst, todo_admit, todo_observe)).ok() else { return false }
+        defer agent.close()
+
+        let _ = tap.register_binding<TodoActor>("screen", screen)
+        let _ = tap.register_binding<TodoActor>("agent", agent)
+        callers.push(CallerManifest { caller: "screen", manifest: screen.manifest() })
+        callers.push(CallerManifest { caller: "agent", manifest: agent.manifest() })
+        let actor = TodoActor { allowed: true, tap, store }
+        let .Some(comp_in) = (try std.json.Value.parse(r#"{"id":1}"#)).ok() else { return false }
+        let _ = agent.call("complete", comp_in, actor)
+        true
+    })?
+
+    let plan = plan_readbacks(trace, callers, false)?
+    assert plan.drafts.len() == 1
+    assert plan.drafts[0].id == "agent.complete.screen.list"
+    assert plan.drafts[0].sample.source_name() == "listed-id"
+    assert plan.drafts[0].match_by_id
+    let rendered = render_readback_suggestions(plan)
+    assert rendered.contains("agent.complete.screen.list") && rendered.contains("listed-id")
+
+    // Baseline probe observes transition on "completed" and controlled "id" variation follows=true.
+    let base_case = probe_baseline(plan.trace, plan.drafts[0], |tap: DevToolsTap, step: ProbePlanStep| -> ProbeStepResult {
+        run_todo_probe_fixture(tap, step, "v1", false)
+    })
+    assert base_case.status == "observed" && base_case.reason is .None
+    assert base_case.sample.changed.contains("completed")
+    assert base_case.variations.len() == 1 && base_case.variations[0].field == "id"
+    assert base_case.variations[0].follows == .Some(true)
+
+    // Comparing baseline against lost-write candidate detects "different" + "read-changed" without leaking payload values!
+    let cmp_case = probe_compare(plan.trace, plan.drafts[0],
+        |tap: DevToolsTap, step: ProbePlanStep| -> ProbeStepResult { run_todo_probe_fixture(tap, step, "v1", false) },
+        |tap: DevToolsTap, step: ProbePlanStep| -> ProbeStepResult { run_todo_probe_fixture(tap, step, "v2", true) },
+    )
+    assert cmp_case.status == "different" && cmp_case.reason == .Some("read-changed")
+    let report = build_probe_report(plan, [cmp_case])
+    assert report.status == "review" && report.issues.len() == 1
+    let report_json = report.to_json().encode()
+    assert !report_json.contains("Secret alpha") && !report_json.contains("Secret beta")
+}

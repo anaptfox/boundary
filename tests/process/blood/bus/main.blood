@@ -1,132 +1,22 @@
 namespace bus
 
-// Blood 0.0.19 2d107f137191b2c89b36998034017627a48fbf34
-// std/sys/unix_tests.blood:7-49 and std/sys/unix.blood:12-26 exercise
-// nonblocking accept/recv, WouldBlock and cleanup via the Net service.
-// std/vec_tests.blood:1927-1949 covers move-only vectors of live peers.
-linear struct Peer {
-    fd: std.os.Fd,
-    owner: u64,
-    pending: std.bytes.Bytes,
-    overflow: bool,
+priv fn env_u64(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    let .Some(text) = std.sys.Env.var(name) else { return fallback }
+    std.num.parse_u64(text) ?? fallback
 }
 
-// Fixture policy: the only address this host is allowed to dial is a
-// trusted Unix endpoint inside the test's private directory. No redirects,
-// writable paths from the client or arbitrary outgoing TCP connections.
-fn prove(record: std.json.Value, surface: str) -> Option<boundary.CheckedManifest>
-    needs { std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, std.NotFound } {
-    let .List { items } = record.get("transports")? else { return .None }
-    if items.len() != 1 || items[0].get("kind")?.as_str() != .Some("unix") ||
-        items[0].get("path")?.as_str() != .Some(surface.clone()) || items[0].get("base")?.as_str() != .Some("/api") {
-        return .None
-    }
-    let fd = std.sys.Unix.connect(surface)?
-    defer std.sys.Net.close_quiet(move fd)
-    std.sys.Net.send(fd, b"GET /api/manifest HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
-    std.sys.Net.set_nonblocking(fd, true)?
-    let data = std.bytes.Bytes.new()
-    for _step in 0u64..1000u64 {
-        if data.len() > 270336 { return .None }
-        let n = try { std.sys.Net.recv_upto(fd, mut data, 8192)? } catch {
-            err => {
-                if !(err.kind is .WouldBlock) { return .None }
-                std.sys.Clock.sleep(std.time.millis(1))
-                continue
-            },
-        }
-        if n == 0 {
-            let .Some(text) = (try std.bytes.to_str(data.view_of())).ok() else { return .None }
-            let parts = text.split("\r\n\r\n")
-            if parts.len() != 2 || !parts[0].starts_with("HTTP/1.1 200 OK\r\n") { return .None }
-            let size = parts[1].len
-            if !parts[0].concat("\r\n").contains("\r\nContent-Length: ${size}\r\n") { return .None }
-            return (try boundary.checked_manifest(parts[1])).ok()
-        }
-    }
-    .None
-}
-
-fn answer(mut registry: boundary.BusRegistry, peer: Peer, surface: str) -> str
-    needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
-    if peer.overflow { return boundary.bus_error_line("LINE_TOO_LONG") }
-    let .Some(line) = (try std.bytes.to_str(peer.pending.view_of())).ok() else {
-        return boundary.bus_error_line("INVALID_REQUEST")
-    }
-    if std.text.trim(line).len == 0 { return "" }
-    let request = try { boundary.bus_request(line)? } catch {
-        boundary.ReachError.InvalidFrame => { return boundary.bus_error_line("INVALID_REQUEST") },
-        _ => { return boundary.bus_error_line("REGISTER_REFUSED") },
-    }
-    let proof: Option<boundary.CheckedManifest> = .None
-    if request is .Register { record } { proof = prove(record, surface) ?? .None }
-    registry.reply(peer.owner, request, proof)
-}
-
-fn tick(mut registry: boundary.BusRegistry, mut peer: Peer, surface: str) -> bool
-    needs { std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let chunk = std.bytes.Bytes.new()
-    let n = try { std.sys.Net.recv_upto(peer.fd, mut chunk, 8192)? } catch {
-        err => { return err.kind is .WouldBlock },
-    }
-    if n == 0 { return false }
-    for i in 0u64..n {
-        let c = chunk.byte(i)
-        if c == 10 {
-            let response = answer(mut registry, peer, surface)
-            if response.len > 0 { std.sys.Net.send(peer.fd, response)? }
-            peer.pending.clear()
-            peer.overflow = false
-        } else if peer.pending.len() >= 65536 { peer.overflow = true }
-        else { peer.pending.push_byte(c) }
-    }
-    true
-}
-
-fn close(move peer: Peer) needs { std.sys.Net } {
-    let Peer { fd, .. } = move peer
-    std.sys.Net.close_quiet(move fd)
-}
-
-pub fn main() needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+pub fn main() needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Fs }
+    fails { std.sys.IoError, boundary_bus.LimitError, boundary_bus.BindError } {
     let .Some(path) = std.sys.Env.var("BUS_PATH") else { return }
-    let .Some(surface) = std.sys.Env.var("SURFACE_PATH") else { return }
-    let listener = std.sys.Unix.listen(path, 8)?
-    defer std.sys.Net.close_quiet(move listener)
-    std.sys.Net.set_nonblocking(listener, true)?
+    let limits = boundary_bus.default_limits()
+    limits.max_connections = env_u64("BUS_MAX_CONNECTIONS", limits.max_connections)
+    let idle_ms = env_u64("BUS_IDLE_TIMEOUT_MS", 0u64)
+    if idle_ms > 0u64 { limits.idle_timeout_ns = idle_ms * 1000000u64 }
+    let proof_ms = env_u64("BUS_PROOF_TIMEOUT_MS", 0u64)
+    if proof_ms > 0u64 { limits.proof_timeout_ns = proof_ms * 1000000u64 }
+    let listener = boundary_bus.bind(path, limits)?
+    defer boundary_bus.unbind(move listener)
+    if std.sys.Env.var("BUS_BIND_ONLY") is .Some(_) { return }
     std.sys.Stdio.write_out("listening\n")?
-    let registry = boundary.bus_registry()
-    let peers = Vec.new_linear<Peer>()
-    let next = 1u64
-    loop {
-        if peers.len_linear() < 8 {
-            match (try std.sys.Unix.accept(listener)) {
-                .Ok(fd) => {
-                    if (try std.sys.Net.set_nonblocking(fd, true)).ok() is .None { std.sys.Net.close_quiet(move fd) }
-                    else {
-                        peers.push_linear(Peer { fd: move fd, owner: next, pending: std.bytes.Bytes.new(), overflow: false })
-                        next += 1
-                    }
-                },
-                .Err(err) => { if !(err.kind is .WouldBlock) { break } },
-            }
-        }
-        let keep = Vec.new_linear<Peer>()
-        while !peers.is_empty_linear() {
-            match (try peers.pop_linear()) {
-                .Ok(peer) => {
-                    if tick(mut registry, mut peer, surface) ?? false { keep.push_linear(move peer) }
-                    else {
-                        registry.disconnect(peer.owner)
-                        close(move peer)
-                    }
-                },
-                .Err { .. } => break,
-            }
-        }
-        Vec.drain_with<Peer>(move peers, |move p: Peer| { close(move p) })
-        peers = move keep
-        std.sys.Clock.sleep(std.time.millis(1))
-    }
-    Vec.drain_with<Peer>(move peers, |move p: Peer| { close(move p) })
+    boundary_bus.serve(listener, limits)?
 }

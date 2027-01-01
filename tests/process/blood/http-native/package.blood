@@ -1,6 +1,9 @@
 Package {
     name: "deploy",
     entry: "deploy.main",
-    caps: [.Stdio, .Net],
-    deps: [Dep { name: "boundary", source: .Path { path: "../blood" } }],
+    caps: [.Stdio, .Net, .Clock, .Process, .Env],
+    deps: [
+        Dep { name: "boundary", source: .Path { path: "../blood" }, caps: [] },
+        Dep { name: "boundary-http", source: .Path { path: "../blood-host/http" }, caps: [.Net, .Clock, .Process] },
+    ],
 }

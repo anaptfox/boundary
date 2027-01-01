@@ -78,3 +78,79 @@ test "MCP scopes both discovery and dispatch and preserves an uncertain failure"
     assert mcp_refused(s.handle(h, actor, call), -32001)
     assert actor.calls.get() == 1
 }
+
+priv fn mcp_read(_input: std.json.Value, actor: McpActor) -> Execution {
+    actor.calls.set(actor.calls.get() + 1u64)
+    .Value { value: .Str { value: "ok" } }
+}
+
+priv fn mcp_task_meta() -> str {
+    r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/events":{}}}}"#
+}
+
+test "MCP experimental tasks wait for the host, cancel before dispatch, and reject writes as background reads" {
+    let contract = parse_identity_json(r#"{"version":1,"id":"app.read","inputSchema":{"type":"null"},"outputSchema":{"type":"string"},"reads":["app"],"changes":[]}"#)?
+    let program = compile_interactions([Definition { contract, arity: 0 }])?
+    let selection = project_interactions(program, [Selection { alias: "read", id: "app.read", modes: .Direct }])?
+    let handlers: Vec<Realization<McpActor>> = [
+        Realization<McpActor> { id: "app.read", mode: .Direct, realization_id: "read:1", run: mcp_read },
+    ]
+    let installation = install_interactions<McpActor>(program, "app:1", handlers)?
+    defer installation.close()
+    let b = bind_projection<McpActor>(selection, installation, mcp_admit)?
+    defer b.close()
+    let policy = GrantPolicy { principal: "visitor", owner_only: [], confirm_first: [] }
+    let h = grant_session<McpActor>(b, selection, policy, mcp_principal, mcp_admit)?
+    defer h.close()
+    let actor = McpActor { principal: "visitor", checks: std.cell.Cell.new<u64>(0), calls: std.cell.Cell.new<u64>(0) }
+    let tool = McpTool { name: "get", alias: "read", mode: .Direct }
+    assert try {
+        let _ = mcp_experimental<McpActor>(h, actor, "host", "1", [tool.clone()], ["missing"], "")?
+        false
+    } catch { McpError.InvalidBackgroundRead => true, _ => ? }
+    let s = mcp_experimental<McpActor>(h, actor, "host", "1", [tool], ["get"], "")?
+    s.observe(McpHost { now_ms: 1000, stamp: "2026-07-28T12:00:00Z", principal: "visitor" })
+    let bare = mcp_request(r#""name":"get""#)
+    assert mcp_refused(s.handle(h, actor, bare), -32021)
+    assert actor.calls.get() == 0
+    let start = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{${mcp_task_meta()},\"name\":\"get\"}}"
+    let created = s.handle(h, actor, start) ?? std.json.Value.Null
+    assert wire_text(wire_value(created, "result"), "resultType") == "task"
+    assert wire_text(wire_value(created, "result"), "createdAt") == "2026-07-28T12:00:00Z"
+    assert actor.calls.get() == 0
+    let task_id = wire_text(wire_value(created, "result"), "taskId")
+    let get = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tasks/get\",\"params\":{${mcp_task_meta()},\"taskId\":\"${task_id}\"}}"
+    let waiting = s.handle(h, actor, get) ?? std.json.Value.Null
+    assert wire_text(wire_value(waiting, "result"), "status") == "working"
+    assert actor.calls.get() == 0
+    s.observe(McpHost { now_ms: 1000, stamp: "2026-07-28T12:00:00Z", principal: "other" })
+    assert mcp_refused(s.handle(h, actor, get), -32602)
+    s.observe(McpHost { now_ms: 1000, stamp: "2026-07-28T12:00:00Z", principal: "visitor" })
+    let cancel = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tasks/cancel\",\"params\":{${mcp_task_meta()},\"taskId\":\"${task_id}\"}}"
+    let ack = s.handle(h, actor, cancel) ?? std.json.Value.Null
+    assert wire_text(wire_value(ack, "result"), "resultType") == "complete"
+    assert !s.advance(h, actor)
+    let cancelled = s.handle(h, actor, get) ?? std.json.Value.Null
+    assert wire_text(wire_value(cancelled, "result"), "status") == "cancelled"
+    assert actor.calls.get() == 0
+    let again = s.handle(h, actor, start.replace("\"id\":1", "\"id\":4")) ?? std.json.Value.Null
+    let next = wire_text(wire_value(again, "result"), "taskId")
+    assert s.pending() is .Some(_)
+    assert s.advance(h, actor)
+    assert actor.calls.get() == 1
+    let poll = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tasks/get\",\"params\":{${mcp_task_meta()},\"taskId\":\"${next}\"}}"
+    let done = s.handle(h, actor, poll) ?? std.json.Value.Null
+    assert wire_text(wire_value(done, "result"), "status") == "completed"
+    assert wire_text(wire_value(done, "result"), "createdAt") == "2026-07-28T12:00:00Z"
+    s.observe(McpHost { now_ms: 62000, stamp: "2026-07-28T12:01:02Z", principal: "visitor" })
+    assert mcp_refused(s.handle(h, actor, poll), -32602)
+
+    // Poll after wrapping the bounded queue and continue from a partial page.
+    for _i in 0u64..66u64 { mcp_emit_changed(mut s) }
+    let events = "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"events/poll\",\"params\":{${mcp_task_meta()},\"name\":\"boundary.control.changed\",\"cursor\":\"64\",\"maxEvents\":1}}"
+    let page = wire_value(s.handle(h, actor, events) ?? std.json.Value.Null, "result")
+    assert wire_text(page, "cursor") == "65" && wire_value(page, "events").len() == 1
+    let more = events.replace("\"64\"", "\"65\"")
+    let last = wire_value(s.handle(h, actor, more) ?? std.json.Value.Null, "result")
+    assert wire_text(last, "cursor") == "66" && wire_value(last, "events").len() == 1
+}

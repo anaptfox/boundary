@@ -77,7 +77,7 @@ cd boundary
 | Language | What you need | Run an example |
 | --- | --- | --- |
 | [TypeScript](./docs/guides/concise-authoring.md) | [Node](./.node-version) and pnpm. Run `pnpm install --frozen-lockfile` first. | `pnpm exec tsx examples/snippets/typescript/deploy-app.ts` |
-| [Blood](./docs/guides/blood.md) (experimental) | [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) | `blood run deploy.main` |
+| [Blood](./docs/guides/blood.md) (experimental) | [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) | `blood run deploy.main` |
 | [Rust](./docs/reference/rust.md#start-here) | [Rust toolchain](./rust-toolchain.toml) | `cargo run -p boundary-todo-example` |
 
 The [Blood version](./examples/snippets/blood/deploy.blood) gives the agent

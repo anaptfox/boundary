@@ -112,16 +112,19 @@ durable recovery or a complete native application. See
 ## Blood (experimental)
 
 The [native Blood library](../guides/blood.md) runs in process without Node
-or Rust. Use Blood 0.0.19 for service derivation, schema checks, multi-operation
+or Rust. Use Blood 0.0.28 for service derivation, schema checks, multi-operation
 bindings, checked Handoff and Control transitions. The [native host example](../../examples/snippets/blood/host.blood)
 builds its own manifest and selects handlers for direct calls and proposals.
 The [typed extension](../guides/blood.md#typed-authoring-on-blood-0028)
-uses Blood 0.0.28. Native tests also exercise scoped grants, MCP over stdio,
-HTTP, Unix Bus discovery and Wasm component admission.
+compiles the typed and runtime projections from one selection. Native tests
+exercise scoped grants, MCP over stdio and HTTP, Unix Bus discovery,
+filesystem-backed Control recovery and cross-caller behavior. The optional
+[component host](../../blood-wasm-host/host.blood) runs Wasm guests in a
+separate Wasmtime process built with Rust.
 
 See [coverage and limits](../guides/blood.md#limits) for the supported
 schema and authoring profiles, host responsibilities and tested adapters.
-Support is experimental while the [Blood toolchain](https://github.com/anomalyco/blood/blob/v0.0.19/README.md)
+Support is experimental while the [Blood toolchain](https://github.com/anomalyco/blood/blob/v0.0.28/README.md)
 is in early development.
 
 ## Rust

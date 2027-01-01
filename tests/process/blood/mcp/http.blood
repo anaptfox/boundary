@@ -1,0 +1,30 @@
+namespace deploy
+
+priv fn http_principal(_actor: Session) -> Option<str> { .Some("agent") }
+
+priv fn run_http() needs { std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    fails { std.sys.IoError, std.json.Bad, boundary.IdentityError, boundary.Unrealized,
+        boundary.GrantError, boundary.ProtocolError, boundary.McpError, boundary_http.LimitError } {
+    let program = release_program()?
+    let handlers = release_handlers()?
+    let installation = boundary.install_interactions<Session>(program, "deploy:http", handlers)?
+    defer installation.close()
+    let projection = release_projection(program)?
+    let binding = boundary.bind_projection<Session>(projection, installation, admit)?
+    defer binding.close()
+    let policy = boundary.GrantPolicy { principal: "agent", owner_only: [], confirm_first: [] }
+    let h = boundary.grant_session<Session>(binding, projection, policy, http_principal, admit)?
+    defer h.close()
+    let actor = Session { owner: false, writes: std.cell.Cell.new<u64>(0u64) }
+    let server = boundary.mcp_experimental<Session>(h, actor, "boundary-deploy", "1", [
+        boundary.McpTool { name: "live", alias: "live", mode: .Direct, title: "Current version" },
+        boundary.McpTool { name: "preview", alias: "promote", mode: .Request, description: "Propose a release" },
+        boundary.McpTool { name: "promote", alias: "promote", mode: .Direct },
+    ], ["live"], "agent")?
+    let limits = boundary_http.default_limits()
+    let listener = boundary_http.listen(0u16, limits)?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = boundary_http.local_port(listener)?
+    std.sys.Stdio.write_out("${port}\n")?
+    boundary_http.serve_mcp<Session>(listener, h, move server, move actor, "agent", limits)?
+}

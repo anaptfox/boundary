@@ -1,0 +1,9 @@
+Package {
+    name: "control-native",
+    entry: "control_native.main",
+    caps: [.Fs, .Process, .Stdio],
+    deps: [
+        Dep { name: "boundary", source: .Path { path: "../blood" } },
+        Dep { name: "boundary-control", source: .Path { path: "../blood-control" }, caps: [.Fs] },
+    ],
+}

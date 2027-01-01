@@ -1,0 +1,47 @@
+namespace deploy
+
+priv fn experimental_principal(_actor: Session) -> Option<str> { .Some("agent") }
+
+priv fn experimental_now() -> boundary.McpHost needs { std.sys.Clock } {
+    boundary.McpHost {
+        now_ms: std.sys.Clock.now() / 1000000u64,
+        stamp: std.time.format_rfc3339(std.sys.Clock.wall()),
+        principal: "agent",
+    }
+}
+
+priv fn run_experimental() needs { std.sys.Stdio, std.sys.Clock } fails {
+    std.sys.IoError, std.io.TooLong, std.Malformed, std.json.Bad, boundary.IdentityError,
+    boundary.Unrealized, boundary.GrantError, boundary.ProtocolError, boundary.McpError,
+} {
+    let program = release_program()?
+    let handlers = release_handlers()?
+    let installation = boundary.install_interactions<Session>(program, "deploy:local", handlers)?
+    defer installation.close()
+    let projection = release_projection(program)?
+    let binding = boundary.bind_projection<Session>(projection, installation, admit)?
+    defer binding.close()
+    let policy = boundary.GrantPolicy { principal: "agent", owner_only: [], confirm_first: [] }
+    let h = boundary.grant_session<Session>(binding, projection, policy, experimental_principal, admit)?
+    defer h.close()
+    let actor = Session { owner: false, writes: std.cell.Cell.new<u64>(0u64) }
+    let server = boundary.mcp_experimental<Session>(h, actor, "boundary-deploy", "1", [
+        boundary.McpTool { name: "live", alias: "live", mode: .Direct, title: "Current version" },
+        boundary.McpTool { name: "preview", alias: "promote", mode: .Request, description: "Propose a release" },
+        boundary.McpTool { name: "promote", alias: "promote", mode: .Direct },
+    ], ["live"], "")?
+    let reader = std.io.StdinLineReader.new(std.io.Options.bounded(boundary.default_limits().bytes))
+    loop {
+        let .Some(line) = reader.next_line()? else { break }
+        if line == "" { continue }
+        server.observe(experimental_now())
+        // Give the client one frame to cancel before this sequential fixture
+        // runs queued work. Let the protocol handler interpret the method.
+        let pending = server.pending()
+        if server.handle(h, actor, line) is .Some(response) {
+            std.sys.Stdio.write_out("${response.encode()}\n")?
+        }
+        if pending is .Some(previous) && server.pending() is .Some(current) &&
+            previous.task_id == current.task_id { let _ = server.advance(h, actor) }
+    }
+}

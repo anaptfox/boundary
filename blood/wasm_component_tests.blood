@@ -1,0 +1,29 @@
+namespace boundary
+
+test "admit_guest_component pins exact bytes, digest and normalized offer" {
+    // Minimal valid component header with no imports (8 bytes).
+    let minimal: [u8] = b"\x00asm\x0d\x00\x01\x00"
+    let admission = admit_guest_component(minimal, "boundary:guest/footprints@1.0.0", ["images.v2", "images.v1"])?
+    let .Admitted { component } = admission else { assert false; return }
+    assert component.byte_len() == 8
+    assert component.verify_integrity()
+    assert component.component_digest() == component_digest(minimal)
+    assert component.component_digest().starts_with("sha256:")
+    assert component.component_digest().len == 71
+    assert component.iface() == "boundary:guest/footprints@1.0.0"
+    assert component.used().len() == 0
+    let offered = component.provided()
+    assert offered.len() == 2 && offered[0] == "images-v1" && offered[1] == "images-v2"
+    let copy = component.bytes_copy()
+    assert copy.len() == 8 && component_digest(copy.view_of()) == component.component_digest()
+}
+
+test "admit_guest_component rejects malformed bytes and distinguishes realization lifetimes" {
+    assert (try admit_guest_component(b"\x00asm\x01\x00\x00\x00", "boundary:guest/footprints@1.0.0", ["images"])).ok() is .None
+    assert (try admit_guest_component(b"\x00asm\x0d\x00\x01", "boundary:guest/footprints@1.0.0", ["images"])).ok() is .None
+    let d = component_digest(b"\x00asm\x0d\x00\x01\x00")
+    let per_call = realization_id(d, "sha256:wit", false)
+    let persistent = realization_id(d, "sha256:wit", true)
+    assert per_call != persistent
+    assert per_call == realization_id(d, "sha256:wit", false)
+}

@@ -1,0 +1,400 @@
+namespace boundary_wasm_host
+
+/// Instance lifetime for a native Blood Wasm component host.
+/// `PerCall` runs every call on a fresh store; `Persistent` reuses the store
+/// until a trap poisons it, then rebuilds for the next call.
+@derive(std.Eq, Copy)
+pub enum Lifetime {
+    PerCall,
+    Persistent,
+}
+
+/// Execution certainty vocabulary matching Boundary's lifecycle law.
+@derive(std.Eq, Copy)
+pub enum Certainty {
+    NotStarted,
+    Unknown,
+}
+
+/// Mandatory resource bounds applied to every native Wasm component guest.
+@derive(std.Eq)
+pub struct ResourceLimits {
+    pub startup_fuel: u64 = 100000000,
+    pub call_fuel: u64 = 1000000000,
+    pub hostcall_copy_bytes: u64 = 134217728,
+    pub memory_bytes: u64 = 67108864,
+    pub table_elements: u64 = 10000,
+    pub memories: u64 = 4,
+    pub tables: u64 = 8,
+    pub instances: u64 = 16,
+    pub ipc_timeout_ms: u64 = 10000,
+    pub max_frame_bytes: u64 = 16777216,
+}
+
+/// Outcome of one synchronous `(string) -> result<string, string>` guest call.
+pub enum GuestOutcome {
+    Returned { text: str },
+    DeclaredError { text: str },
+    Fault { certainty: Certainty, reason: str },
+}
+
+/// Failure starting a native Wasm component guest.
+pub enum HostError {
+    InvalidLimits,
+    TamperedComponent,
+    SpawnFailed { reason: str },
+    Refused { certainty: Certainty, reason: str },
+    Protocol { reason: str },
+}
+
+/// A live native Wasm component guest backed by an established native engine
+/// subprocess over stdin/stdout pipes. Must be closed with `close`.
+pub linear struct WasmGuest {
+    priv child: std.sys.IoChild,
+    priv pending: std.bytes.Bytes,
+    priv component_digest: str,
+    priv authority_digest: str,
+    priv iface: str,
+    priv used: Vec<str>,
+    priv limits: ResourceLimits,
+    priv lifetime: Lifetime,
+    priv alive: bool,
+}
+
+pub fn WasmGuest.component_digest(g: WasmGuest) -> str { g.component_digest.clone() }
+pub fn WasmGuest.authority_digest(g: WasmGuest) -> str { g.authority_digest.clone() }
+pub fn WasmGuest.iface(g: WasmGuest) -> str { g.iface.clone() }
+pub fn WasmGuest.used(g: WasmGuest) -> Vec<str> { g.used.clone() }
+pub fn WasmGuest.lifetime(g: WasmGuest) -> Lifetime { g.lifetime }
+pub fn WasmGuest.limits(g: WasmGuest) -> ResourceLimits { g.limits.clone() }
+
+pub fn valid_limits(limits: ResourceLimits) -> bool {
+    limits.startup_fuel > 0 &&
+    limits.call_fuel > 0 &&
+    limits.memory_bytes > 0 &&
+    limits.table_elements > 0 &&
+    limits.memories > 0 &&
+    limits.tables > 0 &&
+    limits.instances > 0 &&
+    limits.ipc_timeout_ms > 0 &&
+    limits.ipc_timeout_ms <= 600000 &&
+    limits.max_frame_bytes >= 1024
+}
+
+priv fn json_str(value: str) -> std.json.Value {
+    std.json.Value.Str { value: value.clone() }
+}
+
+priv fn json_u64(value: u64) -> std.json.Value {
+    std.json.Value.Number { value: std.json.Number { text: "${value}" } }
+}
+
+priv fn json_strings(items: Vec<str>) -> std.json.Value {
+    let list = std.buf.new<std.json.Value>()
+    for item in items { list.push(json_str(item)) }
+    std.json.Value.List { items: list }
+}
+
+priv fn field_str(obj: std.json.Value, key: str) -> str {
+    let .Some(v) = (try obj.get(key)).ok() else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn parse_certainty(text: str) -> Certainty {
+    if text == "not-started" { return .NotStarted }
+    .Unknown
+}
+
+priv fn encode_load_header(
+    component: boundary.CheckedComponent,
+    lifetime: Lifetime,
+    limits: ResourceLimits,
+) -> str {
+    let lim = std.json.object()
+    lim.push("startupFuel", json_u64(limits.startup_fuel))
+    lim.push("callFuel", json_u64(limits.call_fuel))
+    lim.push("hostcallCopyBytes", json_u64(limits.hostcall_copy_bytes))
+    lim.push("memoryBytes", json_u64(limits.memory_bytes))
+    lim.push("tableElements", json_u64(limits.table_elements))
+    lim.push("memories", json_u64(limits.memories))
+    lim.push("tables", json_u64(limits.tables))
+    lim.push("instances", json_u64(limits.instances))
+
+    let obj = std.json.object()
+    obj.push("op", json_str("load"))
+    obj.push("byteLen", json_u64(component.byte_len()))
+    obj.push("componentDigest", json_str(component.component_digest()))
+    obj.push("interface", json_str(component.iface()))
+    obj.push("provided", json_strings(component.provided()))
+    obj.push("used", json_strings(component.used()))
+    obj.push("lifetime", json_str(match lifetime {
+        .PerCall => "per-call",
+        .Persistent => "persistent",
+    }))
+    obj.push("limits", lim.finish())
+    obj.finish().encode().concat("\n")
+}
+
+priv fn encode_hostreply(reply: boundary.GuestReply) -> str {
+    let obj = std.json.object()
+    obj.push("op", json_str("hostreply"))
+    match reply {
+        .Returned { text } => {
+            obj.push("kind", json_str("ok"))
+            obj.push("text", json_str(text))
+        },
+        .DeclaredError { text } => {
+            obj.push("kind", json_str("err"))
+            obj.push("text", json_str(text))
+        },
+        .Unknown => {
+            obj.push("kind", json_str("unknown"))
+            obj.push("text", json_str("host effect uncertain or copy budget exceeded"))
+        },
+    }
+    obj.finish().encode().concat("\n")
+}
+
+priv fn encode_call_cmd(export_name: str, input: str) -> str {
+    let obj = std.json.object()
+    obj.push("op", json_str("call"))
+    obj.push("export", json_str(export_name))
+    obj.push("input", json_str(input))
+    obj.finish().encode().concat("\n")
+}
+
+priv enum LineStatus {
+    Line { text: str },
+    Eof,
+    Error { reason: str },
+}
+
+priv fn read_engine_line(
+    mut child: std.sys.IoChild,
+    mut pending: std.bytes.Bytes,
+    max_bytes: u64,
+    timeout_ns: u64,
+) -> LineStatus {
+    loop {
+        let nl = std.bytes.find(pending.view_of(), 0u64, pending.len(), b"\n")
+        if nl != pending.len() {
+            if nl > max_bytes { return .Error { reason: "engine frame exceeded max_frame_bytes" } }
+            let .Some(line) = (try std.bytes.to_str(pending.view_of()[0..nl])).ok() else {
+                return .Error { reason: "engine frame was not valid UTF-8" }
+            }
+            pending.consume(nl + 1u64)
+            return .Line { text: line }
+        }
+        if pending.len() > max_bytes {
+            return .Error { reason: "engine frame exceeded max_frame_bytes" }
+        }
+        let n = try { child.read_stdout_within(mut pending, timeout_ns)? } catch {
+            err => {
+                if err.kind is .TimedOut {
+                    return .Error { reason: "native wasm engine timed out" }
+                }
+                return .Error { reason: "native wasm engine read failed" }
+            },
+        }
+        if n == 0 { return .Eof }
+    }
+}
+
+priv fn dispatch_hostcall(
+    mut child: std.sys.IoChild,
+    mut budget: boundary.GuestCopyBudget,
+    used: Vec<str>,
+    msg: std.json.Value,
+    host: |str, str| -> boundary.GuestReply,
+) -> Option<str> {
+    let name = field_str(msg, "name")
+    let request = field_str(msg, "request")
+    if !used.contains(name) {
+        return .Some("engine requested ungranted host import: ${name}")
+    }
+    let reply = budget.invoke(request, |req: str| -> boundary.GuestReply { host(name, req) })
+    let encoded = encode_hostreply(reply)
+    if (try child.write_all(std.bytes.of_str(encoded).view_of())).ok() is .None {
+        return .Some("failed writing hostreply to native wasm engine")
+    }
+    .None
+}
+
+/// Start a native Wasm component guest from a Blood-checked component.
+/// Sends the exact checked bytes and SHA-256 digest inline over stdin (never
+/// re-reading a file path), validates ABI and resource limits before guest
+/// startup, and mediates any startup host imports through Blood's copy budget.
+pub fn start_guest(
+    engine_path: str,
+    component: boundary.CheckedComponent,
+    lifetime: Lifetime,
+    limits: ResourceLimits,
+    host: |str, str| -> boundary.GuestReply,
+) -> WasmGuest needs { std.sys.Process } fails { HostError } {
+    if engine_path.len == 0 || !valid_limits(limits) || component.byte_len() == 0 || component.byte_len() > 67108864 {
+        fail HostError.InvalidLimits
+    }
+    if !component.verify_integrity() {
+        fail HostError.TamperedComponent
+    }
+    let cmd = std.sys.command(engine_path)
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch {
+        _ => fail HostError.SpawnFailed { reason: "could not spawn native wasm engine" },
+    }
+    let header = encode_load_header(component, lifetime, limits)
+    let raw = component.bytes_copy()
+    if (try child.write_all(std.bytes.of_str(header).view_of())).ok() is .None || (try child.write_all(raw.view_of())).ok() is .None {
+        child.abort()
+        fail HostError.SpawnFailed { reason: "failed sending checked component bytes to engine" }
+    }
+
+    let pending = std.bytes.Bytes.new()
+    let timeout_ns = limits.ipc_timeout_ms * 1000000u64
+    let used = component.used()
+    let expected_digest = component.component_digest()
+    let budget = boundary.guest_copy_budget(limits.hostcall_copy_bytes)
+
+    loop {
+        let line = match read_engine_line(mut child, mut pending, limits.max_frame_bytes, timeout_ns) {
+            .Line { text } => text,
+            .Eof => {
+                child.abort()
+                fail HostError.Refused { certainty: .Unknown, reason: "native wasm engine exited during startup" }
+            },
+            .Error { reason } => {
+                child.abort()
+                fail HostError.Refused { certainty: .Unknown, reason }
+            },
+        }
+        let .Some(msg) = (try std.json.Value.parse(line)).ok() else {
+            child.abort()
+            fail HostError.Protocol { reason: "malformed JSON frame from native wasm engine" }
+        }
+        let op = field_str(msg, "op")
+        if op == "phase" {
+            budget = boundary.guest_copy_budget(limits.hostcall_copy_bytes)
+            continue
+        }
+        if op == "hostcall" {
+            if dispatch_hostcall(mut child, mut budget, used, msg, host) is .Some(err) {
+                child.abort()
+                fail HostError.Refused { certainty: .Unknown, reason: err }
+            }
+            continue
+        }
+        if op == "ready" {
+            let echoed = field_str(msg, "componentDigest")
+            if echoed != expected_digest {
+                child.abort()
+                fail HostError.Protocol { reason: "engine confirmed a different component digest" }
+            }
+            return WasmGuest {
+                child: move child,
+                pending,
+                component_digest: expected_digest,
+                authority_digest: component.authority_digest(),
+                iface: component.iface(),
+                used,
+                limits: limits.clone(),
+                lifetime,
+                alive: true,
+            }
+        }
+        if op == "error" {
+            let certainty = parse_certainty(field_str(msg, "certainty"))
+            let reason = field_str(msg, "reason")
+            child.abort()
+            fail HostError.Refused { certainty, reason }
+        }
+        child.abort()
+        fail HostError.Protocol { reason: "unexpected engine op during startup: ${op}" }
+    }
+}
+
+/// Invoke one exported synchronous `(string) -> result<string, string>` function
+/// on a live native Wasm component guest.
+pub fn WasmGuest.call(
+    mut guest: WasmGuest,
+    export_name: str,
+    input: str,
+    host: |str, str| -> boundary.GuestReply,
+) -> GuestOutcome {
+    if !guest.alive {
+        return .Fault { certainty: .NotStarted, reason: "guest engine is no longer alive" }
+    }
+    if export_name.len == 0 {
+        return .Fault { certainty: .NotStarted, reason: "export name must not be empty" }
+    }
+    let cmd = encode_call_cmd(export_name, input)
+    if (try guest.child.write_all(std.bytes.of_str(cmd).view_of())).ok() is .None {
+        guest.alive = false
+        return .Fault { certainty: .Unknown, reason: "failed writing call command to native wasm engine" }
+    }
+    let timeout_ns = guest.limits.ipc_timeout_ms * 1000000u64
+    let budget = boundary.guest_copy_budget(guest.limits.hostcall_copy_bytes)
+
+    loop {
+        let line = match read_engine_line(mut guest.child, mut guest.pending, guest.limits.max_frame_bytes, timeout_ns) {
+            .Line { text } => text,
+            .Eof => {
+                guest.alive = false
+                return .Fault { certainty: .Unknown, reason: "native wasm engine exited during call" }
+            },
+            .Error { reason } => {
+                guest.alive = false
+                return .Fault { certainty: .Unknown, reason }
+            },
+        }
+        let .Some(msg) = (try std.json.Value.parse(line)).ok() else {
+            guest.alive = false
+            return .Fault { certainty: .Unknown, reason: "malformed JSON frame from native wasm engine" }
+        }
+        let op = field_str(msg, "op")
+        if op == "phase" {
+            budget = boundary.guest_copy_budget(guest.limits.hostcall_copy_bytes)
+            continue
+        }
+        if op == "hostcall" {
+            if dispatch_hostcall(mut guest.child, mut budget, guest.used, msg, host) is .Some(err) {
+                guest.alive = false
+                return .Fault { certainty: .Unknown, reason: err }
+            }
+            continue
+        }
+        if op == "result" {
+            let kind = field_str(msg, "kind")
+            if kind == "ok" { return .Returned { text: field_str(msg, "text") } }
+            if kind == "err" { return .DeclaredError { text: field_str(msg, "text") } }
+            if kind == "fault" {
+                let certainty = parse_certainty(field_str(msg, "certainty"))
+                return .Fault { certainty, reason: field_str(msg, "reason") }
+            }
+            guest.alive = false
+            return .Fault { certainty: .Unknown, reason: "unexpected result kind from engine: ${kind}" }
+        }
+        guest.alive = false
+        return .Fault { certainty: .Unknown, reason: "unexpected engine op during call: ${op}" }
+    }
+}
+
+/// Gracefully close the native Wasm engine subprocess and reap it.
+pub fn WasmGuest.close(move guest: WasmGuest) needs { std.sys.Process } {
+    let WasmGuest { child, alive, .. } = move guest
+    if alive {
+        match (try child.write_all(b"{\"op\":\"close\"}\n")) {
+            .Ok(_) => {},
+            .Err(_) => {
+                child.abort()
+                return
+            },
+        }
+        child.close_stdin()
+        if (try child.wait_within(500000000u64)).ok() is .Some(.Some(_)) {
+            match (try child.close_exit()) {
+                .Ok(_) => return,
+                .Err(_) => return,
+            }
+        }
+    }
+    child.abort()
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -48,23 +48,53 @@ interface ParityPayload {
   canonicalFloats: string;
 }
 
-const blood = process.env.BLOOD_TYPED_BIN ?? join(process.env.HOME!, ".blood/toolchains/v0.0.28/blood");
+const local = join(process.env.HOME!, ".blood/toolchains/v0.0.28/blood");
+const installed = existsSync(local) ? local : "blood";
+let blood = process.env.BLOOD_TYPED_BIN ?? process.env.BLOOD_BIN ?? installed;
+// The legacy core can still be tested next to the 0.0.28 authoring package.
+if (!process.env.BLOOD_TYPED_BIN && process.env.BLOOD_BIN &&
+    /^blood 0\.0\.19\b/.test(execFileSync(blood, ["--version"], { encoding: "utf8" }))) {
+  blood = installed;
+}
 const version = execFileSync(blood, ["--version"], { encoding: "utf8" });
 assert.match(version, /^blood 0\.0\.28\b/, "set BLOOD_TYPED_BIN to Blood 0.0.28");
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../../..");
 const stage = mkdtempSync(join(tmpdir(), "boundary-blood-sdk-parity-"));
+const members = ["blood", "blood-typed", "blood-control", "blood-host/http", "blood-host/bus", "blood-wasm-host"];
+
+function checkArchive(root: string) {
+  const expected = new Map<string, string>();
+  for (const member of members) {
+    for (const file of readdirSync(join(repoRoot, member))) {
+      if (file.endsWith(".blood") && !file.endsWith("_tests.blood")) {
+        expected.set(join(member, file), join(member, file));
+      }
+    }
+    for (const file of ["LICENSE", "NOTICE"]) expected.set(join(member, file), file);
+  }
+  const engine = "blood-wasm-host/engine";
+  for (const file of ["Cargo.toml", "Cargo.lock", "src/main.rs", "src/limits.rs", "src/protocol.rs"]) {
+    expected.set(join(engine, file), join(engine, file));
+  }
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter(file => !file.isDirectory());
+  assert.equal(files.length, expected.size, "unexpected archive contents");
+  for (const file of files) assert.ok(file.isFile(), file.name);
+  for (const [path, source] of expected) {
+    assert.ok(readFileSync(join(root, path)).equals(readFileSync(join(repoRoot, source))), path);
+  }
+}
 
 try {
   const home = join(stage, "home");
   const ws = join(stage, "ws");
   mkdirSync(home, { recursive: true });
   const env = { ...process.env, HOME: home };
-  // The ordinary SDK and typed authoring use different compiler stores.
+  // Resolve the pinned compiler's own store even with a legacy override.
   Reflect.deleteProperty(env, "BLOOD_STD_STORE");
   mkdirSync(ws);
-  for (const name of ["blood", "blood-typed"]) {
-    mkdirSync(join(ws, name));
+  for (const name of members) {
+    mkdirSync(join(ws, name), { recursive: true });
     for (const file of readdirSync(join(repoRoot, name), { withFileTypes: true })) {
       if (file.isFile() && file.name.endsWith(".blood")) {
         copyFileSync(join(repoRoot, name, file.name), join(ws, name, file.name));
@@ -72,7 +102,7 @@ try {
     }
   }
   const workspace = join(ws, "workspace.blood");
-  writeFileSync(workspace, 'Workspace { members: ["blood", "blood-typed"] }\n');
+  writeFileSync(workspace, `Workspace { members: ${JSON.stringify(members)} }\n`);
   execFileSync(blood, ["test"], { cwd: ws, env, stdio: "inherit", timeout: 180_000 });
 
   // Rebuild the external consumer from the archive alone.
@@ -81,6 +111,7 @@ try {
   const archive = join(stage, "source.tar.gz");
   execFileSync("sh", ["scripts/build/blood.sh", archive], { cwd: repoRoot });
   execFileSync("tar", ["-xzf", archive, "-C", ws]);
+  checkArchive(ws);
   mkdirSync(join(ws, "parity"));
   for (const file of ["package.blood", "main.blood"]) {
     copyFileSync(join(here, file), join(ws, "parity", file));

@@ -1,0 +1,71 @@
+namespace boundary_typed
+
+// Restore a descriptor from a portable Program, without importing an executable
+// handler, policy, projection or any authority from the sender.
+priv fn imported_text(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(field) = json_object_field(v, key) else { return .None }
+    let .Some(text) = field.as_str() else { return .None }
+    .Some(text.clone())
+}
+
+priv fn imported_effects(c: std.json.Value, key: str) -> Vec<str> fails { ProgramError } {
+    let .Some(.List { items }) = json_object_field(c, key) else {
+        fail program_err(.InvalidFootprint, key, "expected an array of resources")
+    }
+    let out = Vec.new<str>()
+    for i in 0u64..items.len() {
+        let .Some(text) = items[i].as_str() else {
+            fail program_err(.InvalidFootprint, key, "expected a resource name")
+        }
+        out.push(text.clone())
+    }
+    out
+}
+
+priv fn imported_schema(c: std.json.Value, key: str) -> PortableSchema fails { ProgramError } {
+    let .Some(raw) = json_object_field(c, key) else {
+        fail program_err(.InvalidSchema, key, "missing schema")
+    }
+    try { PortableSchema.from_value(raw)? } catch {
+        _ => fail program_err(.InvalidSchema, key, "invalid portable schema")
+    }
+}
+
+/// Recompile an exact v1 descriptor. Arity belongs to the caller's selection.
+/// Verify any externally pinned projection digest separately before dispatch.
+pub fn compile_descriptor(descriptor: std.json.Value, arity: InputArity) -> CompiledInteraction fails { ProgramError } {
+    let .Some(c) = json_object_field(descriptor, "contract") else {
+        fail program_err(.InvalidMetadata, "contract", "missing contract")
+    }
+    let .Some(id) = imported_text(c, "id") else {
+        fail program_err(.InvalidId, "contract.id", "missing id")
+    }
+    let .Some(docs) = json_object_field(descriptor, "docs") else {
+        fail program_err(.InvalidMetadata, "docs", "missing documentation")
+    }
+    let reads = imported_effects(c, "reads")?
+    let changes = imported_effects(c, "changes")?
+    let errors: Option<PortableSchema> = if json_object_field(c, "errorSchema").is_some() {
+        .Some(imported_schema(c, "errorSchema")?)
+    } else { .None }
+    let compiled = compile_interaction(InteractionSpec {
+        id, input_arity: arity,
+        input_schema: imported_schema(c, "inputSchema")?,
+        output_schema: imported_schema(c, "outputSchema")?,
+        error_schema: move errors,
+        footprint: if changes.len() == 0 { Footprint.read_only(reads) } else { Footprint.changes_state(reads, changes) },
+        idempotency_key: imported_text(c, "idempotencyKey"),
+        compensates: imported_text(c, "compensates"),
+        docs: InteractionDocumentation {
+            summary: imported_text(docs, "summary"), description: imported_text(docs, "description"),
+        },
+        annotations: json_object_field(descriptor, "annotations"),
+    })?
+    // Exact comparison also rejects unrecognized fields, invalid optionals,
+    // missing version tags and a substituted contractDigest.
+    let same = try { canonical_json(compiled.descriptor().to_json())? == canonical_json(descriptor)? } catch {
+        _ => fail program_err(.InvalidJson, "descriptor", "invalid descriptor JSON")
+    }
+    if !same { fail program_err(.DigestMismatch, "descriptor", "descriptor changed during compilation") }
+    compiled
+}

@@ -512,3 +512,40 @@ pub fn Projection.typed_handle<I, O>(
     let h = p.handle(alias, interaction)?
     TypedHandle<I, O> { handle: move h, _input: .None, _output: .None }
 }
+
+/// One selection list for both typed local callers and the core Handoff host.
+/// The typed manifest retains presentation metadata. The core holds the same
+/// contract identities, aliases, arities and modes, with no live authority.
+pub struct CompiledSurface {
+    pub typed: Projection,
+    pub program: boundary.Program,
+    pub projection: boundary.Projection,
+}
+
+pub fn compile_surface(selections: Vec<ProjectionSelection>) -> CompiledSurface fails { ProgramError, ProjectError } {
+    let typed = project(selections)?
+    let definitions = Vec.new<boundary.Definition>()
+    let aliases = Vec.new<boundary.Selection>()
+    for s in selections {
+        definitions.push(s.interaction.definition()?)
+        aliases.push(boundary.Selection {
+            alias: s.alias.clone(),
+            id: s.interaction.interaction_id_str(),
+            modes: match s.modes {
+                .Direct => .Direct,
+                .Request => .Request,
+                .DirectAndRequest => .Both,
+            },
+        })
+    }
+    let program = try { boundary.compile_interactions(definitions)? } catch {
+        _ => fail project_err(.ProgramError, "core rejected the program")
+    }
+    let projection = try { boundary.project_interactions(program, aliases)? } catch {
+        _ => fail project_err(.ProgramError, "core rejected the selections")
+    }
+    if typed.digest_str() != projection.digest() || typed.manifest.program.digest_str() != program.digest() {
+        fail program_err(.DigestMismatch, "projection", "typed and core identities disagree")
+    }
+    CompiledSurface { typed: move typed, program: move program, projection: move projection }
+}

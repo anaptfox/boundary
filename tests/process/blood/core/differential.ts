@@ -148,6 +148,22 @@ export function checkPatternValues(run: (op: string, value: unknown) => string) 
     ["^[^\\W\\d]+$", ["abc_", "a1", "🌱", "\n"]],
     ["^[]$", ["", "a", "]"]],
     ["^[^]$", ["", "a", "\n", "\u2028"]],
+    ["\\bword\\b", ["word", "a word b", "awordb", "word!", ""]],
+    ["\\B", ["", "a", "é", " a"]],
+    ["(?=ok)ok", ["ok", "no", "xok"]],
+    ["(?!no)ok", ["ok", "no"]],
+    ["(?<=a)b", ["ab", "cb", "b"]],
+    ["(?<!a)b", ["cb", "ab", "b"]],
+    ["(a)\\1", ["aa", "ab", "a"]],
+    ["^(a+)\\1$", ["aa", "aaaa", "aaa", "a"]],
+    ["^(a|ab)\\1$", ["abab", "aa", "ab", "aba"]],
+    ["(?<n>a)\\k<n>", ["aa", "ab"]],
+    ["^\\p{L}+$", ["é中", "A", "é1", "٣"]],
+    ["\\p{Nd}", ["3", "٣", "a"]],
+    ["^[\\p{L}\\p{N}]+$", ["A1é٣", "A-1"]],
+    ["^\\P{ASCII}$", ["é", "a", "🌱"]],
+    ["^\\u{1F331}$", ["🌱", "a"]],
+    ["(?=(a))\\1", ["a", "b"]],
   ];
   for (const [pattern, samples] of profiles) {
     const schema = { type: "string", pattern };

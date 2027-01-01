@@ -1,0 +1,8 @@
+Package {
+    name: "devtools_proof",
+    entry: "devtools_proof.main",
+    caps: [.Stdio],
+    deps: [
+        Dep { name: "boundary", source: .Path { path: "../blood" }, caps: [] },
+    ],
+}

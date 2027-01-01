@@ -1,0 +1,5 @@
+Package {
+    name: "boundary-http",
+    caps: [.Net, .Clock, .Process],
+    deps: [Dep { name: "boundary" }],
+}

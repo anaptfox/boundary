@@ -1,0 +1,933 @@
+namespace boundary
+
+@derive(std.Eq, Copy)
+pub enum DevToolsError {
+    InvalidCapacity,
+    InvalidFixture,
+    UnexpectedBinding,
+    IncompleteTrace,
+    InvalidManifest,
+    ExerciseFailed,
+    UnsupportedSample,
+}
+
+@derive(std.Eq, Copy)
+pub enum BehaviorVerdict { Pass, Fail, Inconclusive }
+
+pub fn BehaviorVerdict.label(v: BehaviorVerdict) -> str {
+    match v {
+        .Pass => "pass",
+        .Fail => "fail",
+        .Inconclusive => "inconclusive",
+    }
+}
+
+@derive(std.Eq, Copy)
+pub enum CompareVerdict { Pass, Regression, Inconclusive }
+
+pub fn CompareVerdict.label(v: CompareVerdict) -> str {
+    match v {
+        .Pass => "pass",
+        .Regression => "regression",
+        .Inconclusive => "inconclusive",
+    }
+}
+
+pub struct DevToolsCall {
+    pub caller: str,
+    pub interaction: str,
+    pub realization: str,
+    pub outcome: str,
+    pub certainty: str,
+    pub changes: Vec<str>,
+    pub reads: Vec<str>,
+}
+
+pub struct ReadbackEndpoint {
+    pub caller: str,
+    pub interaction: str,
+}
+
+/// A read can follow a write across callers. Its result still needs a domain check.
+pub struct Readback {
+    pub after: ReadbackEndpoint,
+    pub read: ReadbackEndpoint,
+    pub shared: Vec<str>,
+    pub observed: bool,
+}
+
+pub struct CallerDigest {
+    pub caller: str,
+    pub digest: str,
+}
+
+pub struct CallerManifest {
+    pub caller: str,
+    pub manifest: std.json.Value,
+}
+
+pub struct ReaderSurface {
+    pub caller: str,
+    pub interaction: str,
+    pub reads: Vec<str>,
+}
+
+pub struct DevToolsTrace {
+    pub installation: str,
+    pub installation_digest: str,
+    pub programs: Vec<CallerDigest>,
+    pub projections: Vec<CallerDigest>,
+    pub calls: Vec<DevToolsCall>,
+    pub debt: std.json.Value,
+    pub complete: bool,
+    pub readbacks: Vec<Readback>,
+}
+
+pub struct BehaviorResult {
+    pub rule: str,
+    pub verdict: BehaviorVerdict,
+    pub reason: Option<str>,
+    pub expected: std.json.Value,
+    pub actual: std.json.Value,
+    pub trace: DevToolsTrace,
+}
+
+pub struct BehaviorComparison {
+    pub verdict: CompareVerdict,
+    pub before: BehaviorResult,
+    pub after: BehaviorResult,
+}
+
+pub struct PreparedBehavior {
+    pub input: std.json.Value,
+    pub actual: std.json.Value,
+}
+
+priv struct RecordedEvent {
+    fact: TieredFact,
+    realization: str,
+    reads: Vec<str>,
+    changes: Vec<str>,
+}
+
+priv struct DevToolsTapState {
+    callers: Vec<CallerManifest>,
+    events: Vec<RecordedEvent>,
+    capacity: u64,
+    first: u64,
+    count: u64,
+    observed: u64,
+    dropped: u64,
+}
+
+/// Scoped zero-payload recording tap passed to observe / check / compare closures.
+/// Register each HostBinding with register_binding / register_caller and forward
+/// bind_observed events into record_observation.
+@derive(Copy)
+pub struct DevToolsTap {
+    priv state: view std.sync.Mutex<DevToolsTapState>,
+}
+
+priv fn release_devtools_state(move state: std.sync.Mutex<DevToolsTapState>) {
+    let _ = std.sync.Mutex.into_inner<DevToolsTapState>(move state)
+}
+
+pub fn DevToolsTap.register_caller(tap: DevToolsTap, caller: str, manifest: std.json.Value) -> bool {
+    if caller == "" || !manifest.is_object() { return false }
+    let name = caller.clone()
+    let m = manifest.clone()
+    tap.state.with(|mut s: DevToolsTapState| -> bool {
+        for i in 0u64..s.callers.len() {
+            if s.callers[i].caller == name { return false }
+        }
+        s.callers.push(CallerManifest { caller: name.clone(), manifest: m.clone() })
+        true
+    })
+}
+
+pub fn DevToolsTap.register_binding<C>(tap: DevToolsTap, caller: str, binding: HostBinding<C>) -> bool {
+    tap.register_caller(caller, binding.manifest())
+}
+
+pub fn DevToolsTap.record_observation_with_code(
+    tap: DevToolsTap,
+    event: std.json.Value,
+    code: str,
+    schema_path: str,
+    schema_rule: str,
+) {
+    let .Some(fact) = tiered_fact_from_observation(event, "", "", code, schema_path, schema_rule) else { return }
+    let reads = if wire_has(event, "scopedReads") {
+        schema_names(wire_value(event, "scopedReads"))
+    } else {
+        schema_names(wire_value(event, "reads"))
+    }
+    let changes = if wire_has(event, "scopedChanges") {
+        schema_names(wire_value(event, "scopedChanges"))
+    } else {
+        schema_names(wire_value(event, "changes"))
+    }
+    let rec = RecordedEvent {
+        fact: move fact,
+        realization: wire_text(event, "realizationId"),
+        reads,
+        changes,
+    }
+    tap.state.with(|mut s: DevToolsTapState| {
+        s.observed += 1u64
+        if s.count == s.capacity {
+            s.dropped += 1u64
+            return
+        }
+        let idx = (s.first + s.count) % s.capacity
+        if idx == s.events.len() { s.events.push(rec.clone()) }
+        else { s.events[idx] = rec.clone() }
+        s.count += 1u64
+    })
+}
+
+pub fn DevToolsTap.record_observation(tap: DevToolsTap, event: std.json.Value) {
+    tap.record_observation_with_code(event, "", "", "")
+}
+
+priv fn footprint_overlaps(left: str, right: str) -> bool {
+    footprint_subsumes(left, right) || footprint_subsumes(right, left)
+}
+
+/// Suggest cross-caller readbacks from completed direct writes and another
+/// caller's read-only direct interactions sharing overlapping footprints.
+/// Skips denied/fault/proposed writes and stops at an intervening write whose
+/// certainty is not "not-started".
+pub fn suggest_readbacks(calls: Vec<DevToolsCall>, readers: Vec<ReaderSurface>) -> Vec<Readback> {
+    let out = Vec.new<Readback>()
+    for index in 0u64..calls.len() {
+        let write = calls[index].clone()
+        if write.outcome != "returned" { continue }
+        for reader in readers {
+            if reader.caller == write.caller { continue }
+            let shared = Vec.new<str>()
+            for key in write.changes {
+                let matched = false
+                for r in reader.reads {
+                    if footprint_overlaps(key, r) { matched = true; break }
+                }
+                if matched { shared.push(key.clone()) }
+            }
+            if shared.len() == 0 { continue }
+            let observed = false
+            for j in (index + 1u64)..calls.len() {
+                let next = calls[j].clone()
+                let clobbers = false
+                if next.certainty != "not-started" {
+                    for key in next.changes {
+                        for res in shared {
+                            if footprint_overlaps(res, key) { clobbers = true; break }
+                        }
+                        if clobbers { break }
+                    }
+                }
+                let is_read = next.caller == reader.caller &&
+                    next.interaction == reader.interaction &&
+                    next.outcome == "returned"
+                if clobbers || is_read {
+                    observed = next.caller == reader.caller && next.interaction == reader.interaction && is_read
+                    break
+                }
+            }
+            out.push(Readback {
+                after: ReadbackEndpoint { caller: write.caller.clone(), interaction: write.interaction.clone() },
+                read: ReadbackEndpoint { caller: reader.caller.clone(), interaction: reader.interaction.clone() },
+                shared,
+                observed,
+            })
+        }
+    }
+    out
+}
+
+priv fn find_contract_in_program(program_manifest: std.json.Value, interaction_id: str) -> Option<std.json.Value> {
+    let .List { items } = wire_value(program_manifest, "interactions") else { return .None }
+    for i in 0u64..items.len() {
+        let contract = wire_value(items[i], "contract")
+        if wire_text(contract, "id") == interaction_id { return .Some(contract.clone()) }
+    }
+    .None
+}
+
+priv fn extract_readers(callers: Vec<CallerManifest>) -> Vec<ReaderSurface> {
+    let readers = Vec.new<ReaderSurface>()
+    for entry in callers {
+        let actual_program = wire_value(entry.manifest, "actualProgram")
+        let .List { items } = wire_value(entry.manifest, "interactions") else { continue }
+        for i in 0u64..items.len() {
+            let row = items[i].clone()
+            if wire_text(row, "mode") != "direct" { continue }
+            let id = wire_text(row, "interactionId")
+            let .Some(contract) = find_contract_in_program(actual_program, id) else { continue }
+            if schema_names(wire_value(contract, "changes")).len() != 0 { continue }
+            readers.push(ReaderSurface {
+                caller: entry.caller.clone(),
+                interaction: id,
+                reads: schema_names(wire_value(contract, "reads")),
+            })
+        }
+    }
+    readers
+}
+
+priv fn finalize_trace(state: DevToolsTapState) -> DevToolsTrace fails { DevToolsError } {
+    if state.callers.len() == 0 { fail DevToolsError.InvalidFixture }
+    let installation = wire_text(state.callers[0].manifest, "installationId")
+    let installation_digest = wire_text(state.callers[0].manifest, "installationDigest")
+    if installation == "" || !valid_digest(installation_digest) { fail DevToolsError.InvalidFixture }
+
+    let seen_bindings = Vec.new<str>()
+    let programs = Vec.new<CallerDigest>()
+    let projections = Vec.new<CallerDigest>()
+
+    for entry in state.callers {
+        if wire_text(entry.manifest, "installationDigest") != installation_digest {
+            fail DevToolsError.InvalidFixture
+        }
+        let bd = wire_text(entry.manifest, "bindingDigest")
+        if !valid_digest(bd) || seen_bindings.contains(bd) { fail DevToolsError.InvalidFixture }
+        seen_bindings.push(bd)
+        programs.push(CallerDigest {
+            caller: entry.caller.clone(),
+            digest: wire_text(entry.manifest, "actualProgramDigest"),
+        })
+        projections.push(CallerDigest {
+            caller: entry.caller.clone(),
+            digest: wire_text(entry.manifest, "projectionDigest"),
+        })
+    }
+    programs.sort_by_key(|c: CallerDigest| -> str { c.caller.clone() })
+    projections.sort_by_key(|c: CallerDigest| -> str { c.caller.clone() })
+
+    let agg = default_telemetry_aggregator()
+    if state.dropped > 0 { agg.record_dropped(state.dropped, .None) }
+
+    let calls = Vec.new<DevToolsCall>()
+    for i in 0u64..state.count {
+        let idx = (state.first + i) % state.capacity
+        let rec = state.events[idx].clone()
+        agg.ingest(rec.fact.clone())
+        let caller_name = ""
+        for entry in state.callers {
+            if wire_text(entry.manifest, "bindingDigest") == rec.fact.binding_digest {
+                caller_name = entry.caller.clone()
+                break
+            }
+        }
+        if caller_name == "" { fail DevToolsError.UnexpectedBinding }
+        calls.push(DevToolsCall {
+            caller: caller_name,
+            interaction: rec.fact.interaction_id.clone(),
+            realization: rec.realization.clone(),
+            outcome: rec.fact.kind.clone(),
+            certainty: rec.fact.certainty.clone(),
+            changes: rec.changes.clone(),
+            reads: rec.reads.clone(),
+        })
+    }
+
+    let debt = analyze_boundary_debt(agg, default_debt_analysis_options())
+    let comp = wire_value(debt, "completeness")
+    let debt_complete = wire_value(comp, "complete").as_bool() == .Some(true)
+    let debt_observed = (wire_value(comp, "observed").as_i64() ?? -1)
+    let complete = debt_complete &&
+        debt_observed >= 0 &&
+        debt_observed.to_u64() == calls.len() &&
+        calls.len() == state.observed &&
+        calls.len() > 0
+
+    let readers = extract_readers(state.callers)
+    let readbacks = if complete { suggest_readbacks(calls, readers) } else { Vec.new<Readback>() }
+
+    DevToolsTrace {
+        installation,
+        installation_digest,
+        programs,
+        projections,
+        calls,
+        debt,
+        complete,
+        readbacks,
+    }
+}
+
+/// Run an application flow against fresh HostBindings using a bounded ring tap.
+/// Returns zero-payload evidence and cross-caller readback suggestions.
+pub fn observe_with_capacity(capacity: u64, exercise: |DevToolsTap| -> bool) -> DevToolsTrace fails { DevToolsError } {
+    if capacity == 0 { fail DevToolsError.InvalidCapacity }
+    let inner = DevToolsTapState {
+        callers: [], events: [], capacity, first: 0, count: 0, observed: 0, dropped: 0,
+    }
+    let state = std.sync.Mutex.new<DevToolsTapState>(move inner)
+    let tap = DevToolsTap { state }
+    let ok = exercise(tap)
+    let final_state = std.sync.Mutex.into_inner<DevToolsTapState>(move state)
+    if !ok { fail DevToolsError.ExerciseFailed }
+    finalize_trace(final_state)?
+}
+
+pub fn observe(exercise: |DevToolsTap| -> bool) -> DevToolsTrace fails { DevToolsError } {
+    observe_with_capacity(DEFAULT_RING_BUFFER_CAPACITY, exercise)?
+}
+
+priv fn digest_map_json(rows: Vec<CallerDigest>) -> std.json.Value {
+    let o = std.json.object()
+    for r in rows { o.push(r.caller.clone(), host_str(r.digest)) }
+    o.finish()
+}
+
+pub fn DevToolsTrace.programs_json(t: DevToolsTrace) -> std.json.Value {
+    digest_map_json(t.programs)
+}
+
+pub fn DevToolsTrace.projections_json(t: DevToolsTrace) -> std.json.Value {
+    digest_map_json(t.projections)
+}
+
+pub fn DevToolsTrace.to_json(t: DevToolsTrace) -> std.json.Value {
+    let call_items = std.buf.new<std.json.Value>()
+    for c in t.calls {
+        let row = std.json.object()
+        row.push("caller", host_str(c.caller))
+        row.push("interaction", host_str(c.interaction))
+        row.push("realization", host_str(c.realization))
+        row.push("outcome", host_str(c.outcome))
+        row.push("certainty", host_str(c.certainty))
+        row.push("changes", artifact_strings(c.changes))
+        row.push("reads", artifact_strings(c.reads))
+        call_items.push(row.finish())
+    }
+    let rb_items = std.buf.new<std.json.Value>()
+    for r in t.readbacks {
+        let after = std.json.object()
+        after.push("caller", host_str(r.after.caller))
+        after.push("interaction", host_str(r.after.interaction))
+        let read = std.json.object()
+        read.push("caller", host_str(r.read.caller))
+        read.push("interaction", host_str(r.read.interaction))
+        let row = std.json.object()
+        row.push("after", after.finish())
+        row.push("read", read.finish())
+        row.push("shared", artifact_strings(r.shared))
+        row.push("observed", .Bool { value: r.observed })
+        rb_items.push(row.finish())
+    }
+    let o = std.json.object()
+    o.push("installation", host_str(t.installation))
+    o.push("installationDigest", host_str(t.installation_digest))
+    o.push("programs", t.programs_json())
+    o.push("projections", t.projections_json())
+    o.push("calls", .List { items: call_items })
+    o.push("debt", t.debt.clone())
+    o.push("complete", .Bool { value: t.complete })
+    o.push("readbacks", .List { items: rb_items })
+    o.finish()
+}
+
+pub fn BehaviorResult.to_json(r: BehaviorResult) -> std.json.Value {
+    let ev = std.json.object()
+    ev.push("expected", r.expected.clone())
+    ev.push("actual", r.actual.clone())
+    let o = std.json.object()
+    o.push("rule", host_str(r.rule))
+    o.push("verdict", host_str(r.verdict.label()))
+    if r.reason is .Some(reason) { o.push("reason", host_str(reason)) }
+    o.push("evidence", ev.finish())
+    o.push("trace", r.trace.to_json())
+    o.finish()
+}
+
+pub fn BehaviorComparison.to_json(c: BehaviorComparison) -> std.json.Value {
+    let o = std.json.object()
+    o.push("verdict", host_str(c.verdict.label()))
+    o.push("before", c.before.to_json())
+    o.push("after", c.after.to_json())
+    o.finish()
+}
+
+/// Evaluate one explicit application expectation on a fresh observed fixture.
+/// An uninstrumented or lossy trace never passes (verdict = Inconclusive).
+pub fn check_behavior(
+    rule_id: str,
+    expected: std.json.Value,
+    capacity: u64,
+    run: |DevToolsTap| -> Option<std.json.Value>,
+) -> BehaviorResult fails { DevToolsError } {
+    if capacity == 0 { fail DevToolsError.InvalidCapacity }
+    let inner = DevToolsTapState {
+        callers: [], events: [], capacity, first: 0, count: 0, observed: 0, dropped: 0,
+    }
+    let state = std.sync.Mutex.new<DevToolsTapState>(move inner)
+    let tap = DevToolsTap { state }
+    let actual_opt = run(tap)
+    let final_state = std.sync.Mutex.into_inner<DevToolsTapState>(move state)
+    let trace = finalize_trace(final_state)?
+    if actual_opt is .Some(actual) {
+        let verdict = if !trace.complete { BehaviorVerdict.Inconclusive }
+            else if json_equal(expected, actual) { BehaviorVerdict.Pass }
+            else { BehaviorVerdict.Fail }
+        BehaviorResult {
+            rule: rule_id.clone(), verdict, reason: .None,
+            expected: expected.clone(), actual, trace,
+        }
+    } else {
+        BehaviorResult {
+            rule: rule_id.clone(), verdict: .Inconclusive, reason: .Some("input-mismatch"),
+            expected: expected.clone(), actual: .Null, trace,
+        }
+    }
+}
+
+priv fn build_comparison(before: BehaviorResult, after: BehaviorResult) -> BehaviorComparison {
+    let comparable = json_equal(before.trace.programs_json(), after.trace.programs_json()) &&
+        json_equal(before.trace.projections_json(), after.trace.projections_json()) &&
+        json_equal(before.expected, after.expected)
+    let verdict = if !comparable || before.verdict != .Pass || after.verdict == .Inconclusive {
+        CompareVerdict.Inconclusive
+    } else if after.verdict == .Pass {
+        CompareVerdict.Pass
+    } else {
+        CompareVerdict.Regression
+    }
+    BehaviorComparison { verdict, before: before.clone(), after: after.clone() }
+}
+
+/// Compare baseline and candidate fixtures against the same explicit expectation.
+/// Never blesses a broken baseline or mismatched program/projection contracts.
+pub fn compare_behavior(
+    rule_id: str,
+    expected: std.json.Value,
+    capacity: u64,
+    baseline: |DevToolsTap| -> Option<std.json.Value>,
+    candidate: |DevToolsTap| -> Option<std.json.Value>,
+) -> BehaviorComparison fails { DevToolsError } {
+    let before = check_behavior(rule_id, expected, capacity, baseline)?
+    let after = check_behavior(rule_id, expected, capacity, candidate)?
+    build_comparison(before, after)
+}
+
+/// Compare baseline and candidate with prepared input matching: the candidate
+/// receives the baseline's resolved input and returns None if its fixture
+/// state cannot match that input (yielding reason: "input-mismatch").
+pub fn compare_prepared_behavior(
+    rule_id: str,
+    expected: std.json.Value,
+    capacity: u64,
+    baseline: |DevToolsTap| -> Option<PreparedBehavior>,
+    candidate: |DevToolsTap, std.json.Value| -> Option<std.json.Value>,
+) -> BehaviorComparison fails { DevToolsError } {
+    if capacity == 0 { fail DevToolsError.InvalidCapacity }
+    let b_inner = DevToolsTapState {
+        callers: [], events: [], capacity, first: 0, count: 0, observed: 0, dropped: 0,
+    }
+    let b_state = std.sync.Mutex.new<DevToolsTapState>(move b_inner)
+    let b_tap = DevToolsTap { state: b_state }
+    let prep_opt = baseline(b_tap)
+    let b_final = std.sync.Mutex.into_inner<DevToolsTapState>(move b_state)
+    let b_trace = finalize_trace(b_final)?
+
+    let prepared_input = Option<std.json.Value>.None
+    let before = if prep_opt is .Some(prep) {
+        prepared_input = .Some(prep.input.clone())
+        let verdict = if !b_trace.complete { BehaviorVerdict.Inconclusive }
+            else if json_equal(expected, prep.actual) { BehaviorVerdict.Pass }
+            else { BehaviorVerdict.Fail }
+        BehaviorResult {
+            rule: rule_id.clone(), verdict, reason: .None,
+            expected: expected.clone(), actual: prep.actual, trace: b_trace,
+        }
+    } else {
+        BehaviorResult {
+            rule: rule_id.clone(), verdict: .Inconclusive, reason: .Some("input-mismatch"),
+            expected: expected.clone(), actual: .Null, trace: b_trace,
+        }
+    }
+
+    let c_inner = DevToolsTapState {
+        callers: [], events: [], capacity, first: 0, count: 0, observed: 0, dropped: 0,
+    }
+    let c_state = std.sync.Mutex.new<DevToolsTapState>(move c_inner)
+    let c_tap = DevToolsTap { state: c_state }
+    let c_actual = if prepared_input is .Some(ref_input) {
+        candidate(c_tap, ref_input.clone())
+    } else {
+        Option<std.json.Value>.None
+    }
+    let c_final = std.sync.Mutex.into_inner<DevToolsTapState>(move c_state)
+    let c_trace = finalize_trace(c_final)?
+    let after = if c_actual is .Some(actual) {
+        let verdict = if !c_trace.complete { BehaviorVerdict.Inconclusive }
+            else if json_equal(expected, actual) { BehaviorVerdict.Pass }
+            else { BehaviorVerdict.Fail }
+        BehaviorResult {
+            rule: rule_id.clone(), verdict, reason: .None,
+            expected: expected.clone(), actual, trace: c_trace,
+        }
+    } else {
+        BehaviorResult {
+            rule: rule_id.clone(), verdict: .Inconclusive, reason: .Some("input-mismatch"),
+            expected: expected.clone(), actual: .Null, trace: c_trace,
+        }
+    }
+    build_comparison(before, after)
+}
+
+// =========================================================================
+// Synthetic Schema Sampling, Readback Planning, and Suggestion Rendering
+// =========================================================================
+
+pub enum ReadbackSample {
+    None { lookup: Option<std.json.Value> },
+    Schema { value: std.json.Value, lookup: Option<std.json.Value> },
+    ListedId,
+    CurrentRevision { draft: std.json.Value },
+}
+
+pub fn ReadbackSample.source_name(s: ReadbackSample) -> str {
+    match s {
+        .None { .. } => "none",
+        .Schema { .. } => "schema",
+        .ListedId => "listed-id",
+        .CurrentRevision { .. } => "current-revision",
+    }
+}
+
+pub struct PlannedReadback {
+    pub id: str,
+    pub pair: Readback,
+    pub write_alias: str,
+    pub read_alias: str,
+    pub sample: ReadbackSample,
+    pub match_by_id: bool,
+    pub fields: Vec<str>,
+    pub write_input_schema: Option<std.json.Value>,
+}
+
+pub struct ReadbackPlan {
+    pub trace: DevToolsTrace,
+    pub drafts: Vec<PlannedReadback>,
+    pub unsupported: Vec<str>,
+}
+
+priv fn required_property(schema: std.json.Value, key: str) -> Option<std.json.Value> {
+    if !schema_names(schema_member(schema, "required")).contains(key) { return .None }
+    let prop = schema_member(schema_member(schema, "properties"), key)
+    if prop.is_object() { return .Some(prop) }
+    .None
+}
+
+priv fn synthesize_value(schema: std.json.Value, depth: u64) -> Option<std.json.Value> {
+    if depth > 12 || !schema.is_object() { return .None }
+    if schema_has(schema, "const") {
+        let v = schema_member(schema, "const")
+        if accepts_value(schema, v) { return .Some(v) }
+        return .None
+    }
+    if schema_member(schema, "enum") is .List { items } {
+        for i in 0u64..items.len() {
+            if accepts_value(schema, items[i]) { return .Some(items[i].clone()) }
+        }
+        return .None
+    }
+    if schema_member(schema, "oneOf") is .List { items } {
+        for i in 0u64..items.len() {
+            if synthesize_value(items[i], depth + 1u64) is .Some(v) && accepts_value(schema, v) {
+                return .Some(v)
+            }
+        }
+        return .None
+    }
+    if schema_member(schema, "anyOf") is .List { items } {
+        for i in 0u64..items.len() {
+            if synthesize_value(items[i], depth + 1u64) is .Some(v) && accepts_value(schema, v) {
+                return .Some(v)
+            }
+        }
+        return .None
+    }
+    let t = schema_text(schema, "type")
+    if t == "null" {
+        if accepts_value(schema, .Null) { return .Some(.Null) }
+        return .None
+    }
+    if t == "boolean" {
+        let b = std.json.Value.Bool { value: false }
+        if accepts_value(schema, b) { return .Some(b) }
+        let bt = std.json.Value.Bool { value: true }
+        if accepts_value(schema, bt) { return .Some(bt) }
+        return .None
+    }
+    if t == "integer" || t == "number" {
+        let lo = 0.0
+        if schema_bound(schema, "minimum") is .Some(m) && m > lo { lo = m }
+        if schema_bound(schema, "exclusiveMinimum") is .Some(em) {
+            let next = if t == "integer" { std.f64.floor(em) + 1.0 } else { em + 1.0 }
+            if next > lo { lo = next }
+        }
+        if t == "integer" { lo = std.f64.ceil(lo) }
+        let cand = json_f64_value(lo)
+        if accepts_value(schema, cand) { return .Some(cand) }
+        let one = host_num(1)
+        if accepts_value(schema, one) { return .Some(one) }
+        return .None
+    }
+    if t == "string" {
+        let min_len = 0u64
+        if schema_bound(schema, "minLength") is .Some(m) && m > 0.0 { min_len = m.to_u64() }
+        let base = if min_len == 0 { "a" } else { std.text.repeat("a", min_len) }
+        if schema_bound(schema, "maxLength") is .Some(hi) && base.len.to_f64() > hi {
+            base = std.text.repeat("a", hi.to_u64())
+        }
+        let s = host_str(base)
+        if accepts_value(schema, s) { return .Some(s) }
+        return .None
+    }
+    if t == "array" {
+        let min_items = 0u64
+        if schema_bound(schema, "minItems") is .Some(m) && m > 0.0 { min_items = m.to_u64() }
+        let items = std.buf.new<std.json.Value>()
+        let item_schema = schema_member(schema, "items")
+        for _i in 0u64..min_items {
+            if item_schema.is_object() {
+                let .Some(el) = synthesize_value(item_schema, depth + 1u64) else { return .None }
+                items.push(el)
+            } else {
+                items.push(.Null)
+            }
+        }
+        let arr = std.json.Value.List { items }
+        if accepts_value(schema, arr) { return .Some(arr) }
+        return .None
+    }
+    if t == "object" || schema_has(schema, "properties") || schema_has(schema, "required") {
+        let req = schema_names(schema_member(schema, "required"))
+        let props = schema_member(schema, "properties")
+        let o = std.json.object()
+        for key in req {
+            let prop = schema_member(props, key)
+            let val = if prop.is_object() {
+                let .Some(v) = synthesize_value(prop, depth + 1u64) else { return .None }
+                v
+            } else { std.json.Value.Null }
+            o.push(key.clone(), val)
+        }
+        let obj = o.finish()
+        if accepts_value(schema, obj) { return .Some(obj) }
+        return .None
+    }
+    if accepts_value(schema, .Null) { return .Some(.Null) }
+    .None
+}
+
+priv fn object_has_string_value(obj: std.json.Value, target: str) -> bool {
+    if obj is .Object { values, .. } {
+        for i in 0u64..values.len() {
+            if values[i].as_str() == .Some(target.clone()) { return true }
+        }
+    }
+    false
+}
+
+/// Generate a valid synthetic JSON sample for a portable schema, separating
+/// duplicate string placeholders across sibling non-id fields when valid.
+pub fn generate_valid_sample(schema: std.json.Value) -> Option<std.json.Value> {
+    if !valid_schema(schema) { return .None }
+    let .Some(value) = synthesize_value(schema, 0u64) else { return .None }
+    let .Object { keys, values } = value else { return .Some(value) }
+    let result = value.clone()
+    for i in 0u64..keys.len() {
+        let key = keys[i].clone()
+        if key == "id" { continue }
+        let .Some(original) = values[i].as_str() else { continue }
+        let dup = false
+        for j in 0u64..keys.len() {
+            if j != i && values[j].as_str() == .Some(original.clone()) { dup = true; break }
+        }
+        if !dup { continue }
+        let candidates: Vec<str> = ["sample ${key}", key.clone()]
+        for text in candidates {
+            if text == "" || object_has_string_value(result, text) { continue }
+            let next = artifact_field(result, key, host_str(text))
+            if accepts_value(schema, next) {
+                result = next
+                break
+            }
+        }
+    }
+    .Some(result)
+}
+
+/// Plan a readback input sample from write/read input schemas and read target schema.
+pub fn plan_sample(
+    write_input: Option<std.json.Value>,
+    read_input: Option<std.json.Value>,
+    target: std.json.Value,
+    is_list: bool,
+) -> Option<ReadbackSample> {
+    let lookup = Option<std.json.Value>.None
+    if read_input is .Some(rs) {
+        let .Some(lv) = generate_valid_sample(rs) else { return .None }
+        lookup = .Some(lv)
+    }
+    let .Some(ws) = write_input else { return .Some(.None { lookup }) }
+    let .Some(value) = generate_valid_sample(ws) else { return .None }
+    if value is .Object { keys, .. } {
+        if required_property(ws, "id") is .Some(write_id) && required_property(target, "id") is .Some(target_id) {
+            let wt = schema_text(write_id, "type")
+            if wt == schema_text(target_id, "type") {
+                if is_list && read_input is .None && keys.len() == 1 &&
+                   (wt == "integer" || wt == "string") &&
+                   !schema_has(write_id, "const") && !schema_has(write_id, "enum") {
+                    return .Some(.ListedId)
+                }
+                if !is_list && read_input is .Some(rs) && lookup is .Some(lv) {
+                    if lv is .Object { keys: lkeys, .. } {
+                        if lkeys.len() == 1 && required_property(rs, "id") is .Some(_) &&
+                           json_equal(wire_value(value, "id"), wire_value(lv, "id")) &&
+                           required_property(ws, "expectedRevision") is .Some(er) &&
+                           schema_text(er, "type") == "integer" &&
+                           required_property(target, "revision") is .Some(rev) &&
+                           schema_text(rev, "type") == "integer" {
+                            let draft = wire_without(value, "expectedRevision")
+                            return .Some(.CurrentRevision { draft })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .Some(.Schema { value, lookup })
+}
+
+priv fn shared_primitive_fields(write_out: std.json.Value, read_target: std.json.Value) -> Vec<str> {
+    let w_req = schema_names(schema_member(write_out, "required"))
+    let r_req = schema_names(schema_member(read_target, "required"))
+    let w_props = schema_member(write_out, "properties")
+    let r_props = schema_member(read_target, "properties")
+    let out = Vec.new<str>()
+    let primitives: Vec<str> = ["integer", "number", "string", "boolean"]
+    if w_props is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            let key = keys[i].clone()
+            if !w_req.contains(key) || !r_req.contains(key) { continue }
+            let a = values[i].clone()
+            let b = schema_member(r_props, key)
+            let ta = schema_text(a, "type")
+            if a.is_object() && b.is_object() && ta == schema_text(b, "type") && primitives.contains(ta) {
+                out.push(key)
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv struct DirectEntry {
+    alias: str,
+    input_arity: u64,
+    contract: std.json.Value,
+}
+
+priv fn find_direct_entry(manifest: std.json.Value, interaction_id: str) -> Option<DirectEntry> {
+    let .List { items } = wire_value(manifest, "interactions") else { return .None }
+    let expected = wire_value(manifest, "expectedProgram")
+    for i in 0u64..items.len() {
+        let row = items[i].clone()
+        if wire_text(row, "interactionId") != interaction_id || wire_text(row, "mode") != "direct" { continue }
+        let .Some(contract) = find_contract_in_program(expected, interaction_id) else { return .None }
+        let arity = (wire_value(row, "inputArity").as_i64() ?? 1).to_u64()
+        return .Some(DirectEntry { alias: wire_text(row, "alias"), input_arity: arity, contract })
+    }
+    .None
+}
+
+priv fn find_caller_manifest(callers: Vec<CallerManifest>, trace: DevToolsTrace, name: str) -> Option<std.json.Value> {
+    for c in callers {
+        if c.caller != name { continue }
+        if wire_text(c.manifest, "installationDigest") != trace.installation_digest { return .None }
+        for p in trace.programs {
+            if p.caller == name && wire_text(c.manifest, "actualProgramDigest") != p.digest { return .None }
+        }
+        for p in trace.projections {
+            if p.caller == name && wire_text(c.manifest, "projectionDigest") != p.digest { return .None }
+        }
+        return .Some(c.manifest.clone())
+    }
+    .None
+}
+
+/// Plan direct cross-caller readback tests from a complete DevToolsTrace and
+/// the matching caller manifests.
+pub fn plan_readbacks(
+    trace: DevToolsTrace,
+    callers: Vec<CallerManifest>,
+    include_observed: bool,
+) -> ReadbackPlan fails { DevToolsError } {
+    if !trace.complete { fail DevToolsError.IncompleteTrace }
+    let drafts = Vec.new<PlannedReadback>()
+    let seen_ids = Vec.new<str>()
+    let unsupported = Vec.new<str>()
+
+    for pair in trace.readbacks {
+        if pair.observed && !include_observed { continue }
+        let from = pair.after.caller.clone()
+        let to = pair.read.caller.clone()
+        if from == to { fail DevToolsError.InvalidFixture }
+        let .Some(wm) = find_caller_manifest(callers, trace, from) else { fail DevToolsError.InvalidManifest }
+        let .Some(rm) = find_caller_manifest(callers, trace, to) else { fail DevToolsError.InvalidManifest }
+        let .Some(write) = find_direct_entry(wm, pair.after.interaction) else { fail DevToolsError.InvalidManifest }
+        let .Some(read) = find_direct_entry(rm, pair.read.interaction) else { fail DevToolsError.InvalidManifest }
+        if schema_names(wire_value(write.contract, "changes")).len() == 0 ||
+           schema_names(wire_value(read.contract, "changes")).len() != 0 {
+            fail DevToolsError.InvalidManifest
+        }
+        let id = "${from}.${write.alias}.${to}.${read.alias}"
+        if seen_ids.contains(id) { continue }
+        seen_ids.push(id.clone())
+
+        let output = wire_value(read.contract, "outputSchema")
+        let is_list = schema_text(output, "type") == "array" && schema_member(output, "items").is_object()
+        let target = if is_list { schema_member(output, "items") } else { output.clone() }
+        let keys = shared_primitive_fields(wire_value(write.contract, "outputSchema"), target)
+        let match_by_id = is_list && keys.contains("id")
+        let fields = if is_list && !match_by_id { Vec.new<str>() } else { keys }
+
+        let w_in = if write.input_arity > 0 { Option<std.json.Value>.Some(wire_value(write.contract, "inputSchema")) } else { Option<std.json.Value>.None }
+        let r_in = if read.input_arity > 0 { Option<std.json.Value>.Some(wire_value(read.contract, "inputSchema")) } else { Option<std.json.Value>.None }
+        let .Some(sample) = plan_sample(w_in, r_in, target, is_list) else {
+            unsupported.push(id)
+            continue
+        }
+        drafts.push(PlannedReadback {
+            id, pair: pair.clone(), write_alias: write.alias, read_alias: read.alias,
+            sample, match_by_id, fields, write_input_schema: w_in,
+        })
+    }
+    drafts.sort_by_key(|d: PlannedReadback| -> str { d.id.clone() })
+    unsupported.sort()
+    ReadbackPlan { trace: trace.clone(), drafts, unsupported }
+}
+
+/// Render reviewable native Blood readback test suggestions from a ReadbackPlan.
+pub fn render_readback_suggestions(plan: ReadbackPlan) -> str {
+    if plan.drafts.len() == 0 { return "" }
+    let lines = Vec.new<str>()
+    lines.push("// Generated from declared contracts and call order. Review inputs and assertions.")
+    for d in plan.drafts {
+        lines.push("test \"readback ${d.id}\" {")
+        lines.push("    // sample: ${d.sample.source_name()}, write: ${d.pair.after.caller}.${d.write_alias}, read: ${d.pair.read.caller}.${d.read_alias}")
+        if d.fields.len() > 0 {
+            let joined = std.text.join(d.fields, ", ")
+            lines.push("    // suggested agreement fields: ${joined}")
+        } else {
+            lines.push("    // Supply an independent expectation. No comparable primitive fields.")
+        }
+        lines.push("}")
+    }
+    std.text.join(lines, "\n")
+}

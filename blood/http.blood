@@ -106,6 +106,17 @@ pub struct HttpRequest {
 /// validated request metadata to enforce local preconditions and idempotency.
 pub fn serve_http<C>(binding: HostBinding<C>, base: str, req: HttpRequest, actor: C,
     context: fn(CheckedInvocation, C) -> Option<C>) -> HttpFrame {
+    serve_http_with<C>(binding, base, req, actor, HttpContext<C> { resolve: context })
+}
+
+/// Store the resolver with the host when the listener outlives a single frame.
+pub struct HttpContext<C> {
+    pub resolve: fn(CheckedInvocation, C) -> Option<C>,
+}
+
+pub fn serve_http_with<C>(binding: HostBinding<C>, base: str, req: HttpRequest, actor: C,
+    resolver: HttpContext<C>) -> HttpFrame {
+    let context = resolver.resolve
     let route = http_route(base, req.method, req.path)
     if route == .Missing { return refused_frame(404, "ROUTE_NOT_FOUND", "request.url") }
     let .Some(m) = (try checked_manifest(binding.manifest().encode())).ok() else {

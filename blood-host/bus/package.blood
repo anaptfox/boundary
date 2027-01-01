@@ -1,0 +1,5 @@
+Package {
+    name: "boundary-bus",
+    caps: [.Net, .Clock, .Process, .Fs],
+    deps: [Dep { name: "boundary" }],
+}

@@ -1,112 +1,21 @@
 namespace deploy
 
-// One HTTP/1.1 request per connection, fixed-length JSON only. This finite
-// loopback fixture is for testing serve_http, not a general HTTP server.
-// Blood 0.0.19 (2d107f137191b2c89b36998034017627a48fbf34)
-// std/sys/net_tests.blood:85-157 covers ephemeral listeners, bounded appended
-// reads and descriptor ownership. std/sys/net.blood:747-827 sends all bytes.
-priv const HEAD_LIMIT: u64 = 8192
-priv const BODY_LIMIT: u64 = 65536
-
-priv struct BadFrame {}
-
-priv fn read_request(client: std.os.Fd) -> boundary.HttpRequest
-    needs { std.sys.Net } fails { std.sys.IoError, BadFrame } {
-    let bytes = std.bytes.Bytes.new()
-    let end = 0u64
-    loop {
-        let old = bytes.len()
-        if old >= HEAD_LIMIT { fail BadFrame {} }
-        let n = std.sys.Net.recv_upto(client, mut bytes, HEAD_LIMIT - old)?
-        if n == 0 { fail BadFrame {} }
-        // Retain the suffix that might contain a split CRLF separator.
-        let from = if old > 3 { old - 3u64 } else { 0u64 }
-        end = std.bytes.find(bytes.view_of(), from, bytes.len(), b"\r\n\r\n")
-        if end != bytes.len() { break }
-    }
-    let head = std.bytes.to_str_ascii(bytes.view_of()[0..end]) ?? fail BadFrame {}
-    let lines = head.split("\r\n")
-    let line = lines[0].split(" ")
-    if line.len() != 3 || line[2] != "HTTP/1.1" { fail BadFrame {} }
-    let length: Option<u64> = .None
-    let etag = ""
-    let json = false
-    let host = false
-    for i in 1u64..lines.len() {
-        let pair = lines[i].split_once(":") ?? fail BadFrame {}
-        if pair.before == "" { fail BadFrame {} }
-        for c: u32 in pair.before.chars() {
-            if c != '-' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
-                !(c >= '0' && c <= '9') { fail BadFrame {} }
-        }
-        if pair.after.contains("\r") || pair.after.contains("\n") { fail BadFrame {} }
-        let value = pair.after.trim()
-        match pair.before.lower() {
-            "transfer-encoding" | "expect" => { fail BadFrame {} },
-            "host" => {
-                if host || value == "" { fail BadFrame {} }
-                host = true
-            },
-            "content-length" => {
-                if length is .Some(_) || value == "" { fail BadFrame {} }
-                for c: u32 in value.chars() { if c < '0' || c > '9' { fail BadFrame {} } }
-                let size = std.num.parse_u64(value) ?? fail BadFrame {}
-                if size > BODY_LIMIT { fail BadFrame {} }
-                length = .Some(size)
-            },
-            "content-type" => {
-                if json || value.lower() != "application/json" { fail BadFrame {} }
-                json = true
-            },
-            "if-none-match" => { etag = value.clone() },
-            _ => {},
-        }
-    }
-    if !host || (line[0] == "POST" && (!json || length is .None)) { fail BadFrame {} }
-    let size = length ?? 0u64
-    if line[0] != "POST" && size != 0 { fail BadFrame {} }
-    let start = end + 4u64
-    let total = start + size
-    if bytes.len() > total { fail BadFrame {} }
-    while bytes.len() < total {
-        let remaining = total - bytes.len()
-        if std.sys.Net.recv_upto(client, mut bytes, remaining)? == 0 { fail BadFrame {} }
-    }
-    let body = bytes.to_str_range(start, total) ?? fail BadFrame {}
-    boundary.HttpRequest { method: line[0].clone(), path: line[1].clone(), if_none_match: etag, body }
-}
-
 priv fn context(req: boundary.CheckedInvocation, _session: Session) -> Option<Session> {
     if req.request_meta() is .Some(_) { return .None }
-    // The transport never promotes a remote actor to owner.
     .Some(Session { owner: false, writes: std.cell.Cell.new<u64>(0u64) })
 }
 
-priv fn respond(client: std.os.Fd, binding: boundary.HostBinding<Session>)
-    needs { std.sys.Net } fails { std.sys.IoError } {
-    let request = try { read_request(client)? } catch {
-        BadFrame {} => {
-            std.sys.Net.send(client, b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?
-            return
-        },
-        _ => ?,
-    }
-    let actor = Session { owner: false, writes: std.cell.Cell.new<u64>(0u64) }
-    let frame = boundary.serve_http<Session>(binding, "/api", request, actor, context)
-    let response = std.bytes.Bytes.new()
-    response.push_str("HTTP/1.1 ${frame.status} Boundary\r\nConnection: close\r\n")
-    if frame.etag != "" { response.push_str("ETag: ${frame.etag}\r\n") }
-    if frame.cache_control != "" { response.push_str("Cache-Control: ${frame.cache_control}\r\n") }
-    if frame.status != 304 {
-        response.push_str("Content-Type: ${frame.content_type}\r\nContent-Length: ${frame.body.len}\r\n")
-    }
-    response.push_str("\r\n")
-    response.push_str(frame.body)
-    std.sys.Net.send(client, response.view_of())?
+priv fn actor() -> Session {
+    Session { owner: false, writes: std.cell.Cell.new<u64>(0u64) }
 }
 
-pub fn main() needs { std.sys.Net, std.sys.Stdio }
-    fails { std.sys.IoError, std.json.Bad, boundary.IdentityError, boundary.Unrealized } {
+priv fn env_u64(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    let .Some(text) = std.sys.Env.var(name) else { return fallback }
+    std.num.parse_u64(text) ?? fallback
+}
+
+pub fn main() needs { std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.sys.Env }
+    fails { std.sys.IoError, std.json.Bad, boundary.IdentityError, boundary.Unrealized, boundary_http.LimitError } {
     let p = release_program()?
     let handlers = release_handlers()?
     let installation = boundary.install_interactions<Session>(p, "deploy:http", handlers)?
@@ -114,13 +23,13 @@ pub fn main() needs { std.sys.Net, std.sys.Stdio }
     let binding = boundary.bind_projection<Session>(release_projection(p)?, installation, admit)?
     defer binding.close()
 
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4 })?
+    let limits = boundary_http.default_limits()
+    limits.max_connections = env_u64("HTTP_MAX_CONNECTIONS", limits.max_connections)
+    let timeout_ms = env_u64("HTTP_REQUEST_TIMEOUT_MS", 0u64)
+    if timeout_ms > 0u64 { limits.request_timeout_ns = timeout_ms * 1000000u64 }
+    let listener = boundary_http.listen(0u16, limits)?
     defer std.sys.Net.close_quiet(move listener)
-    let port = std.sys.Net.local_port(listener)?
+    let port = boundary_http.local_port(listener)?
     std.sys.Stdio.write_out("${port}\n")?
-    for _request in 0u64..9u64 {
-        let client = std.sys.Net.accept(listener)?
-        defer std.sys.Net.close_quiet(move client)
-        respond(client, binding)?
-    }
+    boundary_http.serve<Session>(listener, binding, "/api", actor, context, limits)?
 }

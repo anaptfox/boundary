@@ -1,0 +1,553 @@
+namespace boundary_control
+
+/// Durable host-side Control journal backed by Blood `std.sys.Fs`.
+///
+/// Every state transition acquires an OS-level exclusive `flock` on
+/// `<dir>/control.lock`, re-reads `<dir>/journal.json` from disk, applies
+/// `boundary.ControlEntry` laws, and commits via `std.sys.Fs.write_durable`
+/// (`SyncMode.Stable`: temp file + fsync + atomic rename + directory fsync).
+///
+/// On `SIGKILL`, the OS kernel releases `flock` immediately while `journal.json`
+/// stays at the last durably committed revision.
+pub enum JournalError {
+    Io { message: str },
+    Corrupt { message: str },
+    CasConflict,
+    NotFound,
+    InvalidEvidence,
+    Control { error: boundary.ControlError },
+    Protocol { error: boundary.ProtocolError },
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+struct JournalState {
+    version: u64,
+    entries: Vec<boundary.ControlEntry>,
+    receipts: Vec<std.json.Value>,
+    head: Option<boundary.ReceiptAnchor>,
+    evidence: Vec<std.json.Value>,
+}
+
+/// Handle to a durable Control journal rooted at `dir`.
+pub struct DurableJournal {
+    priv dir: str,
+}
+
+/// Read-only view over a `DurableJournal`. Cannot approve, grant, execute,
+/// or reconcile.
+pub struct ControlReader {
+    priv journal: DurableJournal,
+}
+
+pub struct StartOutcome {
+    pub permit: bool,
+    pub entry: boundary.ControlEntry,
+    pub status: str,
+}
+
+pub struct ClaimOutcome {
+    pub permit: bool,
+    pub entry: boundary.ControlEntry,
+    pub status: str,
+}
+
+pub struct CompleteOutcome {
+    pub completed: bool,
+    pub entry: boundary.ControlEntry,
+    pub status: str,
+    pub receipt: std.json.Value,
+}
+
+/// Linear fence guard returned by `DurableJournal.enter_apply_fence`.
+///
+/// When `permitted` is `true`, the journal has already durably committed
+/// `phase = "uncertain"` and this guard holds the exclusive OS `flock` across
+/// the host's effect + effect-ledger commit. Call `release()` (via `defer`) as
+/// soon as the effect finishes. On `SIGKILL`, the kernel releases the lock.
+pub linear struct ApplyGuard {
+    priv permitted: bool,
+    priv entry: boundary.ControlEntry,
+    priv status: str,
+    priv lock_fd: Option<std.os.Fd>,
+}
+
+pub fn ApplyGuard.permitted(g: ApplyGuard) -> bool { g.permitted }
+pub fn ApplyGuard.entry(g: ApplyGuard) -> boundary.ControlEntry { g.entry.clone() }
+pub fn ApplyGuard.status(g: ApplyGuard) -> str { g.status.clone() }
+
+pub fn ApplyGuard.release(move g: ApplyGuard) needs { std.sys.Fs } {
+    let ApplyGuard { lock_fd, .. } = move g
+    match move lock_fd {
+        .Some(fd) => {
+            std.sys.Fs.close_quiet(move fd)
+        },
+        .None => {},
+    }
+}
+
+fn io_err(err: std.sys.IoError) -> JournalError {
+    JournalError.Io { message: "io error on ${err.path}" }
+}
+
+fn unlock_and_close(move fd: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.Fs.close_quiet(move fd)
+}
+
+fn lock_path_for(dir: str) -> str { "${dir}/control.lock" }
+fn journal_path_for(dir: str) -> str { "${dir}/journal.json" }
+
+fn empty_state() -> JournalState {
+    JournalState {
+        version: 1,
+        entries: Vec.new<boundary.ControlEntry>(),
+        receipts: Vec.new<std.json.Value>(),
+        head: .None,
+        evidence: Vec.new<std.json.Value>(),
+    }
+}
+
+fn acquire_lock(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { JournalError } {
+    let fd = try { std.sys.Fs.open(lock_path_for(dir), .ReadWriteCreate)? } catch { e => fail io_err(e) }
+    try { std.sys.Fs.lock(fd, .Exclusive)? } catch { e => {
+        std.sys.Fs.close_quiet(move fd)
+        fail io_err(e)
+    } }
+    fd
+}
+
+fn read_state_locked(dir: str) -> JournalState needs { std.sys.Fs } fails { JournalError } {
+    let path = journal_path_for(dir)
+    let present = try { std.sys.Fs.exists(path)? } catch { e => fail io_err(e) }
+    if !present { return empty_state() }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, path: p } => fail JournalError.Io { message: "io error on ${p}" },
+        _ => fail JournalError.Corrupt { message: "journal UTF-8 malformed" },
+    }
+    let state = try { std.json.decode<JournalState>(text)? } catch {
+        _ => fail JournalError.Corrupt { message: "journal JSON invalid" },
+    }
+    if state.version != 1 { fail JournalError.Corrupt { message: "unsupported journal version" } }
+    state
+}
+
+fn write_state_locked(dir: str, state: JournalState) needs { std.sys.Fs } fails { JournalError } {
+    let encoded = std.json.encode(state)
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(encoded)
+    try { std.sys.Fs.write_durable(journal_path_for(dir), buf.view_of(), .Stable)? } catch {
+        e => fail io_err(e),
+    }
+}
+
+fn find_entry_index(entries: Vec<boundary.ControlEntry>, digest: str) -> Option<u64> {
+    for i in 0u64..entries.len() {
+        if entries[i].proposal_digest == digest { return .Some(i) }
+    }
+    .None
+}
+
+fn find_key_index(
+    entries: Vec<boundary.ControlEntry>,
+    requested_by: str,
+    interaction_id: str,
+    idempotency_key: str,
+) -> Option<u64> {
+    for i in 0u64..entries.len() {
+        let req = entries[i].proposal.request
+        if req.requested_by == requested_by &&
+           req.target.interaction_id == interaction_id &&
+           req.idempotency_key == .Some(idempotency_key.clone()) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn ctrl_err(e: boundary.ControlError) -> JournalError {
+    JournalError.Control { error: e }
+}
+
+/// Open or initialize a durable Control journal directory.
+pub fn DurableJournal.open(dir: str) -> DurableJournal needs { std.sys.Fs } fails { JournalError } {
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail io_err(e) }
+    let fd = acquire_lock(dir)?
+    defer unlock_and_close(move fd)
+    let path = journal_path_for(dir)
+    let present = try { std.sys.Fs.exists(path)? } catch { e => fail io_err(e) }
+    if !present {
+        write_state_locked(dir, empty_state())?
+    } else {
+        let _ = read_state_locked(dir)?
+    }
+    DurableJournal { dir: dir.clone() }
+}
+
+pub fn DurableJournal.dir(j: DurableJournal) -> str { j.dir.clone() }
+
+pub fn DurableJournal.reader(j: DurableJournal) -> ControlReader {
+    ControlReader { journal: DurableJournal { dir: j.dir.clone() } }
+}
+
+pub fn DurableJournal.get(j: DurableJournal, digest: str)
+    -> Option<boundary.ControlEntry> needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_entry_index(state.entries, digest) else { return .None }
+    .Some(state.entries[idx].clone())
+}
+
+pub fn DurableJournal.find_by_key(
+    j: DurableJournal,
+    requested_by: str,
+    interaction_id: str,
+    idempotency_key: str,
+) -> Option<boundary.ControlEntry> needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_key_index(state.entries, requested_by, interaction_id, idempotency_key) else {
+        return .None
+    }
+    .Some(state.entries[idx].clone())
+}
+
+pub fn DurableJournal.list(j: DurableJournal)
+    -> Vec<boundary.ControlEntry> needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    read_state_locked(j.dir)?.entries
+}
+
+pub fn DurableJournal.receipts(j: DurableJournal)
+    -> Vec<std.json.Value> needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    read_state_locked(j.dir)?.receipts
+}
+
+pub fn DurableJournal.receipt_head(j: DurableJournal)
+    -> Option<boundary.ReceiptAnchor> needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    read_state_locked(j.dir)?.head
+}
+
+pub fn DurableJournal.evidence(j: DurableJournal)
+    -> Vec<std.json.Value> needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    read_state_locked(j.dir)?.evidence
+}
+
+pub fn DurableJournal.verify_receipts(
+    j: DurableJournal,
+    anchor: Option<boundary.ReceiptAnchor>,
+) -> bool needs { std.sys.Fs } fails { JournalError } {
+    let chain = j.receipts()?
+    boundary.verify_receipt_chain(chain, anchor)
+}
+
+/// Compare-and-swap an entire `ControlEntry` against `expected_revision`.
+/// Returns `false` if the row is absent or its revision no longer matches.
+pub fn DurableJournal.cas(
+    j: DurableJournal,
+    expected_revision: u64,
+    row: boundary.ControlEntry,
+) -> bool needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_entry_index(state.entries, row.proposal_digest) else { return false }
+    if state.entries[idx].revision != expected_revision || row.revision != expected_revision + 1u64 {
+        return false
+    }
+    state.entries[idx] = row.clone()
+    write_state_locked(j.dir, state)?
+    true
+}
+
+pub fn DurableJournal.approve(
+    j: DurableJournal,
+    digest: str,
+    auth: boundary.ControlAuthority,
+) -> boundary.ControlEntry needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_entry_index(state.entries, digest) else { fail JournalError.NotFound }
+    let row = state.entries[idx].clone()
+    try { row.approve(digest, auth)? } catch { e => fail ctrl_err(e) }
+    state.entries[idx] = row.clone()
+    write_state_locked(j.dir, state)?
+    row
+}
+
+pub fn DurableJournal.grant(
+    j: DurableJournal,
+    digest: str,
+    auth: boundary.ControlAuthority,
+    grant_id: str,
+    expires_at: u64,
+) -> boundary.ControlEntry needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_entry_index(state.entries, digest) else { fail JournalError.NotFound }
+    let row = state.entries[idx].clone()
+    try { row.grant(digest, auth, grant_id, expires_at)? } catch { e => fail ctrl_err(e) }
+    state.entries[idx] = row.clone()
+    write_state_locked(j.dir, state)?
+    row
+}
+
+pub fn DurableJournal.start(
+    j: DurableJournal,
+    digest: str,
+    current: boundary.ControlTarget,
+    grant_id: str,
+    auth: boundary.ControlAuthority,
+    checks: boundary.ControlPreflight,
+    attempt_id: str,
+    lease: boundary.ControlLease,
+) -> StartOutcome needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_entry_index(state.entries, digest) else { fail JournalError.NotFound }
+    let row = state.entries[idx].clone()
+    let before_rev = row.revision
+    let permit = try { row.start(current, grant_id, auth, checks, attempt_id, lease)? } catch {
+        e => fail ctrl_err(e),
+    }
+    if row.revision != before_rev {
+        state.entries[idx] = row.clone()
+        write_state_locked(j.dir, state)?
+    }
+    let status = try { row.status()? } catch { e => fail ctrl_err(e) }
+    StartOutcome { permit, entry: row, status }
+}
+
+pub fn DurableJournal.renew(
+    j: DurableJournal,
+    digest: str,
+    fence: u64,
+    lease: boundary.ControlLease,
+) -> boundary.ControlEntry needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_entry_index(state.entries, digest) else { fail JournalError.NotFound }
+    let row = state.entries[idx].clone()
+    try { row.renew(fence, lease)? } catch { e => fail ctrl_err(e) }
+    state.entries[idx] = row.clone()
+    write_state_locked(j.dir, state)?
+    row
+}
+
+/// Atomically re-read the durable row, re-check the attempt lease, fence, and
+/// active authority root, and durably consume apply permission (`phase = "uncertain"`).
+///
+/// When `guard.permitted()` is `true`, the returned linear `ApplyGuard` retains
+/// the exclusive journal `flock` so the host can commit its effect and effect
+/// ledger before any concurrent recovery process can claim or settle the slot.
+/// Always pair with `defer guard.release()`.
+pub fn DurableJournal.enter_apply_fence(
+    j: DurableJournal,
+    digest: str,
+    owner: str,
+    fence: u64,
+    now: u64,
+    active_root: bool,
+) -> ApplyGuard needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    let state = try { read_state_locked(j.dir)? } catch { e => {
+        unlock_and_close(move fd)
+        fail e
+    } }
+    let .Some(idx) = find_entry_index(state.entries, digest) else {
+        unlock_and_close(move fd)
+        fail JournalError.NotFound
+    }
+    let row = state.entries[idx].clone()
+    let before_rev = row.revision
+    let permit = try { row.before_apply(owner, fence, now, active_root)? } catch { e => {
+        unlock_and_close(move fd)
+        fail ctrl_err(e)
+    } }
+    if row.revision != before_rev {
+        state.entries[idx] = row.clone()
+        try { write_state_locked(j.dir, state)? } catch { e => {
+            unlock_and_close(move fd)
+            fail e
+        } }
+    }
+    let status = try { row.status()? } catch { e => {
+        unlock_and_close(move fd)
+        fail ctrl_err(e)
+    } }
+    if permit {
+        return ApplyGuard { permitted: true, entry: row, status, lock_fd: .Some(move fd) }
+    }
+    unlock_and_close(move fd)
+    ApplyGuard { permitted: false, entry: row, status, lock_fd: .None }
+}
+
+pub fn DurableJournal.claim(
+    j: DurableJournal,
+    digest: str,
+    current: boundary.ControlTarget,
+    attempt_id: str,
+    auth: boundary.ControlAuthority,
+    lease: boundary.ControlLease,
+) -> ClaimOutcome needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_entry_index(state.entries, digest) else { fail JournalError.NotFound }
+    let row = state.entries[idx].clone()
+    let before_rev = row.revision
+    let permit = try { row.claim(current, attempt_id, auth, lease)? } catch {
+        e => fail ctrl_err(e),
+    }
+    if row.revision != before_rev {
+        state.entries[idx] = row.clone()
+        write_state_locked(j.dir, state)?
+    }
+    let status = try { row.status()? } catch { e => fail ctrl_err(e) }
+    ClaimOutcome { permit, entry: row, status }
+}
+
+pub fn DurableJournal.complete(
+    j: DurableJournal,
+    digest: str,
+    owner: str,
+    fence: u64,
+    now: u64,
+    receipt_id: str,
+    output: std.json.Value,
+    checks: boundary.ControlVerification,
+    chain_receipts: bool,
+    evidence_event: Option<std.json.Value>,
+) -> CompleteOutcome needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_entry_index(state.entries, digest) else { fail JournalError.NotFound }
+    let row = state.entries[idx].clone()
+    let ok = try { row.complete(owner, fence, now, receipt_id, output, checks)? } catch {
+        e => fail ctrl_err(e),
+    }
+    if !ok {
+        let status = try { row.status()? } catch { e => fail ctrl_err(e) }
+        return CompleteOutcome { completed: false, entry: row, status, receipt: .Null }
+    }
+    let base_receipt = try { row.receipt()? } catch { e => fail ctrl_err(e) }
+    let stored_receipt = base_receipt.clone()
+    if chain_receipts {
+        let chained = try { boundary.chain_receipt(base_receipt, state.head)? } catch {
+            e => fail ctrl_err(e),
+        }
+        let digest_hex = try { boundary.receipt_digest(chained)? } catch {
+            e => fail ctrl_err(e),
+        }
+        let next_seq = state.receipts.len() + 1u64
+        state.receipts.push(chained.clone())
+        state.head = .Some(boundary.ReceiptAnchor {
+            expected_head_sequence: next_seq,
+            expected_head_digest: digest_hex,
+        })
+        stored_receipt = chained
+    }
+    if evidence_event is .Some(ev) {
+        let published = boundary.publish_execution_evidence(ev, |_v: std.json.Value| -> bool { true })
+        if published != .Published { fail JournalError.InvalidEvidence }
+        state.evidence.push(ev.clone())
+    }
+    state.entries[idx] = row.clone()
+    write_state_locked(j.dir, state)?
+    let status = try { row.status()? } catch { e => fail ctrl_err(e) }
+    CompleteOutcome { completed: true, entry: row, status, receipt: stored_receipt }
+}
+
+pub fn DurableJournal.not_applied(
+    j: DurableJournal,
+    digest: str,
+    owner: str,
+    fence: u64,
+    now: u64,
+    reason: str,
+    evidence_event: Option<std.json.Value>,
+) -> boundary.ControlEntry needs { std.sys.Fs } fails { JournalError } {
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    let .Some(idx) = find_entry_index(state.entries, digest) else { fail JournalError.NotFound }
+    let row = state.entries[idx].clone()
+    try { row.not_applied(owner, fence, now, reason)? } catch { e => fail ctrl_err(e) }
+    if evidence_event is .Some(ev) {
+        let published = boundary.publish_execution_evidence(ev, |_v: std.json.Value| -> bool { true })
+        if published != .Published { fail JournalError.InvalidEvidence }
+        state.evidence.push(ev.clone())
+    }
+    state.entries[idx] = row.clone()
+    write_state_locked(j.dir, state)?
+    row
+}
+
+pub fn DurableJournal.record_evidence(
+    j: DurableJournal,
+    event: std.json.Value,
+) needs { std.sys.Fs } fails { JournalError } {
+    let published = boundary.publish_execution_evidence(event, |_v: std.json.Value| -> bool { true })
+    if published != .Published { fail JournalError.InvalidEvidence }
+    let fd = acquire_lock(j.dir)?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(j.dir)?
+    state.evidence.push(event.clone())
+    write_state_locked(j.dir, state)?
+}
+
+// ---------------------------------------------------------------------------
+// ControlReader: read-only projection of DurableJournal
+// ---------------------------------------------------------------------------
+
+pub fn ControlReader.get(r: ControlReader, digest: str)
+    -> Option<boundary.ControlEntry> needs { std.sys.Fs } fails { JournalError } {
+    r.journal.get(digest)?
+}
+
+pub fn ControlReader.status(r: ControlReader, digest: str)
+    -> Option<str> needs { std.sys.Fs } fails { JournalError } {
+    let .Some(row) = r.journal.get(digest)? else { return .None }
+    let s = try { row.status()? } catch { e => fail ctrl_err(e) }
+    .Some(s)
+}
+
+pub fn ControlReader.list(r: ControlReader)
+    -> Vec<boundary.ControlEntry> needs { std.sys.Fs } fails { JournalError } {
+    r.journal.list()?
+}
+
+pub fn ControlReader.receipts(r: ControlReader)
+    -> Vec<std.json.Value> needs { std.sys.Fs } fails { JournalError } {
+    r.journal.receipts()?
+}
+
+pub fn ControlReader.receipt_head(r: ControlReader)
+    -> Option<boundary.ReceiptAnchor> needs { std.sys.Fs } fails { JournalError } {
+    r.journal.receipt_head()?
+}
+
+pub fn ControlReader.evidence(r: ControlReader)
+    -> Vec<std.json.Value> needs { std.sys.Fs } fails { JournalError } {
+    r.journal.evidence()?
+}
+
+pub fn ControlReader.verify_receipts(
+    r: ControlReader,
+    anchor: Option<boundary.ReceiptAnchor>,
+) -> bool needs { std.sys.Fs } fails { JournalError } {
+    r.journal.verify_receipts(anchor)?
+}

@@ -121,3 +121,38 @@ test "typed contracts plug into core projections and separate local empty object
     let typed = project([select("status", read, .Direct)?, select("edit", edit, .DirectAndRequest)?])?
     assert typed.digest_str() == p.digest()
 }
+
+test "compile a Handoff host and typed projection from one selection list" {
+    let docs = InteractionDocumentation.empty().with_summary("Read status")
+    let read = compile_handoff_zero<str>("app.status", Footprint.read_only(["status"]), .None, docs)?
+    let edit = compile_typed_interaction<str, str>("app.edit", Footprint.changes_state([], ["status"]), .None, docs)?
+    let both = compile_surface([select("status", read, .Direct)?, select("edit", edit, .DirectAndRequest)?])?
+    assert both.typed.digest_str() == both.projection.digest()
+    assert both.typed.manifest().program().digest_str() == both.program.digest()
+    let local = compile_zero_input_interaction<str>("app.status", Footprint.read_only(["status"]), .None, docs)?
+    assert (try compile_surface([select("status", local, .Direct)?])).ok() is .None
+}
+
+test "import recompiles the contract and checks every descriptor field" {
+    let desc = compile_handoff_zero<str>("app.status", Footprint.read_only(["status"]), .None,
+        InteractionDocumentation.empty().with_summary("Read status"))?.descriptor()
+        .with_annotations(std.json.Value.parse(r#"{"owner":"desk"}"#)?)?
+    let json = desc.to_json()
+    let restored = compile_descriptor(json, .Zero)?
+    assert restored.contract_digest_str() == desc.contract_digest().as_str()
+    assert canonical_json(restored.descriptor().to_json())? == canonical_json(json)?
+    let text = json.encode()
+    for bad in [
+        text.replace("app.status", "app.other"),
+        text.replace("contractDigest", "unverified"),
+        text.replace("annotations", "unknown"),
+        text.replace("outputSchema", "otherSchema"),
+        text.replace("Read status", "Read status extra"),
+    ] {
+        let result = try compile_descriptor(std.json.Value.parse(bad)?, .Zero)
+        if bad.contains("Read status extra") {
+            // Documentation is deliberately outside contract identity.
+            assert result is .Ok(_)
+        } else { assert result is .Err(_) }
+    }
+}

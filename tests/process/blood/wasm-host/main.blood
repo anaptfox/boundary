@@ -1,0 +1,535 @@
+namespace wasm_host_proof
+
+priv struct ProofError { message: str }
+
+priv fn fail_msg(message: str) fails { ProofError } {
+    fail ProofError { message: message.clone() }
+}
+
+priv fn expect(cond: bool, message: str) fails { ProofError } {
+    if !cond { fail ProofError { message: message.clone() } }
+}
+
+priv fn read_file_bytes(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { ProofError } {
+    let bytes = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into(path, mut bytes)? } catch {
+        _ => fail ProofError { message: "failed reading fixture: ${path}" },
+    }
+    bytes
+}
+
+priv fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { ProofError } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        _ => fail ProofError { message: "failed reading json: ${path}" },
+    }
+    try { std.json.Value.parse(text)? } catch {
+        _ => fail ProofError { message: "failed parsing json: ${path}" },
+    }
+}
+
+priv fn j_str(obj: std.json.Value, key: str) -> str fails { ProofError } {
+    let v = try { obj.get(key)? } catch {
+        _ => fail ProofError { message: "missing key: ${key}" },
+    }
+    let .Some(s) = v.as_str() else { fail ProofError { message: "key not string: ${key}" } }
+    s
+}
+
+priv fn j_u64(obj: std.json.Value, key: str) -> u64 fails { ProofError } {
+    let v = try { obj.get(key)? } catch {
+        _ => fail ProofError { message: "missing key: ${key}" },
+    }
+    let .Some(n) = v.as_u64() else { fail ProofError { message: "key not u64: ${key}" } }
+    n
+}
+
+priv fn j_bool(obj: std.json.Value, key: str) -> bool fails { ProofError } {
+    let v = try { obj.get(key)? } catch {
+        _ => fail ProofError { message: "missing key: ${key}" },
+    }
+    let .Some(b) = v.as_bool() else { fail ProofError { message: "key not bool: ${key}" } }
+    b
+}
+
+priv fn j_strings(v: std.json.Value) -> Vec<str> fails { ProofError } {
+    let .List { items } = v else { fail ProofError { message: "expected json list" } }
+    let out = Vec.new<str>()
+    for i in 0u64..items.len() {
+        let .Some(s) = items[i].as_str() else { fail ProofError { message: "list item not string" } }
+        out.push(s.clone())
+    }
+    out
+}
+
+priv fn j_list_len(v: std.json.Value) -> u64 fails { ProofError } {
+    let .List { items } = v else { fail ProofError { message: "expected json list" } }
+    items.len()
+}
+
+priv fn j_list_item(v: std.json.Value, index: u64) -> std.json.Value fails { ProofError } {
+    let .List { items } = v else { fail ProofError { message: "expected json list" } }
+    items[index].clone()
+}
+
+priv fn certainty_token(c: boundary_wasm_host.Certainty) -> str {
+    match c {
+        .NotStarted => "not-started",
+        .Unknown => "unknown",
+    }
+}
+
+priv fn outcome_token(outcome: boundary_wasm_host.GuestOutcome) -> str {
+    match outcome {
+        .Returned { .. } => "completed",
+        .DeclaredError { .. } => "declared-error",
+        .Fault { certainty, .. } => certainty_token(certainty),
+    }
+}
+
+priv struct ExerciseResult {
+    outcomes: Vec<str>,
+    host_calls: u64,
+}
+
+priv fn exercise_abi_fixture(
+    engine: str,
+    bytes: [u8],
+    iface: str,
+    provided: Vec<str>,
+    calls: u64,
+    reply: str,
+    declared_err: bool,
+    limit: u64,
+    persistent: bool,
+    do_invoke: bool,
+) -> ExerciseResult needs { std.sys.Process } fails { ProofError } {
+    let admission = try { boundary.admit_guest_component(bytes, iface, provided)? } catch {
+        boundary.ComponentError.Malformed | boundary.ComponentError.Unsupported |
+        boundary.ComponentError.Limit | boundary.ComponentError.InvalidOffer => {
+            return ExerciseResult { outcomes: ["not-started"], host_calls: 0u64 }
+        },
+    }
+    let .Admitted { component } = admission else {
+        return ExerciseResult { outcomes: ["not-started"], host_calls: 0u64 }
+    }
+    let lifetime = if persistent {
+        boundary_wasm_host.Lifetime.Persistent
+    } else {
+        boundary_wasm_host.Lifetime.PerCall
+    }
+    let limits = boundary_wasm_host.ResourceLimits { hostcall_copy_bytes: limit }
+    let host_calls = 0u64
+    let guest = try {
+        boundary_wasm_host.start_guest(engine, component, lifetime, limits, |name: str, req: str| -> boundary.GuestReply {
+            if name != "images" || req != "abcdefghijklmnop" { return .Unknown }
+            host_calls += 1u64
+            if declared_err { return .DeclaredError { text: reply.clone() } }
+            .Returned { text: reply.clone() }
+        })?
+    } catch {
+        boundary_wasm_host.HostError.Refused { certainty, .. } => {
+            return ExerciseResult { outcomes: [certainty_token(certainty)], host_calls }
+        },
+        _ => fail ProofError { message: "unexpected host error during start_guest" },
+    }
+    defer guest.close()
+    if !do_invoke {
+        return ExerciseResult { outcomes: ["completed"], host_calls }
+    }
+    let outcomes = Vec.new<str>()
+    for _i in 0u64..calls {
+        let out = guest.call("run", "", |name: str, req: str| -> boundary.GuestReply {
+            if name != "images" || req != "abcdefghijklmnop" { return .Unknown }
+            host_calls += 1u64
+            if declared_err { return .DeclaredError { text: reply.clone() } }
+            .Returned { text: reply.clone() }
+        })
+        if out is .Returned { text } {
+            expect(text == reply, "expected reply text ${reply}, got ${text}")?
+        } else if out is .DeclaredError { text } {
+            expect(declared_err && text == reply, "unexpected declared error payload: ${text}")?
+        }
+        outcomes.push(outcome_token(out))
+    }
+    ExerciseResult { outcomes, host_calls }
+}
+
+priv fn prove_plugin_import_abi(root: str, engine: str) -> (u64, u64)
+    needs { std.sys.Fs, std.sys.Process } fails { ProofError } {
+    let abi = read_json("${root}/tests/conformance/v1/plugin-import-abi.json")?
+    expect(j_u64(abi, "version")? == 1u64, "abi version != 1")?
+    let iface = j_str(abi, "interface")?
+    let provided = j_strings(try { abi.get("provided")? } catch { _ => fail ProofError { message: "missing provided" } })?
+    let fixtures = try { abi.get("fixtures")? } catch { _ => fail ProofError { message: "missing fixtures" } }
+    let cases = try { abi.get("cases")? } catch { _ => fail ProofError { message: "missing cases" } }
+    let abi_count = j_list_len(cases)?
+    for i in 0u64..abi_count {
+        let row = j_list_item(cases, i)?
+        let name = j_str(row, "name")?
+        let fixture_key = j_str(row, "fixture")?
+        let rel = j_str(fixtures, fixture_key)?
+        let bytes = read_file_bytes("${root}/${rel}")?
+        let do_invoke = j_bool(row, "invoke")?
+        let expected_certainty = j_str(row, "certainty")?
+        let expected_calls = j_u64(row, "hostCalls")?
+        let res = exercise_abi_fixture(
+            engine, bytes.view_of(), iface, provided, 1u64, "{}", false,
+            boundary.DEFAULT_HOSTCALL_COPY_BYTES, false, do_invoke,
+        )?
+        expect(res.outcomes.len() == 1u64 && res.outcomes[0] == expected_certainty,
+            "abi case ${name}: expected ${expected_certainty}, got ${res.outcomes[0]}")?
+        expect(res.host_calls == expected_calls,
+            "abi case ${name}: expected ${expected_calls} host calls, got ${res.host_calls}")?
+    }
+
+    let budget_obj = try { abi.get("hostcallCopyBudget")? } catch { _ => fail ProofError { message: "missing hostcallCopyBudget" } }
+    expect(j_u64(budget_obj, "default")? == boundary.DEFAULT_HOSTCALL_COPY_BYTES, "default copy budget mismatch")?
+    let bcases = try { budget_obj.get("cases")? } catch { _ => fail ProofError { message: "missing budget cases" } }
+    let budget_count = j_list_len(bcases)?
+    for i in 0u64..budget_count {
+        let row = j_list_item(bcases, i)?
+        let name = j_str(row, "name")?
+        let fixture_key = j_str(row, "fixture")?
+        let rel = j_str(fixtures, fixture_key)?
+        let bytes = read_file_bytes("${root}/${rel}")?
+        let limit = j_u64(row, "limit")?
+        let calls = j_u64(row, "calls")?
+        let reply = j_str(row, "reply")?
+        let declared_err = j_str(row, "replyKind")? == "err"
+        let persistent = j_str(row, "lifetime")? == "persistent"
+        let expected_outcomes = j_strings(try { row.get("outcomes")? } catch { _ => fail ProofError { message: "missing outcomes" } })?
+        let expected_calls = j_u64(row, "hostCalls")?
+        let res = exercise_abi_fixture(
+            engine, bytes.view_of(), iface, provided, calls, reply, declared_err, limit, persistent, true,
+        )?
+        expect(res.outcomes.len() == expected_outcomes.len(),
+            "budget case ${name}: outcome count mismatch")?
+        for k in 0u64..expected_outcomes.len() {
+            expect(res.outcomes[k] == expected_outcomes[k],
+                "budget case ${name}[${k}]: expected ${expected_outcomes[k]}, got ${res.outcomes[k]}")?
+        }
+        expect(res.host_calls == expected_calls,
+            "budget case ${name}: expected ${expected_calls} host calls, got ${res.host_calls}")?
+    }
+    (abi_count, budget_count)
+}
+
+priv fn prove_import_subset(root: str, engine: str) -> u64
+    needs { std.sys.Fs, std.sys.Process } fails { ProofError } {
+    let subset = read_json("${root}/tests/conformance/v1/wasm-import-subset.json")?
+    expect(j_u64(subset, "version")? == 1u64, "subset version != 1")?
+    let default_iface = j_str(subset, "interface")?
+    let fixtures = try { subset.get("fixtures")? } catch { _ => fail ProofError { message: "missing fixtures" } }
+    let cases = try { subset.get("cases")? } catch { _ => fail ProofError { message: "missing cases" } }
+    let count = j_list_len(cases)?
+    for i in 0u64..count {
+        let row = j_list_item(cases, i)?
+        let name = j_str(row, "name")?
+        let comp = j_str(row, "component")?
+        let rel = j_str(fixtures, comp)?
+        let bytes = read_file_bytes("${root}/${rel}")?
+        let iface = if (try row.get("interface")).ok() is .Some(v) {
+            if v.as_str() is .Some(override_iface) { override_iface } else { default_iface }
+        } else {
+            default_iface
+        }
+        let provided = j_strings(try { row.get("provided")? } catch { _ => fail ProofError { message: "missing provided" } })?
+        let expected = try { row.get("expected")? } catch { _ => fail ProofError { message: "missing expected" } }
+        let expected_status = j_str(expected, "status")?
+        let admitted = try { boundary.admit_guest_component(bytes.view_of(), iface, provided)? } catch {
+            _ => {
+                expect(expected_status == "refused", "subset case ${name}: unexpected ComponentError for satisfied case")?
+                continue
+            },
+        }
+        match admitted {
+            .Refused { report } => {
+                expect(expected_status == "refused", "subset case ${name}: expected satisfied, got refused")?
+                expect(j_str(report, "authorityDigest")? == j_str(expected, "authorityDigest")?,
+                    "subset case ${name}: authorityDigest mismatch")?
+            },
+            .Admitted { component } => {
+                expect(expected_status == "satisfied", "subset case ${name}: expected refused, got admitted")?
+                expect(component.authority_digest() == j_str(expected, "authorityDigest")?,
+                    "subset case ${name}: authorityDigest mismatch")?
+                let expected_digest = component.component_digest()
+                let guest = try {
+                    boundary_wasm_host.start_guest(
+                        engine, component, .PerCall, boundary_wasm_host.ResourceLimits {},
+                        |_n: str, _r: str| -> boundary.GuestReply { .Returned { text: "{}" } },
+                    )?
+                } catch {
+                    _ => fail ProofError { message: "subset case ${name}: admitted component failed native start" },
+                }
+                defer guest.close()
+                expect(guest.component_digest() == expected_digest, "subset case ${name}: digest mismatch")?
+            },
+        }
+    }
+    count
+}
+
+priv fn prove_unknown_uncatchable(root: str, engine: str)
+    needs { std.sys.Fs, std.sys.Process } fails { ProofError } {
+    let bytes = read_file_bytes("${root}/tests/process/blood/wasm-host/fixtures/catch-err.component.wasm")?
+    let iface = "boundary:guest/footprints@1.0.0"
+    let admitted = try { boundary.admit_guest_component(bytes.view_of(), iface, ["images"])? } catch {
+        _ => fail ProofError { message: "catch-err fixture failed admission" },
+    }
+    let .Admitted { component } = admitted else { fail ProofError { message: "catch-err refused" } }
+    let guest = try {
+        boundary_wasm_host.start_guest(
+            engine, component, .PerCall, boundary_wasm_host.ResourceLimits {},
+            |_n: str, _r: str| -> boundary.GuestReply { .Returned { text: "{}" } },
+        )?
+    } catch {
+        _ => fail ProofError { message: "catch-err failed start" },
+    }
+    defer guest.close()
+
+    let ok_out = guest.call("run", "", |_n: str, _r: str| -> boundary.GuestReply { .Returned { text: "{}" } })
+    expect(ok_out is .Returned { text } && text == "saw-ok", "catch-err ok path mismatch")?
+
+    let err_out = guest.call("run", "", |_n: str, _r: str| -> boundary.GuestReply { .DeclaredError { text: "{}" } })
+    expect(err_out is .Returned { text } && text == "caught-err", "catch-err declared-error catch path mismatch")?
+
+    let unk_out = guest.call("run", "", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    expect(unk_out is .Fault { certainty: .Unknown, .. },
+        "GuestReply.Unknown MUST trap guest and report Fault(Unknown), never be caught into ok")?
+}
+
+priv fn prove_resource_bounds_and_lifetimes(root: str, engine: str)
+    needs { std.sys.Fs, std.sys.Process } fails { ProofError } {
+    let ops_bytes = read_file_bytes("${root}/tests/process/blood/wasm-host/fixtures/bounded-ops.component.wasm")?
+    let iface = "boundary:guest/footprints@1.0.0"
+
+    // 1. Invalid limits fail closed before spawning engine.
+    let .Admitted { component: bad_lim_comp } = (try { boundary.admit_guest_component(ops_bytes.view_of(), iface, [])? } catch {
+        _ => fail ProofError { message: "bounded-ops failed admission" },
+    }) else { fail ProofError { message: "bounded-ops refused" } }
+    let invalid_res = try {
+        let g = boundary_wasm_host.start_guest(
+            engine, bad_lim_comp, .PerCall, boundary_wasm_host.ResourceLimits { call_fuel: 0 },
+            |_n: str, _r: str| -> boundary.GuestReply { .Unknown },
+        )?
+        g.close()
+        false
+    } catch {
+        boundary_wasm_host.HostError.InvalidLimits => true,
+        boundary_wasm_host.HostError.TamperedComponent |
+        boundary_wasm_host.HostError.SpawnFailed { .. } |
+        boundary_wasm_host.HostError.Refused { .. } |
+        boundary_wasm_host.HostError.Protocol { .. } => false,
+    }
+    expect(invalid_res, "zero call_fuel must fail with HostError.InvalidLimits")?
+
+    // 2. PerCall lifetime isolates guest state across calls + declared error + missing export.
+    let .Admitted { component: per_call_comp } = (try { boundary.admit_guest_component(ops_bytes.view_of(), iface, [])? } catch {
+        _ => fail ProofError { message: "bounded-ops admission failed" },
+    }) else { fail ProofError { message: "bounded-ops refused" } }
+    let per_call = try {
+        boundary_wasm_host.start_guest(
+            engine, per_call_comp, .PerCall, boundary_wasm_host.ResourceLimits {},
+            |_n: str, _r: str| -> boundary.GuestReply { .Unknown },
+        )?
+    } catch { _ => fail ProofError { message: "bounded-ops per-call start failed" } }
+    defer per_call.close()
+    let c1 = per_call.call("run", "c", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    let c2 = per_call.call("run", "c", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    expect(c1 is .Returned { text } && text == "1", "per-call count 1 failed")?
+    expect(c2 is .Returned { text } && text == "1", "per-call must reset state on call 2")?
+    let de = per_call.call("run", "e", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    expect(de is .DeclaredError { text } && text == "domain-error", "guest declared error mismatch")?
+    let missing = per_call.call("no-such-export", "", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    expect(missing is .Fault { certainty: .Unknown, .. }, "missing export must fault with Unknown")?
+
+    // 3. Persistent lifetime retains state, traps on call fuel exhaustion, and recovers on next call.
+    let .Admitted { component: persist_comp } = (try { boundary.admit_guest_component(ops_bytes.view_of(), iface, [])? } catch {
+        _ => fail ProofError { message: "bounded-ops admission failed" },
+    }) else { fail ProofError { message: "bounded-ops refused" } }
+    let persist = try {
+        boundary_wasm_host.start_guest(
+            engine, persist_comp, .Persistent,
+            boundary_wasm_host.ResourceLimits { call_fuel: 20000, memory_bytes: 262144, memories: 2 },
+            |_n: str, _r: str| -> boundary.GuestReply { .Unknown },
+        )?
+    } catch { _ => fail ProofError { message: "bounded-ops persistent start failed" } }
+    defer persist.close()
+    let p1 = persist.call("run", "c", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    let p2 = persist.call("run", "c", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    expect(p1 is .Returned { text } && text == "1", "persistent count 1 failed")?
+    expect(p2 is .Returned { text } && text == "2", "persistent count 2 must observe prior state")?
+
+    // Call fuel exhaustion on infinite loop:
+    let fuel_trap = persist.call("run", "l", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    expect(fuel_trap is .Fault { certainty: .Unknown, .. }, "infinite loop must trap under call_fuel")?
+    // Store rebuild + fresh fuel after trap:
+    let p3 = persist.call("run", "c", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    expect(p3 is .Returned { text } && text == "1", "persistent guest must rebuild cleanly after fuel trap")?
+
+    // Memory ceiling refusal (guest requests 64 pages = 4 MiB under 256 KiB cap):
+    let mem_trap = persist.call("run", "m", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    expect(mem_trap is .Fault { certainty: .Unknown, .. }, "4 MiB grow under 256 KiB cap must trap")?
+
+    // Positive control: same exact bytes with 8 MiB cap succeed on memory.grow(64):
+    let .Admitted { component: mem_ok_comp } = (try { boundary.admit_guest_component(ops_bytes.view_of(), iface, [])? } catch {
+        _ => fail ProofError { message: "bounded-ops admission failed" },
+    }) else { fail ProofError { message: "bounded-ops refused" } }
+    let mem_ok = try {
+        boundary_wasm_host.start_guest(
+            engine, mem_ok_comp, .PerCall,
+            boundary_wasm_host.ResourceLimits { memory_bytes: 8388608, memories: 2 },
+            |_n: str, _r: str| -> boundary.GuestReply { .Unknown },
+        )?
+    } catch { _ => fail ProofError { message: "bounded-ops mem_ok start failed" } }
+    defer mem_ok.close()
+    let grew = mem_ok.call("run", "m", |_n: str, _r: str| -> boundary.GuestReply { .Unknown })
+    expect(grew is .Returned { text } && text == "grew", "4 MiB grow under 8 MiB cap must succeed")?
+
+    // 4. Startup fuel exhaustion on core start infinite loop:
+    let loop_bytes = read_file_bytes("${root}/tests/process/blood/wasm-host/fixtures/startup-loop.component.wasm")?
+    let .Admitted { component: loop_comp } = (try { boundary.admit_guest_component(loop_bytes.view_of(), iface, [])? } catch {
+        _ => fail ProofError { message: "startup-loop admission failed" },
+    }) else { fail ProofError { message: "startup-loop refused" } }
+    let startup_refused = try {
+        let g = boundary_wasm_host.start_guest(
+            engine, loop_comp, .PerCall,
+            boundary_wasm_host.ResourceLimits { startup_fuel: 20000 },
+            |_n: str, _r: str| -> boundary.GuestReply { .Unknown },
+        )?
+        g.close()
+        false
+    } catch {
+        boundary_wasm_host.HostError.Refused { certainty: .Unknown, .. } => true,
+        boundary_wasm_host.HostError.Refused { certainty: .NotStarted, .. } |
+        boundary_wasm_host.HostError.InvalidLimits |
+        boundary_wasm_host.HostError.TamperedComponent |
+        boundary_wasm_host.HostError.SpawnFailed { .. } |
+        boundary_wasm_host.HostError.Protocol { .. } => false,
+    }
+    expect(startup_refused, "startup infinite loop must fail with Refused(Unknown) under startup_fuel")?
+}
+
+priv struct RawLoadSpec {
+    digest: str,
+    iface: str,
+    provided_json: str,
+    used_json: str,
+}
+
+priv fn raw_engine_load(
+    engine: str,
+    bytes: [u8],
+    spec: RawLoadSpec,
+) -> std.json.Value needs { std.sys.Process } fails { ProofError } {
+    let cmd = std.sys.command(engine)
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch {
+        _ => fail ProofError { message: "failed spawning raw engine" },
+    }
+    let header = "{\"op\":\"load\",\"byteLen\":${bytes.len},\"componentDigest\":\"${spec.digest}\",\"interface\":\"${spec.iface}\",\"provided\":${spec.provided_json},\"used\":${spec.used_json},\"lifetime\":\"per-call\",\"limits\":{\"startupFuel\":100000000,\"callFuel\":100000000,\"hostcallCopyBytes\":134217728,\"memoryBytes\":67108864,\"tableElements\":10000,\"memories\":4,\"tables\":8,\"instances\":16}}\n"
+    if (try child.write_all(std.bytes.of_str(header).view_of())).ok() is .None ||
+        (try child.write_all(bytes)).ok() is .None {
+        child.abort()
+        fail ProofError { message: "failed writing raw engine load" }
+    }
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    loop {
+        let n = try { child.read_stdout_within(mut out, 5000000000u64)? } catch {
+            _ => {
+                child.abort()
+                fail ProofError { message: "raw engine read failed" }
+            },
+        }
+        if n == 0 { break }
+    }
+    child.abort()
+    let text = try { std.bytes.to_str(out.view_of())? } catch {
+        _ => fail ProofError { message: "raw engine output not utf-8" },
+    }
+    let lines = text.split("\n")
+    expect(lines.len() > 0 && lines[0].len > 0, "raw engine returned empty output")?
+    try { std.json.Value.parse(lines[0])? } catch {
+        _ => fail ProofError { message: "raw engine output not json: ${lines[0]}" },
+    }
+}
+
+priv fn prove_engine_defense_in_depth(root: str, engine: str)
+    needs { std.sys.Fs, std.sys.Process } fails { ProofError } {
+    let iface = "boundary:guest/footprints@1.0.0"
+
+    // 1. Tampered digest against checked bytes -> refused before compilation/startup.
+    let good = read_file_bytes("${root}/tests/fixtures/plugin-import-abi/import-call.component.wasm")?
+    let tampered = raw_engine_load(
+        engine, good.view_of(),
+        RawLoadSpec {
+            digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            iface: iface.clone(),
+            provided_json: "[\"images\"]",
+            used_json: "[\"images\"]",
+        },
+    )?
+    expect(j_str(tampered, "op")? == "error" && j_str(tampered, "certainty")? == "not-started",
+        "tampered digest must be refused with not-started")?
+
+    // 2. Bad import ABI sent directly to engine -> refused before startup (zero hostcalls).
+    let extra = read_file_bytes("${root}/tests/fixtures/plugin-import-abi/extra-parameter.component.wasm")?
+    let extra_res = raw_engine_load(
+        engine, extra.view_of(),
+        RawLoadSpec {
+            digest: boundary.component_digest(extra.view_of()),
+            iface: iface.clone(),
+            provided_json: "[\"images\"]",
+            used_json: "[\"images\"]",
+        },
+    )?
+    expect(j_str(extra_res, "op")? == "error" && j_str(extra_res, "certainty")? == "not-started",
+        "extra-parameter must be refused by engine with not-started")?
+
+    // 3. Async profile sent directly to engine -> refused before startup.
+    let async_bytes = read_file_bytes("${root}/tests/fixtures/plugin-import-abi/async-profile.component.wasm")?
+    let async_res = raw_engine_load(
+        engine, async_bytes.view_of(),
+        RawLoadSpec {
+            digest: boundary.component_digest(async_bytes.view_of()),
+            iface: iface.clone(),
+            provided_json: "[\"images\"]",
+            used_json: "[]",
+        },
+    )?
+    expect(j_str(async_res, "op")? == "error" && j_str(async_res, "certainty")? == "not-started",
+        "async-profile must be refused by engine with not-started")?
+
+    // 4. Unmapped WASI import sent directly to engine -> refused before startup.
+    let wasi = read_file_bytes("${root}/tests/fixtures/wasm-imports/wasi.component.wasm")?
+    let wasi_res = raw_engine_load(
+        engine, wasi.view_of(),
+        RawLoadSpec {
+            digest: boundary.component_digest(wasi.view_of()),
+            iface: iface.clone(),
+            provided_json: "[\"images\"]",
+            used_json: "[\"images\"]",
+        },
+    )?
+    expect(j_str(wasi_res, "op")? == "error" && j_str(wasi_res, "certainty")? == "not-started",
+        "wasi component must be refused by engine with not-started")?
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, ProofError } {
+    let .Some(root) = std.sys.Env.var("BOUNDARY_REPO_ROOT") else {
+        fail_msg("BOUNDARY_REPO_ROOT env var required")?
+        return
+    }
+    let .Some(engine) = std.sys.Env.var("BOUNDARY_BLOOD_WASM_ENGINE") else {
+        fail_msg("BOUNDARY_BLOOD_WASM_ENGINE env var required")?
+        return
+    }
+    let (abi_count, budget_count) = prove_plugin_import_abi(root, engine)?
+    let subset_count = prove_import_subset(root, engine)?
+    prove_unknown_uncatchable(root, engine)?
+    prove_resource_bounds_and_lifetimes(root, engine)?
+    prove_engine_defense_in_depth(root, engine)?
+    std.sys.Stdio.write_out(
+        "Native Blood Wasm host passed: ${abi_count} ABI cases, ${budget_count} copy-budget cases, ${subset_count} import-subset cases, uncatchable Unknown, fuel/memory/lifetime bounds, and 4 engine defense-in-depth refusals (zero Node/Jco).\n"
+    )?
+}

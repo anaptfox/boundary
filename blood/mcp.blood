@@ -12,12 +12,44 @@ pub struct McpTool {
 }
 
 @derive(std.Eq, Copy)
-pub enum McpError { InvalidServer, InvalidTool, DuplicateTool, UnboundTool, UnsupportedSchema }
+pub enum McpError { InvalidServer, InvalidTool, DuplicateTool, UnboundTool, UnsupportedSchema, InvalidBackgroundRead }
 
 struct McpEntry {
     name: str,
     pins: Pins,
     zero: bool,
+    read: bool,
+}
+
+struct McpTask {
+    id: str,
+    status: str,
+    name: str,
+    input: std.json.Value,
+    pins: Pins,
+    zero: bool,
+    principal: str,
+    created: str,
+    updated: str,
+    created_ms: u64,
+    message: str,
+    result: std.json.Value,
+}
+
+struct McpEvent {
+    sequence: u64,
+    name: str,
+    principal: str,
+    timestamp: str,
+    data: std.json.Value,
+}
+
+/// Host clock and grant principal for one experimental exchange. The library
+/// never reads a clock or invents a timestamp.
+pub struct McpHost {
+    pub now_ms: u64,
+    pub stamp: str,
+    pub principal: str,
 }
 
 /// A checked catalog contains no authority. Every request supplies a live
@@ -27,6 +59,17 @@ pub struct McpServer {
     priv manifest: CheckedManifest,
     priv entries: Vec<McpEntry>,
     priv catalog: std.json.Value,
+    priv experimental: bool,
+    priv background: Vec<str>,
+    priv token: str,
+    priv tasks: Vec<McpTask>,
+    priv events: Vec<McpEvent>,
+    priv next_task: u64,
+    priv next_event: u64,
+    priv closed: bool,
+    priv now_ms: u64,
+    priv stamp: str,
+    priv principal: str,
 }
 
 priv fn mcp_name(s: str) -> bool {
@@ -71,13 +114,45 @@ pub fn mcp_server<C>(h: Harness<C>, actor: C, name: str, version: str, tools: Ve
         if tool.title != "" { item.push("title", host_str(tool.title)) }
         if tool.description != "" { item.push("description", host_str(tool.description)) }
         item.push("inputSchema", schema)
+        let read = wire_value(checked.expected, "changes").len() == 0
         let hints = std.json.object()
-        hints.push("readOnlyHint", .Bool { value: wire_value(checked.expected, "changes").len() == 0 })
+        hints.push("readOnlyHint", .Bool { value: read })
         item.push("annotations", hints.finish())
         catalog.push(item.finish())
-        entries.push(McpEntry { name: tool.name.clone(), pins, zero: checked.zero })
+        entries.push(McpEntry { name: tool.name.clone(), pins, zero: checked.zero, read })
     }
-    McpServer { info: info.finish(), manifest, entries, catalog: .List { items: catalog } }
+    McpServer {
+        info: info.finish(), manifest, entries, catalog: .List { items: catalog },
+        experimental: false, background: Vec.new<str>(), token: "",
+        tasks: Vec.new<McpTask>(), events: Vec.new<McpEvent>(),
+        next_task: 1u64, next_event: 1u64, closed: false,
+        now_ms: 0u64, stamp: "", principal: "",
+    }
+}
+
+/// Record the host clock and authenticated grant principal for the next exchange.
+pub fn McpServer.observe(mut s: McpServer, host: McpHost) {
+    s.now_ms = host.now_ms
+    s.stamp = host.stamp.clone()
+    s.principal = host.principal.clone()
+}
+
+/// Optional MCP 2.6 tasks and events. Background reads must be direct read tools.
+pub fn mcp_experimental<C>(h: Harness<C>, actor: C, name: str, version: str, tools: Vec<McpTool>,
+    background_reads: Vec<str>, token: str) -> McpServer fails { GrantError, ProtocolError, McpError } {
+    let s = mcp_server<C>(h, actor, name, version, tools)?
+    for i in 0u64..background_reads.len() {
+        let read = background_reads[i].clone()
+        let found = false
+        for entry in s.entries {
+            if entry.name != read { continue }
+            found = true
+            if entry.pins.mode != "direct" || !entry.read { fail McpError.InvalidBackgroundRead }
+        }
+        if !found { fail McpError.InvalidBackgroundRead }
+        for j in 0u64..i { if background_reads[j] == read { fail McpError.InvalidBackgroundRead } }
+    }
+    McpServer { experimental: true, background: background_reads.clone(), token: token.clone(), ..s }
 }
 
 priv fn mcp_frame(id: std.json.Value, key: str, value: std.json.Value) -> Option<std.json.Value> {
@@ -89,30 +164,52 @@ priv fn mcp_frame(id: std.json.Value, key: str, value: std.json.Value) -> Option
 }
 
 priv fn mcp_error(id: std.json.Value, code: i64, message: str) -> Option<std.json.Value> {
+    mcp_error_data(id, code, message, .Null)
+}
+
+priv fn mcp_error_data(id: std.json.Value, code: i64, message: str, data: std.json.Value) -> Option<std.json.Value> {
     let error = std.json.object()
     error.push("code", .Number { value: std.json.Number { text: "${code}" } })
     error.push("message", host_str(message))
     if code == -32022 {
-        let data = std.json.object()
-        data.push("supported", artifact_strings([MCP_VERSION]))
-        error.push("data", data.finish())
-    }
+        let supported = std.json.object()
+        supported.push("supported", artifact_strings([MCP_VERSION]))
+        error.push("data", supported.finish())
+    } else if !data.is_null() { error.push("data", data) }
     mcp_frame(id, "error", error.finish())
 }
 
-priv fn McpServer.response(s: McpServer) -> std.json.ObjectBuilder {
+priv fn mcp_declares(meta: std.json.Value, extension: str) -> bool {
+    let caps = wire_value(meta, "io.modelcontextprotocol/clientCapabilities")
+    let extensions = wire_value(caps, "extensions")
+    extensions.is_object() && wire_has(extensions, extension)
+}
+
+priv fn mcp_need_extension(id: std.json.Value, meta: std.json.Value, extension: str, what: str)
+    -> Option<std.json.Value> {
+    if mcp_declares(meta, extension) { return .None }
+    let required = std.json.object()
+    let extensions = std.json.object()
+    extensions.push(extension, std.json.object().finish())
+    required.push("extensions", extensions.finish())
+    let data = std.json.object()
+    data.push("requiredCapabilities", required.finish())
+    mcp_error_data(id, -32021, "${what} requires the ${extension} extension", data.finish())
+}
+
+priv fn mcp_response(s: McpServer) -> std.json.ObjectBuilder {
     let result = std.json.object()
     result.push("resultType", host_str("complete"))
     let meta = std.json.object()
-    meta.push("io.modelcontextprotocol/serverInfo", s.info)
+    meta.push("io.modelcontextprotocol/serverInfo", s.info.clone())
     result.push("_meta", meta.finish())
     result
 }
 
-priv fn McpServer.outcome(s: McpServer, id: std.json.Value, response: Reply<std.json.Value>) -> Option<std.json.Value> {
+priv fn mcp_tool_result(s: McpServer, response: Reply<std.json.Value>) -> Option<std.json.Value> {
     let encoded = std.json.encode(response)
-    let .Some(outcome) = (try parse_identity_json(encoded)).ok() else { return mcp_error(id, -32603, "unknown outcome") }
-    let result = s.response()
+    let .Some(outcome) = (try parse_identity_json(encoded)).ok() else { return .None }
+    let result = mcp_response(s)
     let text = std.json.object()
     text.push("type", host_str("text"))
     text.push("text", host_str(encoded))
@@ -122,35 +219,55 @@ priv fn McpServer.outcome(s: McpServer, id: std.json.Value, response: Reply<std.
     result.push("structuredContent", outcome)
     let kind = wire_text(response.result, "kind")
     if kind != "returned" && kind != "proposed" { result.push("isError", .Bool { value: true }) }
-    mcp_frame(id, "result", result.finish())
+    .Some(result.finish())
 }
 
-priv fn McpServer.call<C>(s: McpServer, h: Harness<C>, actor: C, id: std.json.Value, params: std.json.Value)
+priv fn McpServer.outcome(s: McpServer, id: std.json.Value, response: Reply<std.json.Value>) -> Option<std.json.Value> {
+    let .Some(result) = mcp_tool_result(s, response) else { return mcp_error(id, -32603, "unknown outcome") }
+    mcp_frame(id, "result", result)
+}
+
+priv fn mcp_invoke_tool<C>(s: McpServer, h: Harness<C>, actor: C, entry: McpEntry, input: std.json.Value)
+    -> Option<Reply<std.json.Value>> {
+    let .Some(sent) = (try invocation(entry.pins, input)).ok() else { return .None }
+    let .Some(req) = (try checked_invocation(s.manifest, std.json.encode(sent))).ok() else { return .None }
+    if (try h.authorize(actor)).ok() is .None { return .None }
+    (try h.binding.invoke(req, actor)).ok()
+}
+
+priv fn McpServer.call<C>(mut s: McpServer, h: Harness<C>, actor: C, id: std.json.Value, params: std.json.Value)
     -> Option<std.json.Value> {
     if !wire_shape(params, ["name", "_meta"], ["arguments"]) { return mcp_error(id, -32602, "invalid tool call") }
     let args = if wire_has(params, "arguments") { wire_value(params, "arguments") } else { std.json.object().finish() }
     if !args.is_object() { return mcp_error(id, -32602, "tool arguments must be an object") }
     let name = wire_text(params, "name")
-    for entry in s.entries {
-        if entry.name != name { continue }
-        if entry.zero && args.len() != 0 { return mcp_error(id, -32602, "tool takes no arguments") }
-        let input = if entry.zero { std.json.Value.Null } else { args.clone() }
-        let .Some(sent) = (try invocation(entry.pins, input)).ok() else { return mcp_error(id, -32603, "invalid pins") }
-        let .Some(req) = (try checked_invocation(s.manifest, std.json.encode(sent))).ok() else {
-            return mcp_error(id, -32602, "invalid tool input")
-        }
-        if (try h.authorize(actor)).ok() is .None { return mcp_error(id, -32001, "access denied") }
-        let .Some(response) = (try h.binding.invoke(req, actor)).ok() else {
-            return mcp_error(id, -32603, "unknown outcome")
-        }
-        return s.outcome(id, response)
+    let meta = wire_value(params, "_meta")
+    let found: Option<McpEntry> = .None
+    for entry in s.entries { if entry.name == name { found = .Some(entry.clone()) } }
+    let .Some(entry) = found else { return mcp_error(id, -32602, "unknown tool") }
+    if entry.zero && args.len() != 0 { return mcp_error(id, -32602, "tool takes no arguments") }
+    let input = if entry.zero { std.json.Value.Null } else { args.clone() }
+    let .Some(sent) = (try invocation(entry.pins, input)).ok() else { return mcp_error(id, -32603, "invalid pins") }
+    if (try checked_invocation(s.manifest, std.json.encode(sent))).ok() is .None {
+        return mcp_error(id, -32602, "invalid tool input")
     }
-    mcp_error(id, -32602, "unknown tool")
+    if s.experimental && s.background.contains(name) {
+        if mcp_need_extension(id, meta, "io.modelcontextprotocol/tasks", "This background read") is .Some(err) {
+            return .Some(err)
+        }
+            return mcp_start_task(mut s, id, entry, input)
+    }
+    if (try h.authorize(actor)).ok() is .None { return mcp_error(id, -32001, "access denied") }
+    let .Some(response) = mcp_invoke_tool(s, h, actor, entry, input) else {
+        return mcp_error(id, -32603, "unknown outcome")
+    }
+        if s.experimental && wire_text(response.result, "kind") == "proposed" { mcp_emit_changed(mut s) }
+    s.outcome(id, response)
 }
 
 /// Handle one bounded JSON-RPC frame. Notifications never dispatch. The host
 /// owns transport and frame boundaries and supplies fresh context per frame.
-pub fn McpServer.handle<C>(s: McpServer, h: Harness<C>, actor: C, frame: str) -> Option<std.json.Value> {
+pub fn McpServer.handle<C>(mut s: McpServer, h: Harness<C>, actor: C, frame: str) -> Option<std.json.Value> {
     let .Some(request) = (try checked_payload(frame, default_limits())).ok() else {
         return mcp_error(.Null, -32700, "invalid JSON frame")
     }
@@ -177,8 +294,18 @@ pub fn McpServer.handle<C>(s: McpServer, h: Harness<C>, actor: C, frame: str) ->
         wire_text(h.binding.manifest, "bindingDigest") != wire_text(s.manifest.source, "bindingDigest") {
         return mcp_error(id, -32001, "access denied")
     }
+    if s.experimental {
+        if s.stamp == "" || s.principal == "" { return mcp_error(id, -32001, "access denied") }
+        mcp_cleanup(mut s)
+    }
     if method == "tools/call" { return s.call(h, actor, id, params) }
-    let result = s.response()
+    if s.experimental && (method == "tasks/get" || method == "tasks/cancel" || method == "tasks/update") {
+        return mcp_task_method(mut s, h, actor, id, method, params)
+    }
+    if s.experimental && (method == "events/list" || method == "events/poll") {
+        return mcp_event_method(s, id, method, params)
+    }
+    let result = mcp_response(s)
     if method == "server/discover" || method == "tools/list" {
         result.push("ttlMs", host_num(0))
         result.push("cacheScope", host_str("private"))
@@ -189,8 +316,18 @@ pub fn McpServer.handle<C>(s: McpServer, h: Harness<C>, actor: C, frame: str) ->
             result.push("supportedVersions", artifact_strings([MCP_VERSION]))
             let capabilities = std.json.object()
             capabilities.push("tools", std.json.object().finish())
+            if s.experimental {
+                let extensions = std.json.object()
+                extensions.push("io.modelcontextprotocol/tasks", std.json.object().finish())
+                extensions.push("io.modelcontextprotocol/events", std.json.object().finish())
+                capabilities.push("extensions", extensions.finish())
+            }
             result.push("capabilities", capabilities.finish())
         }
     } else if method != "ping" { return mcp_error(id, -32601, "method not found") }
     mcp_frame(id, "result", result.finish())
 }
+
+pub fn McpServer.close(mut s: McpServer) { s.closed = true }
+
+pub fn McpServer.closed(s: McpServer) -> bool { s.closed }

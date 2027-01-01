@@ -1,0 +1,5 @@
+Package {
+    name: "boundary-control",
+    caps: [.Fs],
+    deps: [Dep { name: "boundary", source: .Path { path: "../blood" } }],
+}

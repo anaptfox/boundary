@@ -1,0 +1,5 @@
+Package {
+    name: "boundary-wasm-host",
+    caps: [.Process],
+    deps: [Dep { name: "boundary", source: .Path { path: "../blood" } }],
+}

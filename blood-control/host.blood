@@ -1,0 +1,336 @@
+namespace boundary_control
+
+/// In-transaction request staging shared between `invoke_durable_control` and a
+/// pure `HostBinding` request handler. Holds the freshly read durable journal
+/// entries under the journal's exclusive `flock` and captures at most one
+/// newly validated `ControlEntry` to persist before returning to the caller.
+pub struct RequestStage {
+    pub entries: Vec<boundary.ControlEntry>,
+    pub staged: Option<boundary.ControlEntry>,
+}
+
+/// Request-mode actor wrapper that carries host actor context alongside the
+/// locked `RequestStage` without giving the pure request handler direct FS,
+/// approval, grant, or execution authority.
+@derive(Copy)
+pub struct DurableRequestActor<A> {
+    pub inner: view A,
+    pub stage: view std.sync.Mutex<RequestStage>,
+}
+
+/// Admin capability owning approval, grant, execution, and reconciliation.
+/// Separate from `ControlReader` and from request-mode `HostBinding` callers.
+pub struct ControlAdmin {
+    priv journal: DurableJournal,
+    priv chain_receipts: bool,
+}
+
+pub fn ControlAdmin.new(journal: DurableJournal, chain_receipts: bool) -> ControlAdmin {
+    ControlAdmin { journal: DurableJournal { dir: journal.dir() }, chain_receipts }
+}
+
+pub fn ControlAdmin.journal(a: ControlAdmin) -> DurableJournal {
+    DurableJournal { dir: a.journal.dir() }
+}
+
+pub fn ControlAdmin.reader(a: ControlAdmin) -> ControlReader {
+    a.journal.reader()
+}
+
+pub fn ControlAdmin.approve(
+    a: ControlAdmin,
+    digest: str,
+    auth: boundary.ControlAuthority,
+) -> boundary.ControlEntry needs { std.sys.Fs } fails { JournalError } {
+    a.journal.approve(digest, auth)?
+}
+
+pub fn ControlAdmin.grant(
+    a: ControlAdmin,
+    digest: str,
+    auth: boundary.ControlAuthority,
+    grant_id: str,
+    expires_at: u64,
+) -> boundary.ControlEntry needs { std.sys.Fs } fails { JournalError } {
+    a.journal.grant(digest, auth, grant_id, expires_at)?
+}
+
+/// Start an attempt after checking the live `Installation` against the stored
+/// proposal's `ControlTarget` and `ControlImplementation`.
+pub fn ControlAdmin.start<C>(
+    a: ControlAdmin,
+    installation: boundary.Installation<C>,
+    spec: boundary.ControlImplementation,
+    digest: str,
+    grant_id: str,
+    auth: boundary.ControlAuthority,
+    checks: boundary.ControlPreflight,
+    attempt_id: str,
+    lease: boundary.ControlLease,
+) -> StartOutcome needs { std.sys.Fs } fails { JournalError } {
+    let .Some(existing) = a.journal.get(digest)? else { fail JournalError.NotFound }
+    let target = existing.proposal.request.target.clone()
+    try { installation.check_control(target, spec)? } catch { e => fail JournalError.Control { error: e } }
+    a.journal.start(digest, target, grant_id, auth, checks, attempt_id, lease)?
+}
+
+/// Renew an active execution or recovery lease.
+pub fn ControlAdmin.renew(
+    a: ControlAdmin,
+    digest: str,
+    fence: u64,
+    lease: boundary.ControlLease,
+) -> boundary.ControlEntry needs { std.sys.Fs } fails { JournalError } {
+    a.journal.renew(digest, fence, lease)?
+}
+
+/// Enter the exclusive apply fence for a started attempt.
+pub fn ControlAdmin.enter_apply_fence(
+    a: ControlAdmin,
+    digest: str,
+    owner: str,
+    fence: u64,
+    now: u64,
+    active_root: bool,
+) -> ApplyGuard needs { std.sys.Fs } fails { JournalError } {
+    a.journal.enter_apply_fence(digest, owner, fence, now, active_root)?
+}
+
+/// Claim recovery authority after verifying the live `Installation` and
+/// `ControlImplementation`. Never grants apply permission.
+pub fn ControlAdmin.claim_recovery<C>(
+    a: ControlAdmin,
+    installation: boundary.Installation<C>,
+    spec: boundary.ControlImplementation,
+    digest: str,
+    attempt_id: str,
+    auth: boundary.ControlAuthority,
+    lease: boundary.ControlLease,
+) -> ClaimOutcome needs { std.sys.Fs } fails { JournalError } {
+    let .Some(existing) = a.journal.get(digest)? else { fail JournalError.NotFound }
+    let target = existing.proposal.request.target.clone()
+    try { installation.check_control(target, spec)? } catch { e => fail JournalError.Control { error: e } }
+    a.journal.claim(digest, target, attempt_id, auth, lease)?
+}
+
+/// Complete an uncertain or recovering attempt after validating output and
+/// running host verification. Persists chained receipt and optional evidence.
+pub fn ControlAdmin.complete(
+    a: ControlAdmin,
+    digest: str,
+    owner: str,
+    fence: u64,
+    now: u64,
+    receipt_id: str,
+    output: std.json.Value,
+    checks: boundary.ControlVerification,
+    evidence_event: Option<std.json.Value>,
+) -> CompleteOutcome needs { std.sys.Fs } fails { JournalError } {
+    a.journal.complete(digest, owner, fence, now, receipt_id, output, checks, a.chain_receipts, evidence_event)?
+}
+
+/// Settle a recovering attempt to `not-applied`, permanently fencing its
+/// `(requestedBy, interactionId, idempotencyKey)` tuple.
+pub fn ControlAdmin.not_applied(
+    a: ControlAdmin,
+    digest: str,
+    owner: str,
+    fence: u64,
+    now: u64,
+    reason: str,
+    evidence_event: Option<std.json.Value>,
+) -> boundary.ControlEntry needs { std.sys.Fs } fails { JournalError } {
+    a.journal.not_applied(digest, owner, fence, now, reason, evidence_event)?
+}
+
+priv fn lookup_existing_entry(
+    stage: std.sync.Mutex<RequestStage>,
+    request: boundary.ControlRequest,
+) -> Option<boundary.ControlEntry> {
+    let .Some(key) = request.idempotency_key else { return .None }
+    stage.with(|mut st: RequestStage| -> Option<boundary.ControlEntry> {
+        let .Some(idx) = find_key_index(st.entries, request.requested_by, request.target.interaction_id, key)
+            else { return .None }
+        .Some(st.entries[idx].clone())
+    })
+}
+
+priv fn store_staged_entry(
+    stage: std.sync.Mutex<RequestStage>,
+    move row: boundary.ControlEntry,
+) {
+    stage.with(|mut st: RequestStage| {
+        st.staged = .Some(row.clone())
+    })
+}
+
+/// Pure request-mode handler helper for `HostBinding<boundary.ControlContext<DurableRequestActor<A>>>`.
+///
+/// Enforces exact normative request order against the locked durable snapshot:
+/// 1. resolve `ControlRequest` via `frame.request(...)`;
+/// 2. check `(requestedBy, interactionId, idempotencyKey)` for replay, conflict, or tombstone fence;
+/// 3. check authority (`active_root` and `allowed`) and `precondition_ok` BEFORE calling `build_plan`;
+/// 4. validate plan schemas via `frame.validate_plan(plan)?`;
+/// 5. construct `ControlEntry` via `boundary.propose_control(...)`, stage it for durable commit,
+///    and return `public_proposal()`.
+pub fn stage_durable_proposal<A>(
+    frame: boundary.ControlContext<DurableRequestActor<A>>,
+    input: std.json.Value,
+    requested_by: str,
+    revocation_key: Option<str>,
+    auth: boundary.ControlAuthority,
+    precondition_ok: bool,
+    proposal_id: str,
+    created_at: u64,
+    build_plan: |boundary.ControlRequest| -> Option<boundary.ControlPlan>,
+) -> boundary.Execution {
+    try {
+        let request = frame.request(input, requested_by, revocation_key)?
+        if lookup_existing_entry(frame.actor.stage, request) is .Some(existing) {
+            let public = existing.replay_request(request, auth)?
+            return boundary.Execution.Value { value: public }
+        }
+        if request.requested_by != auth.actor { fail boundary.ControlError.Denied }
+        if request.revocation_key is .Some(_) && !auth.active_root {
+            fail boundary.ControlError.Revoked
+        }
+        if !auth.allowed || std.text.trim(auth.actor) == "" {
+            fail boundary.ControlError.Denied
+        }
+        if !precondition_ok { fail boundary.ControlError.PreconditionFailed }
+        let .Some(plan) = build_plan(request.clone()) else {
+            fail boundary.ControlError.InvalidRecord
+        }
+        frame.validate_plan(plan)?
+        let proposal = boundary.ControlProposal {
+            version: 1,
+            id: proposal_id.clone(),
+            created_at,
+            request: request.clone(),
+            plan: move plan,
+        }
+        let row = boundary.propose_control(move proposal, auth, precondition_ok)?
+        let public = row.public_proposal()?
+        store_staged_entry(frame.actor.stage, move row)
+        boundary.Execution.Value { value: public }
+    } catch {
+        error => frame.reject(error),
+    }
+}
+
+priv fn release_stage(move stage: std.sync.Mutex<RequestStage>) {
+    let _ = std.sync.Mutex.into_inner<RequestStage>(move stage)
+}
+
+/// Run a checked request-mode invocation through a live `HostBinding` under the
+/// durable journal's exclusive OS `flock`, committing any newly proposed
+/// `ControlEntry` via `write_durable(.Stable)` before returning the `Reply`.
+pub fn invoke_durable_control<A>(
+    journal: DurableJournal,
+    binding: boundary.HostBinding<boundary.ControlContext<DurableRequestActor<A>>>,
+    req: boundary.CheckedInvocation,
+    inner: view A,
+    spec: boundary.ControlImplementation,
+) -> boundary.Reply<std.json.Value>
+    needs { std.sys.Fs }
+    fails { JournalError, boundary.ProtocolError, boundary.ControlError } {
+    let fd = acquire_lock(journal.dir())?
+    defer unlock_and_close(move fd)
+    let state = read_state_locked(journal.dir())?
+    let stage = std.sync.Mutex.new<RequestStage>(RequestStage {
+        entries: state.entries.clone(),
+        staged: .None,
+    })
+    defer release_stage(move stage)
+    let actor = DurableRequestActor<A> { inner, stage }
+    let response = binding.invoke_control(req, actor, spec)?
+    let staged = stage.with(|mut st: RequestStage| -> Option<boundary.ControlEntry> {
+        let out = st.staged.clone()
+        st.staged = .None
+        out
+    })
+    if staged is .Some(row) {
+        if find_entry_index(state.entries, row.proposal_digest) is .Some(_) {
+            fail JournalError.CasConflict
+        }
+        state.entries.push(move row)
+        write_state_locked(journal.dir(), state)?
+    }
+    response
+}
+
+priv fn ref_obj(kind: str, ns: str, id: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("kind", .Str(kind.clone()))
+    o.push("namespace", .Str(ns.clone()))
+    o.push("id", .Str(id.clone()))
+    o.finish()
+}
+
+priv fn str_list(items: Vec<str>) -> std.json.Value {
+    let buf = std.buf.new<std.json.Value>()
+    for item in items { buf.push(.Str(item.clone())) }
+    .List { items: buf }
+}
+
+/// Build a v1 `ExecutionEvidence` record for a controlled attempt and verify it
+/// against `boundary.valid_execution_evidence`.
+pub fn build_execution_evidence(
+    ns: str,
+    evidence_id: str,
+    invocation_id: str,
+    entry: boundary.ControlEntry,
+    reads: Vec<str>,
+    changes: Vec<str>,
+    subject_state: str,
+    receipt_id: Option<str>,
+) -> std.json.Value fails { JournalError } {
+    let target = entry.proposal.request.target
+    let version = try { boundary.parse_identity_json("1")? } catch {
+        _ => fail JournalError.InvalidEvidence,
+    }
+    let obs = std.json.object()
+    obs.push("version", version)
+    obs.push("bindingDigest", .Str(target.binding_digest.clone()))
+    obs.push("projectionDigest", .Str(target.projection_digest.clone()))
+    obs.push("installationId", .Str(target.installation_id.clone()))
+    obs.push("installationDigest", .Str(target.installation_digest.clone()))
+    obs.push("interactionId", .Str(target.interaction_id.clone()))
+    obs.push("expectedContractDigest", .Str(target.expected_contract_digest.clone()))
+    obs.push("actualContractDigest", .Str(target.contract_digest.clone()))
+    obs.push("mode", .Str("request"))
+    obs.push("realizationId", .Str(target.request_realization_id.clone()))
+    obs.push("certainty", .Str("not-started"))
+    obs.push("resultKind", .Str("proposed"))
+    obs.push("reads", str_list(reads))
+    obs.push("changes", str_list(changes))
+
+    let inv = std.json.object()
+    inv.push("reference", ref_obj("invocation", ns, invocation_id))
+    inv.push("observation", obs.finish())
+
+    let subj = std.json.object()
+    subj.push("reference", ref_obj("subject", ns, "${entry.proposal.plan.subject.kind}:${entry.proposal.plan.subject.id}"))
+    subj.push("state", .Str(subject_state.clone()))
+
+    let ev = std.json.object()
+    ev.push("version", version)
+    ev.push("reference", ref_obj("evidence", ns, evidence_id))
+    ev.push("invocation", inv.finish())
+    ev.push("subject", subj.finish())
+    if entry.attempt_id != "" {
+        ev.push("attempt", ref_obj("attempt", ns, entry.attempt_id))
+    }
+    if receipt_id is .Some(rid) {
+        if rid != "" {
+            ev.push("receipt", ref_obj("receipt", ns, rid))
+        }
+    } else if entry.receipt_id != "" {
+        ev.push("receipt", ref_obj("receipt", ns, entry.receipt_id))
+    }
+    let built = ev.finish()
+    if !boundary.valid_execution_evidence(built) {
+        fail JournalError.InvalidEvidence
+    }
+    built
+}

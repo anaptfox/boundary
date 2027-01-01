@@ -11,6 +11,7 @@ priv enum CharClassItem {
     Digit { negated: bool },
     Word { negated: bool },
     Space { negated: bool },
+    Property { id: u64, negated: bool },
     Dot,
 }
 
@@ -49,6 +50,7 @@ priv fn matches_class(class: CharClass, ch: u32) -> bool {
             .Digit { negated } => is_decimal(ch) != negated,
             .Word { negated } => is_word_u32(ch) != negated,
             .Space { negated } => is_space_u32(ch) != negated,
+            .Property { id, negated } => property_holds(id, ch) != negated,
             .Dot => !line_terminator(ch),
         }
         if hit { return !class.negated }
@@ -72,6 +74,40 @@ priv fn hex_scalar(chars: Vec<u32>, mut pos: u64, width: u64) -> u32 fails { Pat
     acc
 }
 
+priv fn braced_scalar(chars: Vec<u32>, mut pos: u64) -> u32 fails { PatternError } {
+    if pos >= chars.len() || chars[pos] != '{' { fail PatternError {} }
+    pos += 1
+    let start = pos
+    let acc = 0u32
+    while pos < chars.len() && chars[pos] != '}' {
+        let c = chars[pos]
+        let digit = if is_decimal(c) { c - 48u32 }
+            else if c >= 'a' && c <= 'f' { c - 87u32 }
+            else if c >= 'A' && c <= 'F' { c - 55u32 }
+            else { fail PatternError {} }
+        if acc > 0x10ffffu32 / 16u32 { fail PatternError {} }
+        acc = acc * 16u32 + digit
+        pos += 1
+    }
+    if pos == start || pos >= chars.len() || chars[pos] != '}' { fail PatternError {} }
+    pos += 1
+    if acc > 0x10ffffu32 || (acc >= 0xd800u32 && acc <= 0xdfffu32) { fail PatternError {} }
+    acc
+}
+
+priv fn read_property(chars: Vec<u32>, mut pos: u64) -> u64 fails { PatternError } {
+    if pos >= chars.len() || chars[pos] != '{' { fail PatternError {} }
+    pos += 1
+    let name = ""
+    while pos < chars.len() && chars[pos] != '}' {
+        name.push_scalar(chars[pos])
+        pos += 1
+    }
+    if pos >= chars.len() || chars[pos] != '}' || name.len == 0 { fail PatternError {} }
+    pos += 1
+    property_id(name)?
+}
+
 priv fn character(chars: Vec<u32>, mut pos: u64, in_class: bool) -> CharClassItem fails { PatternError } {
     let c = chars[pos]
     pos += 1
@@ -89,7 +125,11 @@ priv fn character(chars: Vec<u32>, mut pos: u64, in_class: bool) -> CharClassIte
         'f' => 12u32,
         'r' => 13u32,
         'x' => hex_scalar(chars, mut pos, 2u64)?,
-        'u' => hex_scalar(chars, mut pos, 4u64)?,
+        'u' => {
+            if pos < chars.len() && chars[pos] == '{' { braced_scalar(chars, mut pos)? }
+            else { hex_scalar(chars, mut pos, 4u64)? }
+        },
+        'p' | 'P' => { return .Property { id: read_property(chars, mut pos)?, negated: esc == 'P' } },
         'b' | '-' => {
             if !in_class { fail PatternError {} }
             if esc == 'b' { 8u32 } else { esc }
@@ -160,7 +200,11 @@ priv enum Atom {
     Character { index: u64 },
     AnchorStart,
     AnchorEnd,
-    Group { branches: Vec<Vec<Term>> },
+    WordBoundary { negated: bool },
+    Group { branches: Vec<Vec<Term>>, capture: u64 },
+    Look { index: u64 },
+    Backref { index: u64 },
+    NamedBackref { name: str },
 }
 
 priv struct Term {
@@ -169,16 +213,122 @@ priv struct Term {
     max: u64,
 }
 
-priv fn parse_branches(chars: Vec<u32>, mut pos: u64, depth: u64, mut classes: Vec<CharClass>)
-    -> Vec<Vec<Term>> fails { PatternError } {
+priv struct Look {
+    behind: bool,
+    negative: bool,
+    branches: Vec<Vec<Term>>,
+}
+
+priv struct Parser {
+    chars: Vec<u32>,
+    pos: u64,
+    classes: Vec<CharClass>,
+    looks: Vec<Look>,
+    names: Vec<str>,
+    capture_limit: u64,
+    next_capture: u64,
+    irregular: bool,
+    named_refs: Vec<str>,
+}
+
+priv fn peek(p: Parser, ahead: u64) -> u32 {
+    if p.pos + ahead >= p.chars.len() { return 0u32 }
+    p.chars[p.pos + ahead]
+}
+
+priv fn name_start(c: u32) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '$'
+}
+
+priv fn name_part(c: u32) -> bool { name_start(c) || is_decimal(c) }
+
+priv fn read_group_name(mut p: Parser) -> str fails { PatternError } {
+    if p.pos >= p.chars.len() || !name_start(p.chars[p.pos]) { fail PatternError {} }
+    let name = ""
+    while p.pos < p.chars.len() && name_part(p.chars[p.pos]) {
+        name.push_scalar(p.chars[p.pos])
+        p.pos += 1
+    }
+    if p.pos >= p.chars.len() || p.chars[p.pos] != '>' { fail PatternError {} }
+    p.pos += 1
+    for existing in p.names {
+        if existing == name { fail PatternError {} }
+    }
+    name
+}
+
+priv fn count_captures(chars: Vec<u32>) -> u64 fails { PatternError } {
+    let n = 0u64
+    let pos = 0u64
+    let in_class = false
+    while pos < chars.len() {
+        let c = chars[pos]
+        if in_class {
+            if c == '\\' { pos += 2; continue }
+            if c == ']' { in_class = false }
+            pos += 1
+            continue
+        }
+        if c == '\\' { pos += 2; continue }
+        if c == '[' { in_class = true; pos += 1; continue }
+        if c == '(' {
+            if pos + 1u64 < chars.len() && chars[pos + 1u64] == '?' {
+                if pos + 2u64 < chars.len() && chars[pos + 2u64] == '<' {
+                    if pos + 3u64 < chars.len() && (chars[pos + 3u64] == '=' || chars[pos + 3u64] == '!') {
+                        pos += 1
+                        continue
+                    }
+                    n += 1
+                }
+            } else {
+                n += 1
+            }
+        }
+        pos += 1
+    }
+    if n > 32u64 { fail PatternError {} }
+    n
+}
+
+priv fn parse_backref(mut p: Parser) -> u64 fails { PatternError } {
+    if p.pos >= p.chars.len() { fail PatternError {} }
+    if p.chars[p.pos] == 'k' {
+        p.pos += 1
+        if p.pos >= p.chars.len() || p.chars[p.pos] != '<' { fail PatternError {} }
+        p.pos += 1
+        let name = ""
+        while p.pos < p.chars.len() && p.chars[p.pos] != '>' {
+            name.push_scalar(p.chars[p.pos])
+            p.pos += 1
+        }
+        if p.pos >= p.chars.len() || p.chars[p.pos] != '>' || name.len == 0 { fail PatternError {} }
+        p.pos += 1
+        // Resolve after the full parse so forward named references stay valid.
+        p.named_refs.push(name)
+        p.irregular = true
+        return 0u64
+    }
+    if !is_decimal(p.chars[p.pos]) || p.chars[p.pos] == '0' { fail PatternError {} }
+    let n = 0u64
+    while p.pos < p.chars.len() && is_decimal(p.chars[p.pos]) {
+        n = n * 10u64 + p.chars[p.pos].to_u64() - 48u64
+        p.pos += 1
+        if n > 32u64 { fail PatternError {} }
+    }
+    if n == 0 || n > p.capture_limit { fail PatternError {} }
+    p.irregular = true
+    n
+}
+
+priv fn parse_branches(mut p: Parser, depth: u64) -> Vec<Vec<Term>> fails { PatternError } {
     if depth > 64u64 { fail PatternError {} }
     let branches = Vec.new<Vec<Term>>()
     let current = Vec.new<Term>()
-    while pos < chars.len() {
-        let c = chars[pos]
+    while p.pos < p.chars.len() {
+        let c = p.chars[p.pos]
         if c == '|' || c == ')' {
             if c == ')' && depth == 0 { fail PatternError {} }
-            pos += 1
+            p.pos += 1
             branches.push(move current)
             if c == ')' { return branches }
             current = Vec.new<Term>()
@@ -186,33 +336,88 @@ priv fn parse_branches(chars: Vec<u32>, mut pos: u64, depth: u64, mut classes: V
         }
         if c == '*' || c == '+' || c == '?' || c == '{' || c == '}' || c == ']' { fail PatternError {} }
         if c == '^' || c == '$' {
-            pos += 1
+            p.pos += 1
             let anchor = if c == '^' { Atom.AnchorStart } else { Atom.AnchorEnd }
             current.push(Term { atom: move anchor, min: 1, max: 1 })
             continue
         }
+        if c == '\\' && p.pos + 1u64 < p.chars.len() && (p.chars[p.pos + 1u64] == 'b' || p.chars[p.pos + 1u64] == 'B') {
+            let negated = p.chars[p.pos + 1u64] == 'B'
+            p.pos += 2
+            current.push(Term { atom: .WordBoundary { negated }, min: 1, max: 1 })
+            continue
+        }
+        if c == '\\' && p.pos + 1u64 < p.chars.len() && (is_decimal(p.chars[p.pos + 1u64]) || p.chars[p.pos + 1u64] == 'k') {
+            p.pos += 1
+            let named = p.chars[p.pos] == 'k'
+            let before = p.named_refs.len()
+            let index = parse_backref(mut p)?
+            let atom = if named {
+                if p.named_refs.len() != before + 1u64 { fail PatternError {} }
+                Atom.NamedBackref { name: p.named_refs[before].clone() }
+            } else { Atom.Backref { index } }
+            let (min, max) = quantifier(p.chars, mut p.pos)?
+            current.push(Term { atom: move atom, min, max })
+            continue
+        }
         let atom = if c == '(' {
-            pos += 1
-            if pos + 1u64 < chars.len() && chars[pos] == '?' && chars[pos + 1u64] == ':' {
-                pos += 2
+            p.pos += 1
+            if peek(p, 0u64) == '?' {
+                if peek(p, 1u64) == ':' {
+                    p.pos += 2
+                    let branches = parse_branches(mut p, depth + 1u64)?
+                    Atom.Group { branches: move branches, capture: 0u64 }
+                } else if peek(p, 1u64) == '=' || peek(p, 1u64) == '!' {
+                    let negative = peek(p, 1u64) == '!'
+                    p.pos += 2
+                    let branches = parse_branches(mut p, depth + 1u64)?
+                    let index = p.looks.len()
+                    p.looks.push(Look { behind: false, negative, branches: move branches })
+                    p.irregular = true
+                    current.push(Term { atom: .Look { index }, min: 1, max: 1 })
+                    continue
+                } else if peek(p, 1u64) == '<' && (peek(p, 2u64) == '=' || peek(p, 2u64) == '!') {
+                    let negative = peek(p, 2u64) == '!'
+                    p.pos += 3
+                    let branches = parse_branches(mut p, depth + 1u64)?
+                    let index = p.looks.len()
+                    p.looks.push(Look { behind: true, negative, branches: move branches })
+                    p.irregular = true
+                    current.push(Term { atom: .Look { index }, min: 1, max: 1 })
+                    continue
+                } else if peek(p, 1u64) == '<' {
+                    p.pos += 2
+                    let name = read_group_name(mut p)?
+                    p.next_capture += 1
+                    if p.next_capture > p.capture_limit { fail PatternError {} }
+                    p.names.push(name)
+                    let branches = parse_branches(mut p, depth + 1u64)?
+                    Atom.Group { branches: move branches, capture: p.next_capture }
+                } else {
+                    fail PatternError {}
+                }
+            } else {
+                p.next_capture += 1
+                if p.next_capture > p.capture_limit { fail PatternError {} }
+                p.names.push("")
+                let branches = parse_branches(mut p, depth + 1u64)?
+                Atom.Group { branches: move branches, capture: p.next_capture }
             }
-            let branches = parse_branches(chars, mut pos, depth + 1u64, mut classes)?
-            Atom.Group { branches: move branches }
         } else {
-            let index = classes.len()
+            let index = p.classes.len()
             let class = if c == '[' {
-                pos += 1
-                parse_class(chars, mut pos)?
+                p.pos += 1
+                parse_class(p.chars, mut p.pos)?
             } else if c == '.' {
-                pos += 1
+                p.pos += 1
                 CharClass { negated: false, items: [.Dot] }
             } else {
-                CharClass { negated: false, items: [character(chars, mut pos, false)?] }
+                CharClass { negated: false, items: [character(p.chars, mut p.pos, false)?] }
             }
-            classes.push(move class)
+            p.classes.push(move class)
             Atom.Character { index }
         }
-        let (min, max) = quantifier(chars, mut pos)?
+        let (min, max) = quantifier(p.chars, mut p.pos)?
         current.push(Term { atom: move atom, min, max })
     }
     if depth != 0 { fail PatternError {} }
@@ -220,8 +425,53 @@ priv fn parse_branches(chars: Vec<u32>, mut pos: u64, depth: u64, mut classes: V
     branches
 }
 
+priv fn name_slot(names: Vec<str>, name: str) -> u64 fails { PatternError } {
+    for i in 0u64..names.len() {
+        if names[i] == name { return i + 1u64 }
+    }
+    fail PatternError {}
+}
+
+priv fn resolve_named_backrefs(branches: Vec<Vec<Term>>, names: Vec<str>) -> Vec<Vec<Term>> fails { PatternError } {
+    let out = Vec.new<Vec<Term>>()
+    for branch in branches {
+        let next = Vec.new<Term>()
+        for term in branch {
+            next.push(resolve_term(term, names)?)
+        }
+        out.push(move next)
+    }
+    out
+}
+
+priv fn resolve_term(term: Term, names: Vec<str>) -> Term fails { PatternError } {
+    match term.atom {
+        .Group { branches, capture } => {
+            Term { atom: .Group { branches: resolve_named_backrefs(branches, names)?, capture }, min: term.min, max: term.max }
+        },
+        .NamedBackref { name } => {
+            Term { atom: .Backref { index: name_slot(names, name)? }, min: term.min, max: term.max }
+        },
+        _ => term,
+    }
+}
+
+priv fn resolve_looks(looks: Vec<Look>, names: Vec<str>) -> Vec<Look> fails { PatternError } {
+    let out = Vec.new<Look>()
+    for look in looks {
+        out.push(Look { behind: look.behind, negative: look.negative, branches: resolve_named_backrefs(look.branches, names)? })
+    }
+    out
+}
+
 // The linear path uses a sliding window over Unicode scalar offsets. It can
 // handle enormous repeat counts without allocating a state per repetition.
+priv fn at_word_boundary(input: Vec<u32>, pos: u64) -> bool {
+    let left = pos > 0 && is_word_u32(input[pos - 1u64])
+    let right = pos < input.len() && is_word_u32(input[pos])
+    left != right
+}
+
 priv fn linear_match(seq: Vec<Term>, classes: Vec<CharClass>, input: Vec<u32>) -> bool {
     let active = Vec.new<bool>()
     for j in 0u64..(input.len() + 1u64) { active.push(true) }
@@ -232,6 +482,14 @@ priv fn linear_match(seq: Vec<Term>, classes: Vec<CharClass>, input: Vec<u32>) -
         }
         if term.atom is .AnchorEnd {
             for j in 0u64..input.len() { active[j] = false }
+            continue
+        }
+        if term.atom is .WordBoundary { negated } {
+            let next = Vec.new<bool>()
+            for j in 0u64..active.len() {
+                next.push(active[j] && at_word_boundary(input, j) != negated)
+            }
+            active = move next
             continue
         }
         let .Character { index } = term.atom else { return false }
@@ -258,6 +516,7 @@ priv enum Instruction {
     Accept,
     Start { next: u64 },
     End { next: u64 },
+    Word { negated: bool, next: u64 },
     Consume { class: u64, next: u64 },
     Split { left: u64, right: u64 },
 }
@@ -271,7 +530,9 @@ priv fn emit_atom(atom: Atom, next: u64, mut code: Vec<Instruction>, mut budget:
         .Character { index } => code.push(.Consume { class: index, next }),
         .AnchorStart => code.push(.Start { next }),
         .AnchorEnd => code.push(.End { next }),
-        .Group { branches } => { return emit_branches(branches, next, mut code, mut budget)? },
+        .WordBoundary { negated } => code.push(.Word { negated, next }),
+        .Group { branches, .. } => { return emit_branches(branches, next, mut code, mut budget)? },
+        .Look { .. } | .Backref { .. } | .NamedBackref { .. } => fail PatternError {},
     }
     start
 }
@@ -315,35 +576,358 @@ priv fn emit_branches(branches: Vec<Vec<Term>>, next: u64, mut code: Vec<Instruc
     first
 }
 
+priv fn copy_caps(caps: Vec<u64>) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for value in caps { out.push(value) }
+    out
+}
+
+priv fn copy_classes(classes: Vec<CharClass>) -> Vec<CharClass> {
+    let out = Vec.new<CharClass>()
+    for class in classes {
+        let items = Vec.new<CharClassItem>()
+        for item in class.items { items.push(item) }
+        out.push(CharClass { negated: class.negated, items })
+    }
+    out
+}
+
+priv fn copy_names(names: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for name in names { out.push(name.clone()) }
+    out
+}
+
+priv fn copy_branches(branches: Vec<Vec<Term>>) -> Vec<Vec<Term>> {
+    let out = Vec.new<Vec<Term>>()
+    for branch in branches {
+        let next = Vec.new<Term>()
+        for term in branch { next.push(copy_term(term)) }
+        out.push(move next)
+    }
+    out
+}
+
+priv fn copy_term(term: Term) -> Term {
+    Term { atom: copy_atom(term.atom), min: term.min, max: term.max }
+}
+
+priv fn copy_atom(atom: Atom) -> Atom {
+    match atom {
+        .Character { index } => .Character { index },
+        .AnchorStart => .AnchorStart,
+        .AnchorEnd => .AnchorEnd,
+        .WordBoundary { negated } => .WordBoundary { negated },
+        .Group { branches, capture } => .Group { branches: copy_branches(branches), capture },
+        .Look { index } => .Look { index },
+        .Backref { index } => .Backref { index },
+        .NamedBackref { name } => .NamedBackref { name: name.clone() },
+    }
+}
+
+priv fn copy_looks(looks: Vec<Look>) -> Vec<Look> {
+    let out = Vec.new<Look>()
+    for look in looks {
+        out.push(Look { behind: look.behind, negative: look.negative, branches: copy_branches(look.branches) })
+    }
+    out
+}
+
+priv struct MatchState {
+    input: Vec<u32>,
+    classes: Vec<CharClass>,
+    looks: Vec<Look>,
+    names: Vec<str>,
+    named_slots: Vec<u64>,
+    steps: u64,
+    depth: u64,
+    exhausted: bool,
+}
+
+priv fn spend(mut state: MatchState) -> bool {
+    if state.exhausted || state.steps == 0 {
+        state.exhausted = true
+        return false
+    }
+    state.steps -= 1
+    true
+}
+
+priv fn copy_hits(hits: Vec<(u64, Vec<u64>)>) -> Vec<(u64, Vec<u64>)> {
+    let out = Vec.new<(u64, Vec<u64>)>()
+    for hit in hits { out.push((hit.0, copy_caps(hit.1))) }
+    out
+}
+
+priv fn enter(mut state: MatchState) -> bool {
+    if !spend(mut state) { return false }
+    if state.depth >= 64u64 {
+        state.exhausted = true
+        return false
+    }
+    state.depth += 1
+    true
+}
+
+priv fn leave(mut state: MatchState) {
+    if state.depth > 0 { state.depth -= 1 }
+}
+
+priv fn expand_branches(branches: Vec<Vec<Term>>, pos: u64, caps: Vec<u64>, mut state: MatchState)
+    -> Vec<(u64, Vec<u64>)> {
+    let out = Vec.new<(u64, Vec<u64>)>()
+    if !enter(mut state) { return out }
+    for branch in branches {
+        if !spend(mut state) { break }
+        let hits = expand_seq(branch, pos, copy_caps(caps), mut state)
+        for hit in hits { out.push((hit.0, copy_caps(hit.1))) }
+        if state.exhausted { break }
+    }
+    leave(mut state)
+    out
+}
+
+// Sequence expansion is iterative in term index so frame depth stays independent of input length.
+priv fn expand_seq(terms: Vec<Term>, pos: u64, move caps: Vec<u64>, mut state: MatchState)
+    -> Vec<(u64, Vec<u64>)> {
+    let out = Vec.new<(u64, Vec<u64>)>()
+    if !enter(mut state) { return out }
+    let stack_index = Vec.new<u64>()
+    let stack_pos = Vec.new<u64>()
+    let stack_caps = Vec.new<Vec<u64>>()
+    stack_index.push(0u64)
+    stack_pos.push(pos)
+    stack_caps.push(caps)
+    while stack_index.len() > 0 {
+        if !spend(mut state) { break }
+        let .Some(index) = stack_index.try_pop() else { break }
+        let .Some(at) = stack_pos.try_pop() else { break }
+        let .Some(held) = stack_caps.try_pop() else { break }
+        let here = copy_caps(held)
+        if index >= terms.len() {
+            out.push((at, here))
+            continue
+        }
+        let mids = expand_repeat(terms[index], at, here, mut state)
+        let i = mids.len()
+        while i > 0 {
+            i -= 1
+            stack_index.push(index + 1u64)
+            stack_pos.push(mids[i].0)
+            stack_caps.push(copy_caps(mids[i].1))
+        }
+        if state.exhausted { break }
+        if stack_index.len() > 4096u64 {
+            state.exhausted = true
+            break
+        }
+    }
+    leave(mut state)
+    out
+}
+
+priv fn expand_repeat(term: Term, pos: u64, move caps: Vec<u64>, mut state: MatchState)
+    -> Vec<(u64, Vec<u64>)> {
+    let frontier = Vec.new<(u64, Vec<u64>)>()
+    frontier.push((pos, caps))
+    let accepted = Vec.new<(u64, Vec<u64>)>()
+    let taken = 0u64
+    if term.min == 0 { accepted.push((pos, copy_caps(frontier[0].1))) }
+    while taken < term.max {
+        if !spend(mut state) { return accepted }
+        let next = Vec.new<(u64, Vec<u64>)>()
+        for item in frontier {
+            let atoms = expand_atom(term.atom, item.0, copy_caps(item.1), mut state)
+            for atom in atoms {
+                if atom.0 == item.0 && taken + 1u64 > 0 && term.max == std.u64.MAX && taken >= term.min {
+                    continue
+                }
+                if atom.0 == item.0 && taken > 0 { continue }
+                next.push((atom.0, copy_caps(atom.1)))
+            }
+            if state.exhausted { return accepted }
+        }
+        if next.len() == 0 { break }
+        taken += 1
+        frontier = move next
+        if taken >= term.min {
+            for item in frontier { accepted.push((item.0, copy_caps(item.1))) }
+        }
+        if term.max != std.u64.MAX && taken >= term.max { break }
+        if taken > state.input.len() + 1u64 { break }
+    }
+    // Prefer longer matches first so greedy backreferences retry shorter groups.
+    let ordered = Vec.new<(u64, Vec<u64>)>()
+    let i = accepted.len()
+    while i > 0 {
+        i -= 1
+        ordered.push((accepted[i].0, copy_caps(accepted[i].1)))
+    }
+    ordered
+}
+
+priv fn expand_atom(atom: Atom, pos: u64, move caps: Vec<u64>, mut state: MatchState)
+    -> Vec<(u64, Vec<u64>)> {
+    let out = Vec.new<(u64, Vec<u64>)>()
+    if !spend(mut state) { return out }
+    match atom {
+        .Character { index } => {
+            if pos < state.input.len() && matches_class(state.classes[index], state.input[pos]) {
+                out.push((pos + 1u64, caps))
+            }
+        },
+        .AnchorStart => { if pos == 0 { out.push((pos, caps)) } },
+        .AnchorEnd => { if pos == state.input.len() { out.push((pos, caps)) } },
+        .WordBoundary { negated } => {
+            if at_word_boundary(state.input, pos) != negated { out.push((pos, caps)) }
+        },
+        .Group { branches, capture } => {
+            let hits = expand_branches(branches, pos, caps, mut state)
+            for hit in hits {
+                let caps_out = copy_caps(hit.1)
+                if capture > 0 {
+                    caps_out[(capture - 1u64) * 2u64] = pos
+                    caps_out[(capture - 1u64) * 2u64 + 1u64] = hit.0
+                }
+                out.push((hit.0, caps_out))
+            }
+        },
+        .Look { index } => {
+            let look = state.looks[index]
+            let found = if look.behind { lookbehind_hits(look.branches, pos, copy_caps(caps), mut state) }
+                else { expand_branches(look.branches, pos, copy_caps(caps), mut state) }
+            // A cutoff must not turn a negative assertion into a successful match.
+            if state.exhausted { return out }
+            if look.negative {
+                if found.len() == 0 { out.push((pos, caps)) }
+            } else {
+                for hit in found { out.push((pos, copy_caps(hit.1))) }
+            }
+        },
+        .Backref { index } => {
+            if match_backref(index, pos, caps, mut state) is .Some((end, next_caps)) {
+                out.push((end, next_caps))
+            }
+        },
+        .NamedBackref { .. } => {},
+    }
+    out
+}
+
+priv fn lookbehind_hits(branches: Vec<Vec<Term>>, pos: u64, caps: Vec<u64>, mut state: MatchState)
+    -> Vec<(u64, Vec<u64>)> {
+    let out = Vec.new<(u64, Vec<u64>)>()
+    let start = pos
+    loop {
+        if !spend(mut state) { return out }
+        let hits = expand_branches(branches, start, copy_caps(caps), mut state)
+        for hit in hits {
+            if hit.0 == pos { out.push((hit.0, copy_caps(hit.1))) }
+        }
+        if state.exhausted || start == 0 { return out }
+        start -= 1
+    }
+}
+
+priv fn match_backref(index: u64, pos: u64, move caps: Vec<u64>, mut state: MatchState) -> Option<(u64, Vec<u64>)> {
+    let slot = index
+    if slot == 0 || slot > state.names.len() { return .None }
+    let start = caps[(slot - 1u64) * 2u64]
+    let end = caps[(slot - 1u64) * 2u64 + 1u64]
+    if start == std.u64.MAX || end == std.u64.MAX { return .Some((pos, caps)) }
+    if end < start || pos + (end - start) > state.input.len() { return .None }
+    for i in 0u64..(end - start) {
+        if state.input[pos + i] != state.input[start + i] { return .None }
+    }
+    .Some((pos + (end - start), caps))
+}
+
+priv fn search_backtrack(p: CompiledPattern, move input: Vec<u32>) -> bool {
+    let n = input.len()
+    let limit = 200000u64 + 64u64 * (n + 1u64) * (n + 1u64)
+    let capture_count = p.capture_count
+    let branches = copy_branches(p.branches)
+    let state = MatchState {
+        input: input,
+        classes: copy_classes(p.classes),
+        looks: copy_looks(p.looks),
+        names: copy_names(p.names),
+        named_slots: copy_caps(p.named_slots),
+        steps: if limit > 2000000u64 { 2000000u64 } else { limit },
+        depth: 0u64,
+        exhausted: false,
+    }
+    let caps = Vec.new<u64>()
+    for _i in 0u64..(capture_count * 2u64) { caps.push(std.u64.MAX) }
+    for start in 0u64..(n + 1u64) {
+        if expand_branches(branches, start, copy_caps(caps), mut state).len() > 0 {
+            return !state.exhausted
+        }
+        if state.exhausted { return false }
+    }
+    false
+}
+
 pub struct CompiledPattern {
     pub source: str,
     priv classes: Vec<CharClass>,
     priv branches: Vec<Vec<Term>>,
+    priv looks: Vec<Look>,
+    priv names: Vec<str>,
+    priv named_slots: Vec<u64>,
+    priv capture_count: u64,
+    priv irregular: bool,
     priv code: Vec<Instruction>,
     priv start: u64,
 }
 
 pub fn CompiledPattern.compile(pattern: str) -> CompiledPattern fails { PatternError } {
     let chars = decode_chars(pattern)
-    let pos = 0u64
-    let classes = Vec.new<CharClass>()
-    let branches = parse_branches(chars, mut pos, 0u64, mut classes)?
+    let capture_limit = count_captures(chars)?
+    let parser = Parser {
+        chars, pos: 0u64, classes: Vec.new<CharClass>(), looks: Vec.new<Look>(),
+        names: Vec.new<str>(), capture_limit, next_capture: 0u64, irregular: false,
+        named_refs: Vec.new<str>(),
+    }
+    let parsed = parse_branches(mut parser, 0u64)?
+    if parser.pos != parser.chars.len() { fail PatternError {} }
+    if parser.next_capture != capture_limit { fail PatternError {} }
+    let branches = resolve_named_backrefs(parsed, parser.names)?
+    parser.looks = resolve_looks(parser.looks, parser.names)?
     let grouped = for term in branches[0] {
         if term.atom is .Group { break true }
+        if term.atom is .Look || term.atom is .Backref { break true }
     } else { false }
     let code = Vec.new<Instruction>()
     let start = 0u64
-    if grouped || branches.len() > 1 {
+    if !parser.irregular && (grouped || branches.len() > 1 || has_word_boundary(branches)) {
         code.push(.Accept)
         let budget = 8192u64
         start = emit_branches(branches, 0u64, mut code, mut budget)?
     }
-    CompiledPattern { source: pattern.clone(), classes, branches, code, start }
+    CompiledPattern {
+        source: pattern.clone(), classes: parser.classes, branches, looks: parser.looks,
+        names: parser.names, named_slots: Vec.new<u64>(), capture_count: capture_limit,
+        irregular: parser.irregular, code, start,
+    }
+}
+
+priv fn has_word_boundary(branches: Vec<Vec<Term>>) -> bool {
+    for branch in branches {
+        for term in branch {
+            if term.atom is .WordBoundary { return true }
+            if term.atom is .Group { branches: inner, .. } {
+                if has_word_boundary(inner) { return true }
+            }
+        }
+    }
+    false
 }
 
 /// Match at any position, including the empty suffix, as required by JSON Schema.
 pub fn CompiledPattern.is_match(p: CompiledPattern, text: str) -> bool {
     let input = decode_chars(text)
+    if p.irregular { return search_backtrack(p, move input) }
     if p.code.len() == 0 { return linear_match(p.branches[0], p.classes, input) }
     let seen = Vec.new<u64>()
     for _i in 0u64..p.code.len() { seen.push(std.u64.MAX) }
@@ -361,6 +945,7 @@ pub fn CompiledPattern.is_match(p: CompiledPattern, text: str) -> bool {
                 .Accept => { return true },
                 .Start { next: to } => { if pos == 0 { active.push(to) } },
                 .End { next: to } => { if pos == input.len() { active.push(to) } },
+                .Word { negated, next: to } => { if at_word_boundary(input, pos) != negated { active.push(to) } },
                 .Split { left, right } => { active.push(left); active.push(right) },
                 .Consume { class, next: to } => {
                     if pos < input.len() && matches_class(p.classes[class], input[pos]) { next.push(to) }

@@ -1,0 +1,320 @@
+namespace boundary_control
+
+priv struct TestActor {
+    approved_surface: std.cell.Cell<bool>,
+    active_root: std.cell.Cell<bool>,
+    plans: std.cell.Cell<u64>,
+    baseline: str,
+}
+
+priv fn test_admission(
+    pins: boundary.Pins,
+    _input: std.json.Value,
+    frame: boundary.ControlContext<DurableRequestActor<TestActor>>,
+) -> bool {
+    pins.mode == "request" && frame.actor.inner.approved_surface.get()
+}
+
+priv fn test_request_handler(
+    input: std.json.Value,
+    frame: boundary.ControlContext<DurableRequestActor<TestActor>>,
+) -> boundary.Execution {
+    let auth = boundary.ControlAuthority {
+        actor: "alice",
+        active_root: frame.actor.inner.active_root.get(),
+        allowed: true,
+    }
+    let req_preview = try { frame.request(input, "alice", .Some("root:alice"))? } catch {
+        e => return frame.reject(e),
+    }
+    let precond_ok = try { req_preview.matches(.Str(frame.actor.inner.baseline.clone()))? } catch {
+        e => return frame.reject(e),
+    }
+    stage_durable_proposal(
+        frame,
+        input,
+        "alice",
+        .Some("root:alice"),
+        auth,
+        precond_ok,
+        "prop-1",
+        90u64,
+        |_req: boundary.ControlRequest| -> Option<boundary.ControlPlan> {
+            frame.actor.inner.plans.set(frame.actor.inner.plans.get() + 1u64)
+            .Some(boundary.ControlPlan {
+                subject: boundary.ControlSubject { kind: "document", id: "doc-1" },
+                baseline_summary: "first revision",
+                effects: [boundary.ControlEffect { kind: "storage", action: "write", resource: "doc-1" }],
+                preview: .Str("update requested"),
+                state: .Str("private-secret"),
+                baseline: .Str(frame.actor.inner.baseline.clone()),
+            })
+        },
+    )
+}
+
+priv fn json_str(v: std.json.Value, key: str) -> str {
+    let .Some(field) = (try v.get(key)).ok() else { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn json_has(v: std.json.Value, key: str) -> bool {
+    (try v.get(key)).ok() is .Some(_)
+}
+
+priv fn auth_for(actor: str, active_root: bool) -> boundary.ControlAuthority {
+    boundary.ControlAuthority { actor: actor.clone(), active_root, allowed: true }
+}
+
+priv fn make_unique_test_dir(prefix: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for attempt in 0u64..128u64 {
+        let (pid, seq) = std.sys.Fs.temp_seed(prefix)
+        let candidate = "/tmp/${prefix}-${pid}-${seq}-${attempt}"
+        if (try std.sys.Fs.create_dir(candidate)).ok() is .Some(_) {
+            return candidate
+        }
+    }
+    fail std.sys.io(.Exists, prefix)
+}
+
+test "HostBinding request -> DurableJournal -> approval -> fenced apply -> chained receipt and evidence" {
+    provide { std.sys.SystemFs } {
+    let dir = make_unique_test_dir("boundary-control-unit-test")?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+
+    let journal = DurableJournal.open(dir)?
+    let contract = boundary.parse_identity_json(r#"{
+        "version":1,"id":"docs.write","idempotencyKey":"command",
+        "inputSchema":{"type":"object","properties":{"command":{"type":"string"},"body":{"type":"string"}},
+          "required":["command","body"],"additionalProperties":false},
+        "outputSchema":{"type":"string"},"reads":["docs"],"changes":["docs"]
+    }"#)?
+    let digest = boundary.contract_digest(contract)?
+    let output_schema = contract.get("outputSchema")?
+    let spec = boundary.ControlImplementation {
+        execution_id: "doc:write",
+        realization_digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        state_schema: boundary.parse_identity_json(r#"{"type":"string"}"#)?,
+        preview_schema: boundary.parse_identity_json(r#"{"type":"string"}"#)?,
+    }
+    let control = spec.digest("docs.write", digest)?
+    let program = boundary.compile_interactions([boundary.Definition { contract }])?
+    let selected = boundary.project_interactions(
+        program,
+        [boundary.Selection { alias: "write", id: "docs.write", modes: .Request }],
+    )?
+    let handlers: Vec<boundary.Realization<boundary.ControlContext<DurableRequestActor<TestActor>>>> = [
+        boundary.Realization<boundary.ControlContext<DurableRequestActor<TestActor>>> {
+            id: "docs.write",
+            mode: .Request,
+            realization_id: "doc:review",
+            run: test_request_handler,
+            preview_schema: boundary.parse_identity_json(r#"{"type":"object"}"#)?,
+            control_digest: control.clone(),
+        },
+    ]
+    let installation = boundary.install_interactions<boundary.ControlContext<DurableRequestActor<TestActor>>>(
+        program, "doc:deployment", handlers,
+    )?
+    defer installation.close()
+    let binding = boundary.bind_projection<boundary.ControlContext<DurableRequestActor<TestActor>>>(
+        selected, installation, test_admission,
+    )?
+    defer binding.close()
+
+    let checked = boundary.checked_manifest(binding.manifest().encode())?
+    let pins = boundary.manifest_pins(checked, "docs.write", "request", digest, control)?
+    let input = boundary.parse_identity_json(r#"{"command":"save-1","body":"new body"}"#)?
+    let metadata = boundary.parse_identity_json(r#"{"idempotencyKey":"save-1","preconditions":"v1"}"#)?
+    let sent = boundary.checked_invocation(checked, boundary.request_with_meta(pins, input, metadata)?)?
+
+    let actor = TestActor {
+        approved_surface: std.cell.Cell.new<bool>(false),
+        active_root: std.cell.Cell.new<bool>(true),
+        plans: std.cell.Cell.new<u64>(0u64),
+        baseline: "v1",
+    }
+
+    // 1. Unapproved surface denied before planning
+    let denied = invoke_durable_control<TestActor>(journal, binding, sent, actor, spec)?
+    assert json_str(denied.result, "kind") == "denied" && actor.plans.get() == 0
+
+    // 2. Approved request persists durably and hides private fields
+    actor.approved_surface.set(true)
+    let response = invoke_durable_control<TestActor>(journal, binding, sent, actor, spec)?
+    let accepted = boundary.checked_response(checked, sent.sent(), std.json.encode(response))?
+    assert accepted.certainty == "not-started" && json_str(accepted.result, "kind") == "proposed"
+    let proposal = accepted.result.get("proposal")?
+    let proposal_digest = json_str(proposal, "proposalDigest")
+    assert !json_has(proposal, "state") && !json_has(proposal, "revocationKey") && !json_has(proposal, "idempotencyKey")
+
+    // 3. Exact replay hits durable journal without re-running plan
+    let replay = invoke_durable_control<TestActor>(journal, binding, sent, actor, spec)?
+    assert replay.result == accepted.result && actor.plans.get() == 1
+
+    // 4. Binding revocation stops future caller requests, not persisted Control execution
+    assert binding.revoke()
+    let after_revoke = invoke_durable_control<TestActor>(journal, binding, sent, actor, spec)?
+    assert json_str(after_revoke.result, "cause") == "revoked"
+
+    // 5. Reopen fresh journal handle from disk; execute via ControlAdmin
+    let admin = ControlAdmin.new(DurableJournal.open(dir)?, true)
+    let reader = admin.reader()
+    assert reader.status(proposal_digest)? == .Some("proposed")
+
+    let _ = admin.approve(proposal_digest, auth_for("reviewer", true))?
+    let _ = admin.grant(proposal_digest, auth_for("owner", true), "grant-1", 150u64)?
+    let lease = boundary.ControlLease { owner: "worker-1", now: 100u64, until: 150u64 }
+    let checks = boundary.ControlPreflight { precondition_ok: true, policy_ok: true }
+    let started = admin.start(
+        installation, spec, proposal_digest, "grant-1", auth_for("executor", true), checks, "attempt-1", lease,
+    )?
+    assert started.permit && started.entry.fence == 1u64
+
+    // Duplicate start returns permit = false without duplicating attempt
+    let dup = admin.start(
+        installation, spec, proposal_digest, "grant-1", auth_for("executor", true), checks, "attempt-2", lease,
+    )?
+    assert !dup.permit && dup.status == "uncertain"
+
+    // Fenced apply
+    let writes = 0u64
+    let doc_body = "v1"
+    let guard = admin.enter_apply_fence(proposal_digest, "worker-1", 1u64, 101u64, true)?
+    assert guard.permitted()
+    doc_body = json_str(guard.entry().proposal.request.input, "body")
+    writes += 1u64
+    guard.release()
+
+    // Second apply with same fence is refused
+    let stale_guard = admin.enter_apply_fence(proposal_digest, "worker-1", 1u64, 102u64, true)?
+    defer stale_guard.release()
+    assert !stale_guard.permitted()
+
+    // Complete with chained receipt and valid execution evidence
+    let output = std.json.Value.Str(doc_body.clone())
+    let ver = boundary.ControlVerification {
+        valid_output: boundary.accepts_value(output_schema, output),
+        verified: doc_body == "new body",
+    }
+    let current_row = reader.get(proposal_digest)? ?? fail JournalError.NotFound
+    let ev = build_execution_evidence(
+        "doc-host", "ev-1", "inv-1", current_row, ["docs"], ["docs"], "completed", .Some("receipt-1"),
+    )?
+    let done = admin.complete(
+        proposal_digest, "worker-1", 1u64, 102u64, "receipt-1", output, ver, .Some(ev),
+    )?
+    assert done.completed && done.status == "completed" && writes == 1u64
+    assert json_str(done.receipt, "proposalDigest") == proposal_digest
+    assert json_str(done.receipt, "output") == "new body"
+    assert !json_has(done.receipt, "state")
+
+    // Verify receipt hash chain and evidence from a fresh reader
+    let fresh_reader = DurableJournal.open(dir)?.reader()
+    let head = fresh_reader.receipt_head()?
+    assert head is .Some(_)
+    assert fresh_reader.verify_receipts(head)?
+    let evs = fresh_reader.evidence()?
+    assert evs.len() == 1u64 && json_has(evs[0], "receipt")
+    }
+}
+
+test "DurableJournal conflict, post-start revocation fence, stale worker rejection and installation revocation" {
+    provide { std.sys.SystemFs } {
+    let dir = make_unique_test_dir("boundary-control-fencing-test")?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+
+    let journal = DurableJournal.open(dir)?
+    let contract = boundary.parse_identity_json(r#"{
+        "version":1,"id":"docs.write","idempotencyKey":"command",
+        "inputSchema":{"type":"object","properties":{"command":{"type":"string"},"body":{"type":"string"}},
+          "required":["command","body"],"additionalProperties":false},
+        "outputSchema":{"type":"string"},"reads":["docs"],"changes":["docs"]
+    }"#)?
+    let digest = boundary.contract_digest(contract)?
+    let spec = boundary.ControlImplementation {
+        execution_id: "doc:write",
+        realization_digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        state_schema: boundary.parse_identity_json(r#"{"type":"string"}"#)?,
+        preview_schema: boundary.parse_identity_json(r#"{"type":"string"}"#)?,
+    }
+    let control = spec.digest("docs.write", digest)?
+    let program = boundary.compile_interactions([boundary.Definition { contract }])?
+    let selected = boundary.project_interactions(
+        program,
+        [boundary.Selection { alias: "write", id: "docs.write", modes: .Request }],
+    )?
+    let handlers: Vec<boundary.Realization<boundary.ControlContext<DurableRequestActor<TestActor>>>> = [
+        boundary.Realization<boundary.ControlContext<DurableRequestActor<TestActor>>> {
+            id: "docs.write",
+            mode: .Request,
+            realization_id: "doc:review",
+            run: test_request_handler,
+            preview_schema: boundary.parse_identity_json(r#"{"type":"object"}"#)?,
+            control_digest: control.clone(),
+        },
+    ]
+    let installation = boundary.install_interactions<boundary.ControlContext<DurableRequestActor<TestActor>>>(
+        program, "doc:deployment", handlers,
+    )?
+    defer installation.close()
+    let binding = boundary.bind_projection<boundary.ControlContext<DurableRequestActor<TestActor>>>(
+        selected, installation, test_admission,
+    )?
+    defer binding.close()
+
+    let checked = boundary.checked_manifest(binding.manifest().encode())?
+    let pins = boundary.manifest_pins(checked, "docs.write", "request", digest, control)?
+    let input = boundary.parse_identity_json(r#"{"command":"save-2","body":"body-a"}"#)?
+    let metadata = boundary.parse_identity_json(r#"{"idempotencyKey":"save-2","preconditions":"v1"}"#)?
+    let sent = boundary.checked_invocation(checked, boundary.request_with_meta(pins, input, metadata)?)?
+
+    let actor = TestActor {
+        approved_surface: std.cell.Cell.new<bool>(true),
+        active_root: std.cell.Cell.new<bool>(true),
+        plans: std.cell.Cell.new<u64>(0u64),
+        baseline: "v1",
+    }
+
+    let response = invoke_durable_control<TestActor>(journal, binding, sent, actor, spec)?
+    let proposal = response.result.get("proposal")?
+    let proposal_digest = json_str(proposal, "proposalDigest")
+
+    // Conflicting body on same idempotencyKey fails closed
+    let conflict_in = boundary.parse_identity_json(r#"{"command":"save-2","body":"body-b"}"#)?
+    let conflict_req = boundary.checked_invocation(checked, boundary.request_with_meta(pins, conflict_in, metadata)?)?
+    let conflict_reply = invoke_durable_control<TestActor>(journal, binding, conflict_req, actor, spec)?
+    assert json_str(conflict_reply.result, "cause") == "idempotency-conflict"
+
+    // Approve, grant, start; then revoke authority root before apply -> settles not-applied and fences key
+    let admin = ControlAdmin.new(DurableJournal.open(dir)?, true)
+    let _ = admin.approve(proposal_digest, auth_for("reviewer", true))?
+    let _ = admin.grant(proposal_digest, auth_for("owner", true), "grant-2", 150u64)?
+    let lease = boundary.ControlLease { owner: "worker-1", now: 100u64, until: 150u64 }
+    let checks = boundary.ControlPreflight { precondition_ok: true, policy_ok: true }
+    let started = admin.start(
+        installation, spec, proposal_digest, "grant-2", auth_for("executor", true), checks, "attempt-2", lease,
+    )?
+    assert started.permit && started.entry.fence == 1u64
+
+    let guard = admin.enter_apply_fence(proposal_digest, "worker-1", 1u64, 101u64, false)?
+    defer guard.release()
+    assert !guard.permitted() && guard.status() == "not-applied"
+
+    // Stale CAS against pre-fence revision fails
+    let stale_row = started.entry.clone()
+    stale_row.revision += 1u64
+    assert !journal.cas(started.entry.revision, stale_row)?
+
+    // Delayed caller envelope with same idempotencyKey is permanently fenced
+    let fenced_reply = invoke_durable_control<TestActor>(journal, binding, sent, actor, spec)?
+    assert json_str(fenced_reply.result, "cause") == "idempotency-fenced"
+
+    // Revoking installation blocks claim_recovery
+    assert installation.revoke()
+    let rec_lease = boundary.ControlLease { owner: "recovery", now: 151u64, until: 201u64 }
+    assert (try admin.claim_recovery(
+        installation, spec, proposal_digest, "attempt-2", auth_for("reconciler", false), rec_lease,
+    )).ok() is .None
+    }
+}

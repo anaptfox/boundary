@@ -26,8 +26,9 @@ test "pattern compiler validates syntax and matches portable schema regexes" {
 }
 
 test "invalid syntax and unsupported assertions do not degrade to literal matches" {
-    for pattern in ["(?=ok)", "(?<!a)", "\\bword", "(a)\\1", "\\q", "\\x0", "\\uD800", "\\p{L}",
-                    "[\\d-a]", "[a-\\s]", "[z-a]", "^*", "$+", "{3}", "a{2,3}{2}", "[", "]"] {
+    for pattern in ["\\q", "\\x0", "\\uD800", "\\p{Script=Latin}", "\\p{L",
+                    "[\\d-a]", "[a-\\s]", "[z-a]", "^*", "$+", "\\b*", "(?=a)*", "{3}", "a{2,3}{2}", "[", "]",
+                    "(a)\\2", "\\k<n>", "(?<n>a)(?<n>b)"] {
         assert (try CompiledPattern.compile(pattern)).ok() is .None
         assert !schema_pattern(pattern, "", true)
     }
@@ -49,4 +50,44 @@ test "nullable alternatives and nested groups converge without input-sized recur
     assert !schema_pattern("^(?:\\w|\\d|\\s)+$", "0_ \u{85}", false)
     assert !schema_pattern("^(a|.)$", "\u{2029}", false)
     assert schema_pattern("^[^]$", "\u{2029}", false)
+}
+
+test "word boundaries, lookaround, backreferences and unicode properties match ECMAScript" {
+    assert schema_pattern("\\bword\\b", "a word b", false)
+    assert !schema_pattern("\\bword\\b", "awordb", false)
+    assert schema_pattern("\\B", "é", false)
+    assert !schema_pattern("\\b", "é", false)
+    assert schema_pattern("(?=ok)ok", "ok", false)
+    assert !schema_pattern("(?=no)ok", "ok", false)
+    assert schema_pattern("(?!no)ok", "ok", false)
+    assert schema_pattern("(?<=a)b", "ab", false)
+    assert !schema_pattern("(?<=a)b", "cb", false)
+    assert schema_pattern("(?<!a)b", "cb", false)
+    assert !schema_pattern("(?<!a)b", "ab", false)
+    assert schema_pattern("(a)\\1", "aa", false)
+    assert !schema_pattern("(a)\\1", "ab", false)
+    assert schema_pattern("^(a+)\\1$", "aaaa", false)
+    assert !schema_pattern("^(a+)\\1$", "aaa", false)
+    assert schema_pattern("^(a|ab)\\1$", "abab", false)
+    assert schema_pattern("^(a|ab)\\1$", "aa", false)
+    assert !schema_pattern("^(a|ab)\\1$", "ab", false)
+    assert schema_pattern("(?<n>a)\\k<n>", "aa", false)
+    assert schema_pattern("\\p{L}+", "é中", false)
+    assert !schema_pattern("^\\p{L}+$", "é1", false)
+    assert schema_pattern("\\p{Nd}", "٣", false)
+    assert schema_pattern("[\\p{L}\\p{N}]+", "A1é٣", false)
+    assert schema_pattern("\\P{ASCII}", "é", false)
+    assert schema_pattern("^\\u{1F331}$", "🌱", false)
+    assert schema_pattern("(?=(a))\\1", "a", false)
+}
+
+test "negative assertions stay bounded and do not accept a cutoff as success" {
+    let text = ""
+    for _i in 0u64..4000u64 { text.push("a") }
+    // If the inner search of a negative assertion is cut off, the assertion must not succeed.
+    assert !schema_pattern("(?!(a+)+$)", text, false)
+    assert !schema_pattern("(?<!(a+)+$)", text, false)
+    assert schema_pattern("(?!b)a", "a", false)
+    assert !schema_pattern("(?!a)a", "a", false)
+    assert schema_pattern("(?!(a+)+b)", "aaa", false)
 }

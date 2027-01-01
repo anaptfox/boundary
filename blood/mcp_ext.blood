@@ -1,0 +1,253 @@
+namespace boundary
+
+priv const MCP_TASK_LIMIT: u64 = 32
+priv const MCP_EVENT_LIMIT: u64 = 64
+priv const MCP_TASK_TTL_MS: u64 = 60000
+
+priv fn mcp_task_snapshot(s: McpServer, task: McpTask) -> std.json.ObjectBuilder {
+    let result = mcp_response(s)
+    result.push("taskId", host_str(task.id))
+    result.push("status", host_str(task.status))
+    if task.message != "" { result.push("statusMessage", host_str(task.message)) }
+    result.push("createdAt", host_str(task.created))
+    result.push("lastUpdatedAt", host_str(task.updated))
+    result.push("ttlMs", host_num(MCP_TASK_TTL_MS))
+    result.push("pollIntervalMs", host_num(50))
+    result
+}
+
+priv fn mcp_owned_task(s: McpServer, task: McpTask) -> bool {
+    task.principal == s.principal
+}
+
+priv fn mcp_find_task(s: McpServer, id: str) -> Option<u64> {
+    for i in 0u64..s.tasks.len() {
+        if s.tasks[i].id == id && mcp_owned_task(s, s.tasks[i].clone()) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn mcp_cleanup(mut s: McpServer) {
+    let kept = Vec.new<McpTask>()
+    for task in s.tasks {
+        if s.now_ms >= task.created_ms && s.now_ms - task.created_ms >= MCP_TASK_TTL_MS { continue }
+        kept.push(task.clone())
+    }
+    s.tasks = kept
+    if s.tasks.len() <= MCP_TASK_LIMIT { return }
+    let trimmed = Vec.new<McpTask>()
+    let drop = s.tasks.len() - MCP_TASK_LIMIT
+    let skipped = 0u64
+    for task in s.tasks {
+        let terminal = task.status == "completed" || task.status == "failed" || task.status == "cancelled"
+        if skipped < drop && terminal { skipped = skipped + 1u64; continue }
+        trimmed.push(task.clone())
+    }
+    s.tasks = trimmed
+}
+
+priv fn mcp_start_task(mut s: McpServer, id: std.json.Value, entry: McpEntry, input: std.json.Value)
+    -> Option<std.json.Value> {
+    mcp_cleanup(mut s)
+    if s.tasks.len() >= MCP_TASK_LIMIT { return mcp_error(id, -32025, "task limit reached") }
+    let task_id = "t${s.next_task}"
+    s.next_task = s.next_task + 1u64
+    s.tasks.push(McpTask {
+        id: task_id.clone(), status: "working", name: entry.name.clone(), input: input.clone(),
+        pins: entry.pins.clone(), zero: entry.zero, principal: s.principal.clone(),
+        created: s.stamp.clone(), updated: s.stamp.clone(), created_ms: s.now_ms,
+        message: "", result: .Null,
+    })
+    let result = std.json.object()
+    result.push("resultType", host_str("task"))
+    let meta = std.json.object()
+    meta.push("io.modelcontextprotocol/serverInfo", s.info.clone())
+    result.push("_meta", meta.finish())
+    result.push("taskId", host_str(task_id))
+    result.push("status", host_str("working"))
+    result.push("createdAt", host_str(s.stamp))
+    result.push("lastUpdatedAt", host_str(s.stamp))
+    result.push("ttlMs", host_num(MCP_TASK_TTL_MS))
+    result.push("pollIntervalMs", host_num(50))
+    let content = std.buf.new<std.json.Value>()
+    result.push("content", .List { items: content })
+    mcp_frame(id, "result", result.finish())
+}
+
+/// Host-visible pending background read. The host decides when to run it.
+pub struct McpPending {
+    pub task_id: str,
+    pub name: str,
+}
+
+pub fn McpServer.pending(s: McpServer) -> Option<McpPending> {
+    for task in s.tasks {
+        if task.status == "working" && task.principal == s.principal {
+            return .Some(McpPending { task_id: task.id.clone(), name: task.name.clone() })
+        }
+    }
+    .None
+}
+
+pub fn McpServer.progress(mut s: McpServer, task_id: str, message: str) -> bool {
+    let .Some(index) = mcp_find_task(s, task_id) else { return false }
+    if s.tasks[index].status != "working" { return false }
+    s.tasks[index].message = message.clone()
+    s.tasks[index].updated = s.stamp.clone()
+    true
+}
+
+priv fn mcp_finish_task<C>(mut s: McpServer, h: Harness<C>, actor: C, index: u64) {
+    if s.tasks[index].status != "working" { return }
+    if s.tasks[index].principal != s.principal { return }
+    let entry = McpEntry {
+        name: s.tasks[index].name.clone(), pins: s.tasks[index].pins.clone(),
+        zero: s.tasks[index].zero, read: true,
+    }
+    let input = s.tasks[index].input.clone()
+    s.tasks[index].updated = s.stamp.clone()
+    s.tasks[index].message = "running"
+    let .Some(response) = mcp_invoke_tool(s, h, actor, entry, input) else {
+        s.tasks[index].status = "failed"
+        s.tasks[index].message = "Boundary read failed"
+        let error = std.json.object()
+        error.push("code", .Number { value: std.json.Number { text: "-32603" } })
+        error.push("message", host_str("Boundary read failed"))
+        s.tasks[index].result = error.finish()
+        return
+    }
+    let .Some(result) = mcp_tool_result(s, response) else {
+        s.tasks[index].status = "failed"
+        s.tasks[index].message = "unknown outcome"
+        let error = std.json.object()
+        error.push("code", .Number { value: std.json.Number { text: "-32603" } })
+        error.push("message", host_str("unknown outcome"))
+        s.tasks[index].result = error.finish()
+        return
+    }
+    s.tasks[index].status = "completed"
+    s.tasks[index].message = ""
+    s.tasks[index].result = result
+}
+
+/// Run one pending background read for the observed principal. `tasks/get` never
+/// starts or finishes work.
+pub fn McpServer.advance<C>(mut s: McpServer, h: Harness<C>, actor: C) -> bool {
+    if !s.experimental || s.stamp == "" || s.principal == "" { return false }
+    mcp_cleanup(mut s)
+    let .Some(pending) = s.pending() else { return false }
+    let .Some(index) = mcp_find_task(s, pending.task_id) else { return false }
+    mcp_finish_task(mut s, h, actor, index)
+    true
+}
+
+priv fn mcp_task_method<C>(mut s: McpServer, _h: Harness<C>, _actor: C, id: std.json.Value,
+    method: str, params: std.json.Value) -> Option<std.json.Value> {
+    let meta = wire_value(params, "_meta")
+    if mcp_need_extension(id, meta, "io.modelcontextprotocol/tasks", method) is .Some(err) { return .Some(err) }
+    if method == "tasks/update" {
+        if !wire_shape(params, ["_meta", "taskId", "inputResponses"], []) {
+            return mcp_error(id, -32602, "invalid task update")
+        }
+        return mcp_error(id, -32602, "Task not found")
+    }
+    if !wire_shape(params, ["_meta", "taskId"], []) { return mcp_error(id, -32602, "invalid task parameters") }
+    let task_id = wire_text(params, "taskId")
+    let .Some(index) = mcp_find_task(s, task_id) else { return mcp_error(id, -32602, "Task not found") }
+    if method == "tasks/cancel" {
+        if s.tasks[index].status == "working" {
+            s.tasks[index].status = "cancelled"
+            s.tasks[index].updated = s.stamp.clone()
+            s.tasks[index].message = "cancelled"
+        }
+        return mcp_frame(id, "result", mcp_response(s).finish())
+    }
+    let task = s.tasks[index].clone()
+    let result = mcp_task_snapshot(s, task.clone())
+    if task.status == "completed" {
+        let wrapped = std.json.object()
+        wrapped.push("resultType", host_str("complete"))
+        if task.result is .Object { keys, values } {
+            for i in 0u64..keys.len() { wrapped.push(keys[i].clone(), values[i].clone()) }
+        }
+        result.push("result", wrapped.finish())
+    } else if task.status == "failed" { result.push("error", task.result) }
+    mcp_frame(id, "result", result.finish())
+}
+
+priv fn mcp_emit_changed(mut s: McpServer) {
+    if s.events.len() >= MCP_EVENT_LIMIT {
+        let kept = Vec.new<McpEvent>()
+        for i in 1u64..s.events.len() { kept.push(s.events[i].clone()) }
+        s.events = kept
+    }
+    s.events.push(McpEvent {
+        sequence: s.next_event, name: "boundary.control.changed", principal: s.principal.clone(),
+        timestamp: s.stamp.clone(), data: std.json.object().finish(),
+    })
+    s.next_event = s.next_event + 1u64
+}
+
+priv fn mcp_event_method(s: McpServer, id: std.json.Value, method: str, params: std.json.Value)
+    -> Option<std.json.Value> {
+    let meta = wire_value(params, "_meta")
+    if mcp_need_extension(id, meta, "io.modelcontextprotocol/events", method) is .Some(err) { return .Some(err) }
+    if method == "events/list" {
+        if !wire_shape(params, ["_meta"], ["cursor"]) { return mcp_error(id, -32602, "invalid event list") }
+        let item = std.json.object()
+        item.push("name", host_str("boundary.control.changed"))
+        item.push("delivery", artifact_strings(["poll"]))
+        item.push("inputSchema", mcp_object_schema())
+        item.push("payloadSchema", mcp_object_schema())
+        let events = std.buf.new<std.json.Value>()
+        events.push(item.finish())
+        let result = mcp_response(s)
+        result.push("events", .List { items: events })
+        return mcp_frame(id, "result", result.finish())
+    }
+    if !wire_shape(params, ["_meta", "name"], ["arguments", "cursor", "maxEvents", "maxAgeMs"]) {
+        return mcp_error(id, -32602, "invalid event poll")
+    }
+    if wire_text(params, "name") != "boundary.control.changed" {
+        return mcp_error(id, -32023, "Event type not found")
+    }
+    if wire_has(params, "arguments") && (!wire_value(params, "arguments").is_object() ||
+        wire_value(params, "arguments").len() != 0) {
+        return mcp_error(id, -32602, "invalid event arguments")
+    }
+    // Positions in the retained vector shift when its oldest item expires.
+    // Use monotonic sequence numbers so a full queue keeps making progress.
+    let cursor = s.next_event - 1u64
+    if wire_has(params, "cursor") && !wire_value(params, "cursor").is_null() {
+        let .Some(n) = (try std.num.parse_u64(wire_text(params, "cursor"))).ok() else {
+            return mcp_error(id, -32602, "invalid event cursor")
+        }
+        if n >= s.next_event { return mcp_error(id, -32602, "invalid event cursor") }
+        cursor = n
+    }
+    let limit = MCP_EVENT_LIMIT
+    if wire_has(params, "maxEvents") {
+        let n = wire_value(params, "maxEvents").as_u64() ?? 0u64
+        if n == 0u64 { return mcp_error(id, -32602, "invalid event limit") }
+        if n < limit { limit = n }
+    }
+    let items = std.buf.new<std.json.Value>()
+    for entry in s.events {
+        if entry.sequence <= cursor { continue }
+        cursor = entry.sequence
+        if entry.principal != s.principal { continue }
+        let event = std.json.object()
+        event.push("eventId", host_str("e${cursor}"))
+        event.push("name", host_str(entry.name))
+        event.push("timestamp", host_str(entry.timestamp))
+        event.push("data", entry.data.clone())
+        event.push("cursor", host_str("${cursor}"))
+        items.push(event.finish())
+        if items.len() >= limit { break }
+    }
+    let result = mcp_response(s)
+    result.push("events", .List { items })
+    result.push("cursor", host_str("${cursor}"))
+    result.push("nextPollMs", host_num(50))
+    mcp_frame(id, "result", result.finish())
+}

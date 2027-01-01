@@ -1,0 +1,487 @@
+namespace devtools_proof
+
+const PIN_A: str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const PIN_B: str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const PIN_C: str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+struct TodoRow {
+    id: u64,
+    title: str,
+    completed: bool,
+}
+
+struct TodoStore {
+    next_id: u64,
+    rows: Vec<TodoRow>,
+    lose_complete: bool,
+}
+
+struct TodoActor {
+    allowed: bool,
+    tap: boundary.DevToolsTap,
+    store: view std.sync.Mutex<TodoStore>,
+}
+
+fn release_store(move store: std.sync.Mutex<TodoStore>) {
+    let _ = std.sync.Mutex.into_inner<TodoStore>(move store)
+}
+
+fn str_json(s: str) -> std.json.Value { .Str { value: s.clone() } }
+fn num_json(n: u64) -> std.json.Value { .Number { value: std.json.Number { text: "${n}" } } }
+
+fn row_json(row: TodoRow) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", num_json(row.id))
+    o.push("title", str_json(row.title))
+    o.push("completed", .Bool { value: row.completed })
+    o.finish()
+}
+
+fn field(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { std.NotFound {} => .Null }
+}
+
+fn text_field(v: std.json.Value, key: str) -> str {
+    field(v, key).as_str() ?? ""
+}
+
+fn todo_admit(_pins: boundary.Pins, _input: std.json.Value, actor: TodoActor) -> bool { actor.allowed }
+
+fn todo_observe(event: std.json.Value, actor: TodoActor) {
+    actor.tap.record_observation(event)
+}
+
+fn todo_create(input: std.json.Value, actor: TodoActor) -> boundary.Execution {
+    let title = text_field(input, "title")
+    let out = actor.store.with(|mut st: TodoStore| -> std.json.Value {
+        let row = TodoRow { id: st.next_id, title: title.clone(), completed: false }
+        st.next_id += 1u64
+        st.rows.push(row.clone())
+        row_json(row)
+    })
+    .Value { value: out }
+}
+
+fn todo_complete(input: std.json.Value, actor: TodoActor) -> boundary.Execution {
+    let target = field(input, "id").as_i64() ?? -1
+    if target < 0 { return .Failed }
+    let id = target.to_u64()
+    let found = actor.store.with(|mut st: TodoStore| -> Option<std.json.Value> {
+        for i in 0u64..st.rows.len() {
+            if st.rows[i].id == id {
+                let updated = TodoRow { id: st.rows[i].id, title: st.rows[i].title.clone(), completed: true }
+                if !st.lose_complete { st.rows[i] = updated.clone() }
+                return .Some(row_json(updated))
+            }
+        }
+        .None
+    })
+    if found is .Some(v) { return .Value { value: v } }
+    .Failed
+}
+
+fn todo_list(_input: std.json.Value, actor: TodoActor) -> boundary.Execution {
+    let out = actor.store.with(|mut st: TodoStore| -> std.json.Value {
+        let items = std.buf.new<std.json.Value>()
+        for r in st.rows { items.push(row_json(r)) }
+        .List { items }
+    })
+    .Value { value: out }
+}
+
+fn todo_program() -> boundary.Program fails { boundary.IdentityError, std.json.Bad } {
+    let create_c = std.json.Value.parse(r#"{
+        "version":1,"id":"todos.create",
+        "inputSchema":{"type":"object","properties":{"title":{"type":"string","minLength":1}},"required":["title"],"additionalProperties":false},
+        "outputSchema":{"type":"object","properties":{"id":{"type":"integer"},"title":{"type":"string"},"completed":{"type":"boolean"}},"required":["id","title","completed"],"additionalProperties":false},
+        "reads":["todos"],"changes":["todos"]
+    }"#)?
+    let complete_c = std.json.Value.parse(r#"{
+        "version":1,"id":"todos.complete",
+        "inputSchema":{"type":"object","properties":{"id":{"type":"integer","minimum":1}},"required":["id"],"additionalProperties":false},
+        "outputSchema":{"type":"object","properties":{"id":{"type":"integer"},"title":{"type":"string"},"completed":{"type":"boolean"}},"required":["id","title","completed"],"additionalProperties":false},
+        "reads":["todos"],"changes":["todos"]
+    }"#)?
+    let list_c = std.json.Value.parse(r#"{
+        "version":1,"id":"todos.list",
+        "inputSchema":{"type":"null"},
+        "outputSchema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"},"title":{"type":"string"},"completed":{"type":"boolean"}},"required":["id","title","completed"],"additionalProperties":false}},
+        "reads":["todos"],"changes":[]
+    }"#)?
+    boundary.compile_interactions([
+        boundary.Definition { contract: create_c },
+        boundary.Definition { contract: complete_c },
+        boundary.Definition { contract: list_c, arity: 0 },
+    ])?
+}
+
+fn todo_handlers(version: str) -> Vec<boundary.Realization<TodoActor>> {
+    [
+        boundary.Realization<TodoActor> { id: "todos.create", mode: .Direct, realization_id: "todos:create:${version}", run: todo_create },
+        boundary.Realization<TodoActor> { id: "todos.complete", mode: .Direct, realization_id: "todos:complete:${version}", run: todo_complete },
+        boundary.Realization<TodoActor> { id: "todos.list", mode: .Direct, realization_id: "todos:list:${version}", run: todo_list },
+    ]
+}
+
+fn seeded_store(lose_complete: bool) -> TodoStore {
+    TodoStore {
+        next_id: 3,
+        rows: [
+            TodoRow { id: 1, title: "Secret alpha", completed: false },
+            TodoRow { id: 2, title: "Secret beta", completed: false },
+        ],
+        lose_complete,
+    }
+}
+
+fn run_telemetry_multi() -> std.json.Value {
+    let caps = boundary.TelemetryCaps {
+        max_trust_tiers: 8,
+        max_interactions_per_tier: 8,
+        max_schema_issues_per_tier: 8,
+        max_seam_misses_per_tier: 8,
+        max_denials_per_tier: 8,
+        max_declared_errors_per_tier: 8,
+        max_retry_thrash_per_tier: 8,
+        max_sessions_per_tier: 2,
+        max_offers_per_tier: 4,
+    }
+    let .Some(agg) = boundary.telemetry_aggregator(caps, 3, true) else { return .Null }
+    agg.register_offer("trusted", PIN_A, ["doc.read", "doc.write", "doc.unused"])
+
+    let _ = agg.record_authority_diff("unchanged")
+    let _ = agg.record_authority_diff("narrowed")
+    let _ = agg.record_authority_diff("widened")
+
+    // Trusted session s1 starts a declared-error streak (2 of 3).
+    for _i in 0u64..2u64 {
+        agg.ingest(boundary.TieredFact {
+            kind: "declared-error", trust_tier: "trusted", projection_digest: PIN_A,
+            binding_digest: PIN_B, installation_id: "inst-1", interaction_id: "doc.write",
+            session: "s1", certainty: "completed", code: "CONFLICT",
+        })
+    }
+
+    // Flood untrusted-external via bounded tap (capacity 2, 10 pushed -> 8 dropped attributed to untrusted-external).
+    let .Some(tap) = boundary.tiered_tap(2, .Newest) else { return .Null }
+    for i in 0u64..10u64 {
+        tap.push(boundary.TieredFact {
+            kind: "fault", trust_tier: "untrusted-external", projection_digest: PIN_A,
+            binding_digest: PIN_B, installation_id: "inst-1", interaction_id: "evil.${i}",
+            session: "u-${i}", certainty: "unknown", code: "realization-failed",
+        })
+    }
+    agg.ingest_batch(tap.drain_all())
+
+    // Complete trusted retry-thrash (3rd consecutive CONFLICT) + schema friction + unmet demand + read.
+    agg.ingest(boundary.TieredFact {
+        kind: "declared-error", trust_tier: "trusted", projection_digest: PIN_A,
+        binding_digest: PIN_B, installation_id: "inst-1", interaction_id: "doc.write",
+        session: "s1", certainty: "completed", code: "CONFLICT",
+    })
+    for _i in 0u64..3u64 {
+        agg.ingest(boundary.TieredFact {
+            kind: "fault", trust_tier: "trusted", projection_digest: PIN_A,
+            binding_digest: PIN_B, installation_id: "inst-1", interaction_id: "doc.write",
+            session: "s2", certainty: "not-started", code: "invalid-input",
+            schema_path: "$.title", schema_rule: "minLength",
+        })
+        agg.ingest(boundary.TieredFact {
+            kind: "seam-miss", trust_tier: "trusted", projection_digest: PIN_A,
+            binding_digest: PIN_C, installation_id: "inst-1", seam_miss_reason: "unknown-interaction",
+        })
+    }
+    agg.ingest(boundary.TieredFact {
+        kind: "returned", trust_tier: "trusted", projection_digest: PIN_A,
+        binding_digest: PIN_B, installation_id: "inst-1", interaction_id: "doc.read",
+        session: "s2", certainty: "completed",
+    })
+
+    let trusted_report = boundary.analyze_boundary_debt(agg, boundary.default_debt_analysis_options())
+    let all_report = boundary.analyze_boundary_debt(agg, boundary.DebtAnalysisOptions {
+        include_trust_tiers: .Some(["trusted", "untrusted-external"]),
+    })
+    let o = std.json.object()
+    o.push("trusted", trusted_report)
+    o.push("all", all_report)
+    o.finish()
+}
+
+fn run_completion_flow(tap: boundary.DevToolsTap, version: str, lose_complete: bool) -> Option<std.json.Value> {
+    let .Some(program) = (try todo_program()).ok() else { return .None }
+    let .Some(screen_p) = (try boundary.project_interactions(program, [
+        boundary.Selection { alias: "create", id: "todos.create", modes: .Direct },
+        boundary.Selection { alias: "list", id: "todos.list", modes: .Direct },
+    ])).ok() else { return .None }
+    let .Some(agent_p) = (try boundary.project_interactions(program, [
+        boundary.Selection { alias: "complete", id: "todos.complete", modes: .Direct },
+        boundary.Selection { alias: "list", id: "todos.list", modes: .Direct },
+    ])).ok() else { return .None }
+    let handlers = todo_handlers(version)
+    let .Some(inst) = (try boundary.install_interactions<TodoActor>(program, "todos:${version}", handlers)).ok() else { return .None }
+    defer inst.close()
+    let store = std.sync.Mutex.new<TodoStore>(seeded_store(lose_complete))
+    defer release_store(move store)
+    let .Some(screen) = (try boundary.bind_observed<TodoActor>(screen_p, inst, todo_admit, todo_observe)).ok() else { return .None }
+    defer screen.close()
+    let .Some(agent) = (try boundary.bind_observed<TodoActor>(agent_p, inst, todo_admit, todo_observe)).ok() else { return .None }
+    defer agent.close()
+
+    let _ = tap.register_binding<TodoActor>("screen", screen)
+    let _ = tap.register_binding<TodoActor>("agent", agent)
+    let actor = TodoActor { allowed: true, tap, store }
+
+    let .Some(in_create) = (try std.json.Value.parse(r#"{"title":"Readback probe"}"#)).ok() else { return .None }
+    let .Returned { value: created } = screen.call("create", in_create, actor) else { return .None }
+    let id_val = field(created, "id")
+    let comp_in = std.json.object()
+    comp_in.push("id", id_val.clone())
+    let .Returned { value: completed } = agent.call("complete", comp_in.finish(), actor) else { return .None }
+    let .Returned { value: rows } = screen.call("list", .Null, actor) else { return .None }
+
+    let visible = false
+    if rows is .List { items } {
+        for i in 0u64..items.len() {
+            let rid = field(items[i], "id")
+            if rid.as_i64() == id_val.as_i64() && field(items[i], "completed").as_bool() == .Some(true) {
+                visible = true
+            }
+        }
+    }
+    let out = std.json.object()
+    out.push("acknowledged", .Bool { value: field(completed, "completed").as_bool() == .Some(true) })
+    out.push("sameItem", .Bool { value: field(completed, "id").as_i64() == id_val.as_i64() })
+    out.push("visible", .Bool { value: visible })
+    .Some(out.finish())
+}
+
+fn run_observe_todo(capacity: u64) -> std.json.Value fails { boundary.DevToolsError } {
+    let trace = boundary.observe_with_capacity(capacity, |tap: boundary.DevToolsTap| -> bool {
+        let .Some(program) = (try todo_program()).ok() else { return false }
+        let .Some(screen_p) = (try boundary.project_interactions(program, [
+            boundary.Selection { alias: "create", id: "todos.create", modes: .Direct },
+            boundary.Selection { alias: "list", id: "todos.list", modes: .Direct },
+        ])).ok() else { return false }
+        let .Some(agent_p) = (try boundary.project_interactions(program, [
+            boundary.Selection { alias: "complete", id: "todos.complete", modes: .Direct },
+            boundary.Selection { alias: "list", id: "todos.list", modes: .Direct },
+        ])).ok() else { return false }
+        let handlers = todo_handlers("v1")
+        let .Some(inst) = (try boundary.install_interactions<TodoActor>(program, "todos:v1", handlers)).ok() else { return false }
+        defer inst.close()
+        let store = std.sync.Mutex.new<TodoStore>(seeded_store(false))
+        defer release_store(move store)
+        let .Some(screen) = (try boundary.bind_observed<TodoActor>(screen_p, inst, todo_admit, todo_observe)).ok() else { return false }
+        defer screen.close()
+        let .Some(agent) = (try boundary.bind_observed<TodoActor>(agent_p, inst, todo_admit, todo_observe)).ok() else { return false }
+        defer agent.close()
+
+        let _ = tap.register_binding<TodoActor>("screen", screen)
+        let _ = tap.register_binding<TodoActor>("agent", agent)
+        let ok_actor = TodoActor { allowed: true, tap, store }
+        let denied_actor = TodoActor { allowed: false, tap, store }
+
+        let .Some(first_in) = (try std.json.Value.parse(r#"{"title":"Ship Boundary"}"#)).ok() else { return false }
+        let .Some(second_in) = (try std.json.Value.parse(r#"{"title":"Second write"}"#)).ok() else { return false }
+        let .Some(comp_in) = (try std.json.Value.parse(r#"{"id":1}"#)).ok() else { return false }
+        let _ = screen.call("create", first_in, ok_actor)
+        let _ = screen.call("create", second_in, ok_actor)
+        let _ = screen.call("create", second_in, denied_actor)
+        let _ = agent.call("list", .Null, ok_actor)
+        let _ = agent.call("complete", comp_in, ok_actor)
+        true
+    })?
+    trace.to_json()
+}
+
+fn run_compare_todo() -> std.json.Value fails { boundary.DevToolsError, std.json.Bad } {
+    let expected = std.json.Value.parse(r#"{"acknowledged":true,"sameItem":true,"visible":true}"#)?
+    let reg = boundary.compare_behavior("todos.complete", expected, 32,
+        |tap: boundary.DevToolsTap| -> Option<std.json.Value> { run_completion_flow(tap, "v1", false) },
+        |tap: boundary.DevToolsTap| -> Option<std.json.Value> { run_completion_flow(tap, "lost", true) },
+    )?
+    let pass_cmp = boundary.compare_behavior("todos.complete", expected, 32,
+        |tap: boundary.DevToolsTap| -> Option<std.json.Value> { run_completion_flow(tap, "v1", false) },
+        |tap: boundary.DevToolsTap| -> Option<std.json.Value> { run_completion_flow(tap, "fixed", false) },
+    )?
+    let broken_cmp = boundary.compare_behavior("todos.complete", expected, 32,
+        |tap: boundary.DevToolsTap| -> Option<std.json.Value> { run_completion_flow(tap, "bad1", true) },
+        |tap: boundary.DevToolsTap| -> Option<std.json.Value> { run_completion_flow(tap, "bad2", true) },
+    )?
+    let o = std.json.object()
+    o.push("regression", reg.to_json())
+    o.push("pass", pass_cmp.to_json())
+    o.push("broken", broken_cmp.to_json())
+    o.finish()
+}
+
+fn run_probe_fixture(tap: boundary.DevToolsTap, step: boundary.ProbePlanStep, version: str, lose_complete: bool) -> boundary.ProbeStepResult {
+    let .Some(program) = (try todo_program()).ok() else {
+        return boundary.ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let .Some(screen_p) = (try boundary.project_interactions(program, [
+        boundary.Selection { alias: "create", id: "todos.create", modes: .Direct },
+        boundary.Selection { alias: "list", id: "todos.list", modes: .Direct },
+    ])).ok() else {
+        return boundary.ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let .Some(agent_p) = (try boundary.project_interactions(program, [
+        boundary.Selection { alias: "complete", id: "todos.complete", modes: .Direct },
+        boundary.Selection { alias: "list", id: "todos.list", modes: .Direct },
+    ])).ok() else {
+        return boundary.ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    let handlers = todo_handlers(version)
+    let .Some(inst) = (try boundary.install_interactions<TodoActor>(program, "todos:${version}", handlers)).ok() else {
+        return boundary.ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    defer inst.close()
+    let store = std.sync.Mutex.new<TodoStore>(seeded_store(lose_complete))
+    defer release_store(move store)
+    let .Some(screen) = (try boundary.bind_observed<TodoActor>(screen_p, inst, todo_admit, todo_observe)).ok() else {
+        return boundary.ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    defer screen.close()
+    let .Some(agent) = (try boundary.bind_observed<TodoActor>(agent_p, inst, todo_admit, todo_observe)).ok() else {
+        return boundary.ProbeStepResult {
+            read_before: .Fault { cause: "setup", certainty: "not-started" },
+            write_reply: .None, read_after: .None, repeat_write: .None, repeat_read: .None, input_used: .None,
+        }
+    }
+    defer agent.close()
+
+    let _ = tap.register_binding<TodoActor>("screen", screen)
+    let _ = tap.register_binding<TodoActor>("agent", agent)
+    let actor = TodoActor { allowed: true, tap, store }
+    if step.write_caller == "screen" {
+        return boundary.run_probe_bindings<TodoActor>(step, screen, agent, actor)
+    }
+    boundary.run_probe_bindings<TodoActor>(step, agent, screen, actor)
+}
+
+fn run_probe_todo() -> std.json.Value fails { boundary.DevToolsError } {
+    let callers = Vec.new<boundary.CallerManifest>()
+    let trace = boundary.observe(|tap: boundary.DevToolsTap| -> bool {
+        let .Some(program) = (try todo_program()).ok() else { return false }
+        let .Some(screen_p) = (try boundary.project_interactions(program, [
+            boundary.Selection { alias: "create", id: "todos.create", modes: .Direct },
+            boundary.Selection { alias: "list", id: "todos.list", modes: .Direct },
+        ])).ok() else { return false }
+        let .Some(agent_p) = (try boundary.project_interactions(program, [
+            boundary.Selection { alias: "complete", id: "todos.complete", modes: .Direct },
+            boundary.Selection { alias: "list", id: "todos.list", modes: .Direct },
+        ])).ok() else { return false }
+        let handlers = todo_handlers("v1")
+        let .Some(inst) = (try boundary.install_interactions<TodoActor>(program, "todos:v1", handlers)).ok() else { return false }
+        defer inst.close()
+        let store = std.sync.Mutex.new<TodoStore>(seeded_store(false))
+        defer release_store(move store)
+        let .Some(screen) = (try boundary.bind_observed<TodoActor>(screen_p, inst, todo_admit, todo_observe)).ok() else { return false }
+        defer screen.close()
+        let .Some(agent) = (try boundary.bind_observed<TodoActor>(agent_p, inst, todo_admit, todo_observe)).ok() else { return false }
+        defer agent.close()
+
+        let _ = tap.register_binding<TodoActor>("screen", screen)
+        let _ = tap.register_binding<TodoActor>("agent", agent)
+        callers.push(boundary.CallerManifest { caller: "screen", manifest: screen.manifest() })
+        callers.push(boundary.CallerManifest { caller: "agent", manifest: agent.manifest() })
+        let actor = TodoActor { allowed: true, tap, store }
+        let .Some(comp_in) = (try std.json.Value.parse(r#"{"id":1}"#)).ok() else { return false }
+        let _ = agent.call("complete", comp_in, actor)
+        true
+    })?
+
+    let plan = boundary.plan_readbacks(trace, callers, false)?
+    let base_case = boundary.probe_baseline(plan.trace, plan.drafts[0], |tap: boundary.DevToolsTap, step: boundary.ProbePlanStep| -> boundary.ProbeStepResult {
+        run_probe_fixture(tap, step, "v1", false)
+    })
+    let cmp_case = boundary.probe_compare(plan.trace, plan.drafts[0],
+        |tap: boundary.DevToolsTap, step: boundary.ProbePlanStep| -> boundary.ProbeStepResult { run_probe_fixture(tap, step, "v1", false) },
+        |tap: boundary.DevToolsTap, step: boundary.ProbePlanStep| -> boundary.ProbeStepResult { run_probe_fixture(tap, step, "lost", true) },
+    )
+    let base_report = boundary.build_probe_report(plan, [base_case])
+    let cmp_report = boundary.build_probe_report(plan, [cmp_case])
+    let o = std.json.object()
+    o.push("baseline", base_report.to_json())
+    o.push("compare", cmp_report.to_json())
+    o.push("rendered", str_json(boundary.render_readback_suggestions(plan)))
+    o.finish()
+}
+
+fn str_list(v: std.json.Value) -> Vec<str> {
+    let out = Vec.new<str>()
+    if v is .List { items } {
+        for i in 0u64..items.len() { out.push(items[i].as_str() ?? "") }
+    }
+    out
+}
+
+fn json_str_list(xs: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for s in xs { items.push(str_json(s)) }
+    .List { items }
+}
+
+fn run_relationships(v: std.json.Value) -> std.json.Value {
+    let base_obj = field(v, "base")
+    let var_obj = field(v, "variant")
+    let fields = str_list(field(v, "fields"))
+    let field_name = text_field(v, "field")
+    let b_obs = boundary.ProbeObservation {
+        input: if base_obj.get_view("input") is .Some(_) { Option<std.json.Value>.Some(field(base_obj, "input")) } else { Option<std.json.Value>.None },
+        before: field(base_obj, "before"),
+        reply: field(base_obj, "reply"),
+        after: field(base_obj, "after"),
+    }
+    let v_obs = boundary.ProbeObservation {
+        input: if var_obj.get_view("input") is .Some(_) { Option<std.json.Value>.Some(field(var_obj, "input")) } else { Option<std.json.Value>.None },
+        before: field(var_obj, "before"),
+        reply: field(var_obj, "reply"),
+        after: field(var_obj, "after"),
+    }
+    let inf = boundary.infer_relationships(b_obs, fields)
+    let eff = boundary.diff_effects(b_obs.before, b_obs.after)
+    let lrn = boundary.learn_variation(b_obs, v_obs, field_name)
+    let inf_o = std.json.object()
+    inf_o.push("agreement", json_str_list(inf.agreement))
+    inf_o.push("inferred", json_str_list(inf.inferred))
+    let lrn_o = std.json.object()
+    lrn_o.push("affected", json_str_list(lrn.affected))
+    lrn_o.push("follows", .Bool { value: lrn.follows })
+    let o = std.json.object()
+    o.push("infer", inf_o.finish())
+    o.push("effects", json_str_list(eff))
+    o.push("learning", lrn_o.finish())
+    o.finish()
+}
+
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound, boundary.DevToolsError } {
+    let bytes = std.sys.Stdio.read_all_bytes(131072u64)?
+    let req = boundary.parse_identity_json(std.bytes.to_str(bytes.view_of())?)?
+    let op = text_field(req, "op")
+    let out = match op {
+        "telemetry-multi" => run_telemetry_multi(),
+        "observe-todo" => run_observe_todo((field(req, "capacity").as_i64() ?? 4096).to_u64())?,
+        "compare-todo" => run_compare_todo()?,
+        "probe-todo" => run_probe_todo()?,
+        "relationships" => run_relationships(field(req, "value")),
+        _ => std.json.Value.Null,
+    }
+    std.sys.Stdio.write_out(out.encode())?
+}

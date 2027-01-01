@@ -1,0 +1,43 @@
+namespace boundary_http
+
+// A listener serves exactly one host-selected grant and principal. Authentication
+// is checked on every frame by the configured McpServer.
+priv struct Session<C> {
+    server: boundary.McpServer,
+    actor: C,
+    principal: str,
+    next_run: u64,
+}
+
+priv fn mcp_frame<C>(h: boundary.Harness<C>, _config: bool, mut session: Session<C>,
+    move request: boundary.HttpRequest, move authorization: str) -> boundary.HttpFrame {
+    session.server.serve_http(h, session.actor, boundary.McpHttpRequest {
+        method: request.method.clone(), path: request.path.clone(),
+        body: request.body.clone(), authorization: authorization.clone(),
+    })
+}
+
+// Start at most one queued read per interval. The first tick schedules a
+// cancellation window. Later ticks run independently of incoming requests.
+priv fn mcp_idle<C>(h: boundary.Harness<C>, _config: bool, mut session: Session<C>, now: u64, move stamp: str) {
+    session.server.observe(boundary.McpHost {
+        now_ms: now, stamp: stamp.clone(), principal: session.principal.clone(),
+    })
+    if session.server.pending() is .None { session.next_run = 0u64; return }
+    if session.next_run == 0u64 { session.next_run = now + 150u64; return }
+    if now >= session.next_run {
+        let _ = session.server.advance(h, session.actor)
+        session.next_run = 0u64
+    }
+}
+
+/// Serve until SIGTERM or SIGINT. Task execution is cooperative. A synchronous
+/// handler must return before the listener can process another frame.
+pub fn serve_mcp<C: std.Storable>(listener: std.os.Fd, h: boundary.Harness<C>, move server: boundary.McpServer,
+    move actor: C, principal: str, limits: HttpLimits)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    fails { std.sys.IoError, LimitError } {
+    if principal == "" { fail LimitError.InvalidLimits }
+    let session = Session<C> { server: move server, actor: move actor, principal: principal.clone(), next_run: 0u64 }
+    serve_loop<boundary.Harness<C>, bool, Session<C>>(listener, h, false, mut session, mcp_frame<C>, mcp_idle<C>, limits)?
+}

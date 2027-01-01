@@ -1,0 +1,9 @@
+Package {
+    name: "wasm-host-proof",
+    entry: "wasm_host_proof.main",
+    caps: [.Stdio, .Fs, .Process, .Env],
+    deps: [
+        Dep { name: "boundary", source: .Path { path: "../blood" } },
+        Dep { name: "boundary-wasm-host", source: .Path { path: "../blood-wasm-host" }, caps: [.Process] },
+    ],
+}
