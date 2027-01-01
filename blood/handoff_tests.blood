@@ -1,0 +1,113 @@
+namespace boundary
+
+fn handoff_pins() -> Pins {
+    let hash = std.text.repeat("a0", 32)
+    Pins {
+        version: 1, binding_digest: "sha256:${hash}", installation_id: "host:v1",
+        interaction_id: "shop.quote", mode: "direct", expected_contract_digest: "sha256:${hash}",
+        actual_contract_digest: "sha256:${hash}", realization_id: "shop/1",
+    }
+}
+
+test "v1 pin alphabets, length limits and lowercase hexadecimal digests" {
+    assert valid_interaction_id("3.Ab_~-")
+    assert !valid_interaction_id("shop:quote")
+    assert !valid_interaction_id("shop/quote")
+    assert valid_opaque_id("tenant:shop/quote")
+    assert valid_interaction_id(std.text.repeat("a", 128))
+    assert !valid_interaction_id(std.text.repeat("a", 129))
+    assert valid_opaque_id(std.text.repeat("a", 256))
+    assert !valid_opaque_id(std.text.repeat("a", 257))
+    for bad in ["", "_lead", "/lead", "a\n", "a b", "aé", "a$"] {
+        assert !valid_interaction_id(bad) && !valid_opaque_id(bad)
+    }
+    let good = handoff_pins().binding_digest
+    assert valid_digest(good)
+    assert !valid_digest(good.replace("a0", "A0"))
+    assert !valid_digest(good.replace("a0", "g0"))
+    assert !valid_digest(good.replace("sha256", "sha512"))
+    assert !valid_digest("${good}0")
+    assert !valid_digest(good[0..70])
+}
+
+test "a validly encoded invocation must still target the trusted binding" {
+    let pins = handoff_pins()
+    let sent = invocation(pins, std.json.Value.Null)?
+    let wire = std.json.encode(sent)
+    let req = std.json.decode<Invocation>(wire)?
+    assert matches_invocation(pins, req)
+    assert req.input == "null"
+    let other = handoff_pins()
+    other.realization_id = "shop/2"
+    assert valid_pins(other) && !matches_invocation(other, req)
+    let outcome = reply<str>(pins, "completed", "ok")?
+    let decoded = std.json.decode<Reply<str>>(std.json.encode(outcome))?
+    assert correlates(sent, decoded) && decoded.result == "ok"
+    assert !correlates(sent, reply<str>(other, "completed", "ok")?)
+    other.realization_id = ""
+    let refused = try {
+        let _ = invocation(other, std.json.Value.Null)?
+        false
+    } catch { InvalidPins {} => true }
+    assert refused
+    let malformed = try {
+        let _ = reply<str>(other, "completed", "ok")?
+        false
+    } catch { InvalidPins {} => true, _ => ? }
+    assert malformed
+}
+
+test "strict invocation refuses extra fields and duplicate identities before input decoding" {
+    let wire = std.json.encode(invocation(handoff_pins(), std.json.Value.Null)?)
+    for key in ["actor", "version", "requestMeta"] {
+        let bad = wire.replace("\"version\":1", "\"version\":1,\"${key}\":1")
+        let refused = try {
+            let _ = std.json.decode<Invocation>(bad)?
+            false
+        } catch { std.json.Bad { .. } => true }
+        assert refused
+    }
+}
+
+test "request envelopes reject direct certainty at construction and after decoding" {
+    let pins = handoff_pins()
+    pins.mode = "request"
+    let sent = invocation(pins, std.json.Value.Null)?
+    let outcome = reply<str>(pins, "not-started", "preview")?
+    assert correlates(sent, outcome)
+    for certainty in ["completed", "not-completed", "other"] {
+        let refused = try {
+            let _ = reply<str>(pins, certainty, "preview")?
+            false
+        } catch { InvalidCertainty {} => true, _ => ? }
+        assert refused
+        let wire = std.json.encode(outcome).replace("not-started", certainty)
+        assert !correlates(sent, std.json.decode<Reply<str>>(wire)?)
+    }
+}
+
+test "fault legality depends on mode, cause and certainty" {
+    assert legal_fault("request", "request-failed", "not-started")
+    assert !legal_fault("direct", "request-failed", "not-started")
+    assert legal_fault("direct", "realization-failed", "not-completed")
+    assert !legal_fault("request", "realization-failed", "not-completed")
+    assert legal_fault("request", "realization-failed", "unknown")
+    assert !legal_fault("request", "invalid-realization-outcome", "unknown")
+    assert !legal_fault("request", "revoked", "completed")
+    assert !legal_fault("other", "revoked", "not-started")
+    assert !legal_fault("direct", "other", "not-started")
+    assert !legal_fault("direct", "revoked", "other")
+}
+
+test "denials and invalid-input issues require nonblank values" {
+    assert legal_denial("not-started", "restricted")
+    assert !legal_denial("completed", "restricted")
+    assert !legal_denial("not-started", "\u{00a0}\u{feff} ")
+    assert legal_denial("not-started", "\u{0085}")
+    let issues: Option<Vec<Issue>> = .Some([Issue { path: "input", message: "expected a number" }])
+    assert legal_issues("invalid-input", issues)
+    assert !legal_issues("revoked", issues)
+    assert !legal_issues("invalid-input", .Some([]))
+    assert !legal_issues("invalid-input", .Some([Issue { path: " ", message: "empty" }]))
+    assert !legal_issues("invalid-input", .Some([Issue { path: "input", message: "\u{00a0}" }]))
+}

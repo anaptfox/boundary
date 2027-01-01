@@ -271,9 +271,10 @@ JSON/domain separator law. Presentation prose MUST NOT enter callable identity.
 for empty surfaces, invocation observation validation, and presentation identity.
 
 `tests/conformance/v1/binding-restriction.json` supplies reviewed subset and
-admission cases and lifecycle/identity obligations. Both native suites consume
-the shared admission and subset cases independently. Their runtime regressions
-exercise revocation while admission is suspended.
+admission cases and lifecycle/identity obligations. TypeScript, Rust and Blood
+check the shared admission and subset cases independently. TypeScript and Rust
+exercise revocation while admission is suspended. Blood checks revocation
+during a synchronous admission callback.
 
 `tests/conformance/v1/observed-reads.json` supplies point and query evidence cases.
 The implementation suites also compare intentionally incomplete evidence against

@@ -1,0 +1,55 @@
+namespace boundary_core
+
+// Test executable for reviewed, normalized v1 inputs. It has no host authority.
+// The number subset covers safe integers and a narrow scientific notation case.
+// Reject unsupported values instead of silently assigning a different identity.
+
+fn lookup(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { _ => .Null }
+}
+
+fn text(v: std.json.Value) -> str {
+    let .Some(s) = v.as_str() else { return "" }
+    s
+}
+
+fn field(v: std.json.Value, key: str) -> str {
+    text(lookup(v, key))
+}
+
+fn keys_of(v: std.json.Value) -> Vec<str> {
+    let result = Vec.new<str>()
+    if v is .Object { keys, .. } {
+        for i in 0u64..keys.len() { result.push(keys[i].clone()) }
+    }
+    result.sort()
+    result
+}
+
+fn run(job: std.json.Value) -> str fails { boundary.IdentityError } {
+    let op = field(job, "op")
+    let v = lookup(job, "value")
+    if op == "normalized-program" { return program_digests(v)? }
+    if op == "subset" { return restrict(v) }
+    if op == "admit" { return admit(v) }
+    if op == "settle" { return settle(v) }
+    if op == "fault" {
+        return std.json.encode(boundary.legal_fault(field(v, "mode"), field(v, "cause"), field(v, "certainty")))
+    }
+    if op == "compat" { return compatible(lookup(v, "expected"), lookup(v, "offered")) }
+    if op == "canon" { return boundary.canonical_json(v)? }
+    if op == "identity" {
+        let c = boundary.canonical_json(v)?
+        let cd = boundary.contract_digest(v)?
+        let pd = boundary.program_identity([v.clone()])?.program_digest
+        return "${c}\n${cd}\n${pd}"
+    }
+    "unsupported"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Stdio.read_all_bytes(65536u64)?
+    let text = std.bytes.to_str(bytes.view_of())?
+    let reply = try { run(boundary.parse_identity_json(text)?)? } catch { _ => "unsupported" }
+    std.sys.Stdio.write_out(reply)?
+}

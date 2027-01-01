@@ -1,0 +1,13 @@
+namespace boundary_core
+
+// Flatten native identities into the conformance runner's comparison order.
+fn program_digests(v: std.json.Value) -> str fails { boundary.IdentityError } {
+    let .List { items } = v else { return "unsupported" }
+    let contracts = Vec.new<std.json.Value>()
+    for i in 0u64..items.len() { contracts.push(items[i].clone()) }
+    let program = boundary.program_identity(contracts)?
+    let hashes = Vec.new<str>()
+    for entry in program.interactions { hashes.push(entry.contract_digest.clone()) }
+    hashes.push(program.program_digest.clone())
+    std.json.encode(hashes)
+}

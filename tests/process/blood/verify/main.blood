@@ -1,0 +1,211 @@
+namespace model
+
+// One interaction, two modes and one logical attempt. A proposal runs its
+// proposal handler but never counts as a dispatch of the direct effect.
+// The model assumes one in-memory attempt whose status survives response loss.
+// It does not model persistence or arbitrary client retries.
+@derive(Copy, Eq, Hash)
+enum Phase { Root, Selection, Bound, Parent, Child, Ready, Rejected, Proposed, Applied, Unknown, Done }
+
+@derive(Copy, Eq, Hash)
+struct State {
+    phase: Phase = .Root,
+    parent: u8 = 0,
+    child: u8 = 0,
+    mode: u8 = 0,
+    revoked: bool = false,
+    denied: bool = false,
+    dispatches: u8 = 0,
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum Act {
+    RootDirect, RootRequest, RootBoth,
+    SelectDirect, SelectRequest, SelectBoth,
+    CallDirect, CallRequest, Allow, Deny, Revoke, Proceed,
+    Acknowledge, LoseReply, Retry, Confirm,
+}
+
+@derive(Copy, Eq)
+enum Bug { Sound, Widen, WrongMode, IgnoreDeny, IgnoreRevocation, ApplyProposal, Replay }
+
+@derive(Copy)
+struct Machine { bug: Bug }
+
+fn initial() -> State { State {} }
+
+fn enabled(s: State, mut out: Vec<Act>) {
+    match s.phase {
+        .Root => { out.push(.RootDirect); out.push(.RootRequest); out.push(.RootBoth) }
+        .Selection => { out.push(.SelectDirect); out.push(.SelectRequest); out.push(.SelectBoth) }
+        .Bound => { out.push(.CallDirect); out.push(.CallRequest) }
+        .Parent | .Child => { out.push(.Allow); out.push(.Deny) }
+        .Ready => out.push(.Proceed)
+        .Applied => { out.push(.Acknowledge); out.push(.LoseReply) }
+        .Unknown => { out.push(.Retry); out.push(.Confirm) }
+        _ => ()
+    }
+    // Both approvals may suspend. Revocation can also race the final proceed.
+    if !s.revoked && (s.phase is .Bound || s.phase is .Parent || s.phase is .Child || s.phase is .Ready) {
+        out.push(.Revoke)
+    }
+}
+
+fn transition(m: Machine, s: State, a: Act) -> Option<State> {
+    let legal: Vec<Act> = []
+    enabled(s, mut legal)
+    if !legal.contains(a) { return .None }
+    let n = s
+    match a {
+        .RootDirect | .RootRequest | .RootBoth => {
+            n.parent = if a is .RootDirect { 1u8 } else if a is .RootRequest { 2u8 } else { 3u8 }
+            n.phase = .Selection
+        }
+        .SelectDirect | .SelectRequest | .SelectBoth => {
+            let want: u8 = if a is .SelectDirect { 1u8 } else if a is .SelectRequest { 2u8 } else { 3u8 }
+            if (want & s.parent) == want || m.bug is .Widen {
+                n.child = want
+                n.phase = .Bound
+            } else { n.phase = .Rejected }
+        }
+        .CallDirect | .CallRequest => {
+            let mode: u8 = if a is .CallDirect { 1u8 } else { 2u8 }
+            if !s.revoked && ((s.child & mode) != 0 || m.bug is .WrongMode) {
+                n.mode = mode
+                n.phase = .Parent
+            } else { n.phase = .Rejected }
+        }
+        .Revoke => n.revoked = true
+        .Deny => {
+            n.denied = true
+            n.phase = if m.bug is .IgnoreDeny { .Ready } else { .Rejected }
+        }
+        .Allow => {
+            if s.revoked { n.phase = .Rejected }
+            else if s.phase is .Parent { n.phase = .Child }
+            else { n.phase = .Ready }
+        }
+        .Proceed => {
+            if s.revoked && !(m.bug is .IgnoreRevocation) { n.phase = .Rejected }
+            else if s.mode == 2 && !(m.bug is .ApplyProposal) { n.phase = .Proposed }
+            else { n.dispatches += 1; n.phase = .Applied }
+        }
+        .Acknowledge | .Confirm => n.phase = .Done
+        .LoseReply => n.phase = .Unknown
+        .Retry => {
+            // A repeated attempt after response loss reads its existing status.
+            if m.bug is .Replay { n.dispatches = 2; n.phase = .Done }
+        }
+    }
+    .Some(n)
+}
+
+fn violation(s: State) -> str {
+    if (s.child & ~s.parent) != 0 { return "child widened" }
+    if (s.mode & ~s.child) != 0 { return "unselected mode" }
+    if s.dispatches != 0 || s.phase is .Proposed {
+        if s.denied { return "denied dispatch" }
+        if s.revoked { return "revoked dispatch" }
+    }
+    if s.mode == 2 && s.dispatches != 0 { return "request applied" }
+    if s.dispatches > 1 { return "duplicate dispatch" }
+    ""
+}
+
+impl verify.Model<State, Act> for Machine {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(initial()) }
+    fn actions(_m: Self, s: State, mut out: Vec<Act>) { enabled(s, mut out) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { transition(m, s, a) }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        let reason = violation(s)
+        if reason != "" { broken.push(verify.FailureId.invariant(reason, .Custom("boundary"))) }
+    }
+}
+
+fn run(bug: Bug, expected: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let machine = Machine { bug }
+    let sp = verify.spec<Machine, State, Act>(machine)
+    let report = sp.try_explore(.{name: "boundary"})
+    match report.verdict {
+        .Proved { stats: .Graph { states, edges, depth, folded, .. } } => {
+            assert bug is .Sound && folded == 0
+            let proposed = false
+            let completed = false
+            let refused = false
+            let uncertain = false
+            let fenced = false
+            for i in 0u64..states {
+                if report.space.get_cloned(i) is .Some(s) {
+                    if s.phase is .Proposed { proposed = true }
+                    if s.phase is .Done && s.dispatches == 1 { completed = true }
+                    if s.phase is .Rejected && s.denied { refused = true }
+                    if s.phase is .Unknown { uncertain = true }
+                    if s.phase is .Rejected && s.revoked && s.mode != 0 { fenced = true }
+                }
+            }
+            assert proposed && completed && refused && uncertain && fenced
+            std.sys.Stdio.write_out("graph ${states} ${edges} ${depth} ${folded}\n")?
+        }
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            assert !(bug is .Sound) && id.op == expected
+            let s = initial()
+            std.sys.Stdio.write_out("witness ${expected}:")?
+            for a in steps {
+                let .Some(next) = transition(machine, s, a) else { assert false; return }
+                s = next
+                std.sys.Stdio.write_out(" ${a}")?
+            }
+            assert violation(s) == expected
+            std.sys.Stdio.write_out("\n")?
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    run(.Sound, "")?
+    run(.Widen, "child widened")?
+    run(.WrongMode, "unselected mode")?
+    run(.IgnoreDeny, "denied dispatch")?
+    run(.IgnoreRevocation, "revoked dispatch")?
+    run(.ApplyProposal, "request applied")?
+    run(.Replay, "duplicate dispatch")?
+    cases()?
+}
+
+// Drive identical cases through this machine and an independent TypeScript host.
+// Schedules: normal, parent/child denial, revoked before call, revoked during parent/child.
+fn cases() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let roots: Vec<Act> = [.RootDirect, .RootRequest, .RootBoth]
+    let choices: Vec<Act> = [.SelectDirect, .SelectRequest, .SelectBoth]
+    let modes: Vec<Act> = [.CallDirect, .CallRequest]
+    for p in 1u64..4u64 {
+        for c in 1u64..4u64 {
+            for m in 1u64..3u64 {
+                for r in 0u64..6u64 {
+                    let actions: Vec<Act> = [roots[p - 1], choices[c - 1]]
+                    if r == 3 { actions.push(.Revoke) }
+                    actions.push(modes[m - 1])
+                    if r == 4 { actions.push(.Revoke) }
+                    actions.push(if r == 1 { .Deny } else { .Allow })
+                    if r == 5 { actions.push(.Revoke) }
+                    actions.push(if r == 2 { .Deny } else { .Allow })
+                    actions.push(.Proceed)
+                    let s = initial()
+                    for a in actions {
+                        if s.phase is .Rejected { break }
+                        let .Some(next) = transition(Machine { bug: .Sound }, s, a) else { assert false; return }
+                        s = next
+                    }
+                    let status = if s.child == 0 { "unrealized" }
+                        else if (s.child & m.to_u8()) == 0 { "unselected" }
+                        else if s.revoked { "revoked" }
+                        else if s.denied { "denied" }
+                        else if s.phase is .Proposed { "proposed" } else { "returned" }
+                    let proposed = if s.phase is .Proposed { 1u8 } else { 0u8 }
+                    std.sys.Stdio.write_out("case ${p} ${c} ${m} ${r} ${status} ${s.dispatches} ${proposed}\n")?
+                }
+            }
+        }
+    }
+}

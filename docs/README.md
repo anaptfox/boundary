@@ -1,17 +1,22 @@
 ---
 title: "Learn Boundary"
-description: "Define action contracts, select calls for each interface, and check them against live handlers in TypeScript or Rust."
+description: "Define action contracts, select calls for each interface, and check them against live handlers in TypeScript, Rust or Blood."
 ---
 
 # Learn Boundary
 
-Start with [one document and two callers](../README.md#one-document-two-callers).
-A contributor suggests an edit and an editor accepts it. The application owns
-the document and its review rules. Boundary checks which actions each caller
-can reach, whether the handlers are compatible, and who may invoke them.
+Start with [one app and four callers](../README.md#one-app-four-callers). Then
+try [one document and two callers](./guides/document-review.md), where a
+contributor suggests an edit and an editor accepts it. The application owns its
+data and rules. Boundary checks which actions each caller can reach, whether the
+handlers are compatible, and who may invoke them.
 
-For TypeScript, try [`createHost`](./guides/concise-authoring.md). For Rust,
-start with [`boundary`](./reference/rust.md#start-here). Both run in process.
+Choose a native implementation to run in your app.
+
+- [TypeScript](./guides/concise-authoring.md) creates a host and named methods for each caller.
+- [Rust](./reference/rust.md#start-here) runs a Todo host from a local crate.
+- [Blood](./guides/blood.md) binds a deploy action and separates proposals from writes.
+  Support is experimental while the Blood compiler is in early development.
 
 ## 1. Build the intuition (recommended path)
 

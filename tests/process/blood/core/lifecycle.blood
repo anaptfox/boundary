@@ -1,0 +1,107 @@
+namespace boundary_core
+
+const TEST_DIGEST: str = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+fn selection(entry: std.json.Value) -> Option<boundary.Modes> {
+    let modes = strings(lookup(entry, "modes"))
+    if modes.len() == 1 {
+        if modes[0] == "direct" { return .Some(.Direct) }
+        if modes[0] == "request" { return .Some(.Request) }
+    }
+    if modes.len() == 2 && modes.contains("direct") && modes.contains("request") { return .Some(.Both) }
+    .None
+}
+
+fn allow(admitted: bool, _input: str, _mode: boundary.Mode) -> bool { admitted }
+
+// The SDK preserves the ID and contract by construction. Compare them here
+// when translating a portable candidate into a restriction of a local action.
+fn restrict(v: std.json.Value) -> str {
+    let parent = lookup(v, "parent")
+    let .Some(modes) = selection(parent) else { return "unsupported" }
+    let root = try {
+        boundary.bind<bool, str>(field(parent, "id"), field(parent, "contract"), modes, allow)?
+    } catch { _ => { return "unsupported" } }
+    defer root.close()
+    if lookup(v, "revoked").as_bool() != .Some(false) { let _ = root.revoke() }
+    if root.revoked() { return "revoked" }
+    let child = lookup(v, "child")
+    if child.is_array() && child.len() == 0 { return "bound" }
+    if root.interaction_id() != field(child, "id") { return "interaction-not-selected" }
+    if root.contract_digest() != field(child, "contract") { return "contract-not-selected" }
+    let .Some(selected) = selection(child) else { return "unsupported" }
+    try {
+        let next = root.restrict(selected, allow)?
+        next.close()
+        "bound"
+    } catch {
+        boundary.BindError.ModeNotSelected => "mode-not-selected",
+        _ => "unsupported",
+    }
+}
+
+// Observe real policy visits. Blood v0.0.19 std/sync/mutex_tests.blood:111-124
+// checks that pushes through with() are visible to the owner on into_inner().
+struct Trace { visits: view std.sync.Mutex<Vec<str>> }
+
+fn parent_policy(t: Trace, v: std.json.Value, _mode: boundary.Mode) -> bool {
+    t.visits.with(|mut calls: Vec<str>| { calls.push("parent") })
+    field(v, "parent") == "allow"
+}
+
+fn child_policy(t: Trace, v: std.json.Value, _mode: boundary.Mode) -> bool {
+    t.visits.with(|mut calls: Vec<str>| { calls.push("additional") })
+    field(v, "additional") == "allow"
+}
+
+fn admit(v: std.json.Value) -> str {
+    for key in ["parent", "additional"] {
+        let answer = field(v, key)
+        if answer != "allow" && answer != "deny" { return "unsupported" }
+    }
+    try { observe_admission(v)? } catch { _ => "unsupported" }
+}
+
+fn observe_admission(v: std.json.Value) -> str fails { boundary.BindError } {
+    let root = boundary.bind<Trace, std.json.Value>("test.call", TEST_DIGEST, .Direct, parent_policy)?
+    errdefer root.close()
+    let child = root.restrict(.Direct, child_policy)?
+    let visits = std.sync.Mutex.new<Vec<str>>(move Vec.new<str>())
+    let _ = child.call(Trace { visits }, v, |_input: std.json.Value| {
+        visits.with(|mut calls: Vec<str>| { calls.push("dispatch") })
+    })
+    child.close()
+    root.close()
+    std.text.join(visits.into_inner(), ",")
+}
+
+fn settle(v: std.json.Value) -> str {
+    let mode = field(v, "mode")
+    if mode != "direct" && mode != "request" { return "unsupported" }
+    let event = field(v, "event")
+    if event == "deny" || event == "return" {
+        let action = try { boundary.bind<bool, str>("test.call", TEST_DIGEST, .Both, allow)? }
+            catch { _ => { return "unsupported" } }
+        defer action.close()
+        let result = if mode == "direct" {
+            action.call(event != "deny", "ok", |v: str| -> str { v.clone() })
+        } else {
+            action.request(event != "deny", "ok", |v: str| -> str { v.clone() })
+        }
+        let certainty = result.certainty()
+        return match result {
+            .Returned { .. } => "${certainty}/returned",
+            .Proposed { .. } => "${certainty}/proposed",
+            .Denied => "${certainty}/denied",
+            _ => "unsupported",
+        }
+    }
+
+    // These synthetic dispatcher events are outside the local callback API.
+    if mode != "direct" { return "unsupported" }
+    if event == "declared-error" { return "completed/declared-error" }
+    if event == "not-started" { return "not-started/fault" }
+    if event == "not-completed" { return "not-completed/fault" }
+    if event == "throw" || event == "unknown" { return "unknown/fault" }
+    "unsupported"
+}

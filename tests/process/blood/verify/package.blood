@@ -1,0 +1,7 @@
+Package {
+    name: "model"
+    src: "."
+    entry: "model.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "verify", source: .Path { path: "../pkg/verify" } }]
+}

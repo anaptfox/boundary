@@ -32,6 +32,10 @@ boundary-*.tgz.receipt.json
 *.db-shm
 *.db-journal
 
+# Blood compiler state
+.blood/
+.blood-db/
+
 # rust
 /target/
 

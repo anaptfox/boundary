@@ -300,7 +300,7 @@ adapter and performs no implicit retry or rehandshake.
 Rust interaction errors implement `PortableFault`. The stable fault code is
 definition-owned, while `details` is the error codec's validated portable
 representation. The contract's error schema describes the complete
-`{ code, details }` value and both languages validate that whole value.
+`{ code, details }` value. Rust and TypeScript validate that whole value.
 `DeclaredErrorCodec::schema` describes native `details`; `declared_schema`
 defaults to any nonempty code with those details and may be overridden with a
 finite code vocabulary. A `#[derive(Fault)]` enum marked

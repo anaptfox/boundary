@@ -1,0 +1,49 @@
+namespace boundary_core
+
+fn subtype(n: str, w: str) -> bool {
+    n == w || (n == "integer" && w == "number")
+}
+
+fn accepts_branches(w: std.json.Value, n: std.json.Value) -> bool {
+    let union = false
+    for key in ["anyOf", "oneOf", "allOf"] {
+        if lookup(n, key) is .List { items } {
+            if key == "allOf" && lookup(w, key).is_array() { continue }
+            if key != "allOf" { union = true }
+            for i in 0u64..items.len() {
+                if !accepts(w, items[i]) { return false }
+            }
+        }
+    }
+    // Distributed coverage suffices for anyOf. For oneOf the remaining
+    // branches must also be disjoint, including number/integer overlap.
+    if !union && lookup(w, "anyOf") is .List { items } {
+        let covered = false
+        for i in 0u64..items.len() {
+            if accepts(items[i], n) { covered = true; break }
+        }
+        if !covered { return false }
+    }
+    if lookup(w, "oneOf") is .List { items } {
+        let offered = field(n, "type")
+        let found = false
+        for i in 0u64..items.len() {
+            if accepts(items[i], n) {
+                if found { return false }
+                found = true
+            } else {
+                let branch = field(items[i], "type")
+                if offered == "" || branch == "" || subtype(branch, offered) || subtype(offered, branch) {
+                    return false
+                }
+            }
+        }
+        if !found { return false }
+    }
+    if lookup(w, "allOf") is .List { items } {
+        for i in 0u64..items.len() {
+            if !accepts(items[i], n) { return false }
+        }
+    }
+    true
+}

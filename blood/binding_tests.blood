@@ -1,0 +1,144 @@
+namespace boundary
+
+priv const DEPLOY_DIGEST: str = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+priv fn owner(actor: bool, _input: str, mode: Mode) -> bool { actor || mode == .Request }
+priv fn allow_all(_actor: bool, _input: str, _mode: Mode) -> bool { true }
+priv fn echo(input: str) -> str { input.clone() }
+
+test "invalid selections yield no binding" {
+    assert try {
+        let bad = bind<bool, str>("bad/id", DEPLOY_DIGEST, .Both, owner)?
+        bad.close()
+        false
+    } catch { error => error == BindError.InvalidInteraction }
+    assert try {
+        let bad = bind<bool, str>("deploy.promote", "old", .Both, owner)?
+        bad.close()
+        false
+    } catch { error => error == BindError.InvalidContract }
+}
+
+test "request-only selection keeps identity and refuses widening" {
+    let root = bind<bool, str>("deploy.promote", DEPLOY_DIGEST, .Both, owner)?
+    defer root.close()
+    let agent = root.restrict(.Request, allow_all)?
+    defer agent.close()
+    assert agent.interaction_id() == "deploy.promote"
+    assert agent.contract_digest() == DEPLOY_DIGEST
+    assert agent.modes() == .Request && root.modes() == .Both
+    for selection in [Modes.Direct, Modes.Both] {
+        assert try {
+            let bad = agent.restrict(selection, allow_all)?
+            bad.close()
+            false
+        } catch { error => error == BindError.ModeNotSelected }
+    }
+    let writes = 0u64
+    let proposals = 0u64
+    let blocked = agent.call(true, "v2", |_input: str| { writes += 1u64 })
+    assert blocked is .ModeNotSelected && blocked.certainty() == "not-started"
+    let preview = agent.request(false, "v2", |input: str| -> str {
+        proposals += 1u64
+        input.clone()
+    })
+    assert preview is .Proposed(value) && value == "v2"
+    assert preview.certainty() == "not-started" && proposals == 1u64 && writes == 0u64
+    let direct = root.restrict(.Direct, allow_all)?
+    defer direct.close()
+    assert direct.request(true, "v2", |_input: str| { proposals += 1u64 }) is .ModeNotSelected
+    let result = direct.call(true, "v2", |input: str| -> str {
+        writes += 1u64
+        input.clone()
+    })
+    assert result is .Returned(value) && value == "v2"
+    assert result.certainty() == "completed" && proposals == 1u64 && writes == 1u64
+}
+
+// Blood v0.0.19 std/sync/cell_tests.blood:146-167 covers a counter in a shared view.
+priv struct Actor { owner: bool, visits: std.cell.Cell<u64> }
+
+priv fn member(a: Actor, _input: str, _mode: Mode) -> bool {
+    a.visits.set(a.visits.get() * 10u64 + 1u64)
+    a.owner
+}
+
+priv fn selected_release(a: Actor, input: str, _mode: Mode) -> bool {
+    a.visits.set(a.visits.get() * 10u64 + 2u64)
+    input == "v2"
+}
+
+priv fn direct_only(a: Actor, _input: str, mode: Mode) -> bool {
+    a.visits.set(a.visits.get() * 10u64 + 3u64)
+    mode == .Direct
+}
+
+test "fresh parent-first admission stops at the first denial and dispatches once on success" {
+    let root = bind<Actor, str>("deploy.promote", DEPLOY_DIGEST, .Both, member)?
+    defer root.close()
+    let child = root.restrict(.Both, selected_release)?
+    defer child.close()
+    let binding = child.restrict(.Both, direct_only)?
+    defer binding.close()
+    let actor = Actor { owner: false, visits: std.cell.Cell.new<u64>(0u64) }
+    let calls = 0u64
+    let denied = binding.call(actor, "v2", |_input: str| { calls += 1u64 })
+    assert denied is .Denied && denied.certainty() == "not-started"
+    assert actor.visits.get() == 1u64
+    actor.owner = true
+    actor.visits.set(0u64)
+    assert binding.call(actor, "v3", |_input: str| { calls += 1u64 }) is .Denied
+    assert actor.visits.get() == 12u64
+    actor.visits.set(0u64)
+    assert binding.request(actor, "v2", |_input: str| { calls += 1u64 }) is .Denied
+    assert actor.visits.get() == 123u64 && calls == 0u64
+    actor.visits.set(0u64)
+    assert binding.call(actor, "v2", |_input: str| { calls += 1u64 }) is .Returned
+    assert actor.visits.get() == 123u64 && calls == 1u64
+}
+
+test "revocation follows descendants and leaves siblings and unrelated roots live" {
+    let root = bind<bool, str>("deploy.promote", DEPLOY_DIGEST, .Both, owner)?
+    defer root.close()
+    let other = bind<bool, str>("deploy.promote", DEPLOY_DIGEST, .Both, owner)?
+    defer other.close()
+    let child = root.restrict(.Both, allow_all)?
+    defer child.close()
+    let sibling = root.restrict(.Direct, allow_all)?
+    defer sibling.close()
+    let descendant = child.restrict(.Request, allow_all)?
+    defer descendant.close()
+    assert child.revoke() && !child.revoke()
+    assert child.revoked() && descendant.revoked()
+    let writes = 0u64
+    let blocked = descendant.request(true, "v2", |_input: str| { writes += 1u64 })
+    assert blocked is .Revoked && blocked.certainty() == "not-started"
+    assert sibling.call(true, "v2", echo) is .Returned
+    assert root.call(true, "v2", echo) is .Returned
+    assert root.revoke()
+    assert sibling.call(true, "v2", |_input: str| { writes += 1u64 }) is .Revoked
+    assert writes == 0u64
+    assert try {
+        let bad = root.restrict(.Direct, allow_all)?
+        bad.close()
+        false
+    } catch { error => error == BindError.Revoked }
+    assert other.call(true, "v2", echo) is .Returned
+}
+
+@derive(Copy)
+priv struct Interrupt { flag: view std.sync.Shared<std.sync.Atomic<bool>> }
+
+priv fn stop(actor: Interrupt, _input: str, _mode: Mode) -> bool {
+    actor.flag.with(|flag: std.sync.Atomic<bool>| { flag.store(true, .Release) })
+    true
+}
+
+test "revocation during admission closes the last gate before dispatch" {
+    let binding = bind<Interrupt, str>("deploy.promote", DEPLOY_DIGEST, .Direct, stop)?
+    defer binding.close()
+    let visits = 0u64
+    let actor = Interrupt { flag: binding.rules[0].revoked }
+    let result = binding.call(actor, "v2", |_input: str| { visits += 1u64 })
+    assert result is .Revoked && visits == 0u64
+}

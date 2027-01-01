@@ -1,0 +1,44 @@
+namespace shop
+
+@deriver(derive_boundary, outputs: ["fn {T}.boundary"])
+pub trait Boundary {}
+
+priv fn named(s: std.meta.Schema, ty: std.meta.Ty) -> str {
+    match s.types[ty.id] {
+        std.meta.TyNode.Named { def, .. } => std.meta.def_info(s, def).name,
+        std.meta.TyNode.View { elem } => named(s, elem),
+        _ => "",
+    }
+}
+
+// The process test compares this compiled descriptor with the shop projection.
+// TypeScript owns the schema and the binding identity.
+@budget(max_steps: 500000)
+pub fn derive_boundary(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, mounts, .. } = shape else {
+        return .Refuse { field: "", reason: "Boundary expects a service" }
+    }
+    if ops.len() != 1u64 || mounts.len() != 0u64 {
+        return .Refuse { field: "", reason: "Boundary requires exactly one operation without mounts" }
+    }
+    let sig = ops[0].sig
+    if sig.params.len() != 1u64 || sig.fails.len() != 1u64 {
+        return .Refuse { field: "", reason: "Boundary requires one input and one failure" }
+    }
+    let input = named(s, sig.params[0].ty)
+    let output = named(s, sig.return_type)
+    let error = std.meta.def_info(s, sig.fails[0]).name
+    if input == "" || output == "" {
+        return .Refuse { field: "", reason: "Boundary requires named input and output" }
+    }
+    let metadata = "shop.${sig.name}|${sig.params.len()}|${input}|${output}|${error}"
+    let b = std.meta.builder(s)
+    let return_ty = std.meta.push_ty(mut b, std.meta.TyNode.Str)
+    let body = std.meta.str_lit(mut b, metadata)
+    let method = std.meta.Item.Fn {
+        name: "${name}.boundary", params: [], return_type: return_ty,
+        needs: [], overflow: .Default, body,
+    }
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items: [method] }
+}

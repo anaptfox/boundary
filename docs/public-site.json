@@ -10,6 +10,7 @@
     {"source": "docs/concepts/related-work.md", "route": "docs/concepts/related-work", "group": "Concepts", "order": 60},
     {"source": "docs/concepts/current-status.md", "route": "docs/status", "group": "Concepts", "order": 70},
     {"source": "docs/guides/getting-started.md", "route": "docs/getting-started", "group": "Guides", "order": 10},
+    {"source": "docs/guides/document-review.md", "route": "docs/guides/document-review", "group": "Guides", "order": 12},
     {"source": "docs/guides/modules.md", "route": "docs/guides/modules", "group": "Guides", "order": 14},
     {"source": "docs/guides/remote-session.md", "route": "docs/guides/remote-session", "group": "Guides", "order": 21},
     {"source": "docs/guides/concise-authoring.md", "route": "docs/guides/concise-authoring", "group": "Guides", "order": 15},
@@ -55,6 +56,7 @@
     {"source": "docs/spec/07-plans.md", "route": "docs/specification/plans", "group": "Specification", "order": 80},
     {"source": "docs/spec/08-seam-facts-and-bounds.md", "route": "docs/specification/seam-facts-and-bounds", "group": "Specification", "order": 90},
     {"source": "docs/guides/native-embedding.md", "route": "docs/guides/native-embedding", "group": "Guides", "order": 155},
+    {"source": "docs/guides/blood.md", "route": "docs/guides/blood", "group": "Guides", "order": 157},
     {"source": "docs/guides/interaction-inspector.md", "route": "docs/guides/interaction-inspector", "group": "Guides", "order": 160}
   ]
 }

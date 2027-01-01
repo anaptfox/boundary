@@ -1,0 +1,49 @@
+namespace boundary_core
+
+// JSON object keys are strings even if propertyNames omits type.
+fn key_domain(names: std.json.Value) -> std.json.Value {
+    if keys_of(names).contains("type") { return names.clone() }
+    let obj = std.json.object()
+    obj.push("type", std.json.Value.Str { value: "string" })
+    for k in keys_of(names) { obj.push(k, lookup(names, k)) }
+    obj.finish()
+}
+
+fn accepts_object(w: std.json.Value, n: std.json.Value) -> bool {
+    let required = strings(lookup(w, "required"))
+    if !subset(required, strings(lookup(n, "required"))) { return false }
+    let wide = lookup(w, "properties")
+    let narrow = lookup(n, "properties")
+    let wide_names = lookup(w, "propertyNames")
+    let narrow_names = lookup(n, "propertyNames")
+    let wide_extra = lookup(w, "additionalProperties")
+    let narrow_extra = lookup(n, "additionalProperties")
+    let closed = narrow_extra.as_bool() == .Some(false)
+    let additional = if narrow_extra.is_object() { narrow_extra.clone() } else { std.json.object().finish() }
+
+    // Optional named fields can arrive via an open object or a record.
+    for k in keys_of(wide) {
+        let target = lookup(wide, k)
+        let source = lookup(narrow, k)
+        if source.is_object() {
+            if !accepts(target, source) { return false }
+        } else {
+            if required.contains(k) { return false }
+            if closed || (narrow_names.is_object() && !string_allowed(narrow_names, k)) { continue }
+            if !accepts(target, additional) { return false }
+        }
+    }
+
+    // Explicit keys and unnamed values both obey the wider record constraints.
+    for k in keys_of(narrow) {
+        if wide_names.is_object() && (!narrow_names.is_object() || string_allowed(narrow_names, k)) &&
+            !string_allowed(wide_names, k) { return false }
+        if lookup(wide, k).is_object() { continue }
+        if wide_extra.as_bool() == .Some(false) { return false }
+        if wide_extra.is_object() && !accepts(wide_extra, lookup(narrow, k)) { return false }
+    }
+    if closed { return true }
+    if wide_names.is_object() && !accepts(wide_names, key_domain(narrow_names)) { return false }
+    if wide_extra.as_bool() == .Some(false) { return false }
+    !wide_extra.is_object() || accepts(wide_extra, additional)
+}

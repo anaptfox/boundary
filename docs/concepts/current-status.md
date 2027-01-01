@@ -1,13 +1,12 @@
 ---
 title: "Availability and support"
-description: "Current package and implementation status across TypeScript and Rust."
+description: "Current package and implementation status across TypeScript, Rust and Blood."
 ---
 
 # Availability and support
 
-Boundary is available in this workspace. The TypeScript SDK and Rust crates are
-not yet published. The examples in this repository are the current way to try
-the interfaces; an installation command in a guide names the intended package.
+Use TypeScript, Rust or Blood from a checkout. The packages are unpublished.
+[Choose an example](../../README.md#try-it) to run each language independently.
 
 ## TypeScript
 
@@ -109,6 +108,20 @@ tests establish only the paths they exercise. Injected Electron APIs do not
 establish real desktop-runtime behavior, and a Fetch response does not prove
 durable recovery or a complete native application. See
 [testing](../guides/testing.md) for the current quality ladder.
+
+## Blood (experimental)
+
+The [native Blood library](../guides/blood.md) runs in process without Node
+or Rust. It supports direct calls and proposals for a single action, narrower
+child bindings, per-call admission and revocation, normalized contract and
+program identities, and Handoff identity checks. Use it as a workspace
+dependency with Blood 0.0.19. The experimental label reflects the
+[early stage of the Blood toolchain](https://github.com/anomalyco/blood/blob/v0.0.19/README.md).
+
+The generated callers and pricing host use TypeScript for manifest validation
+and setup. The library leaves schema validation and the choice of handler to
+the host. See [coverage and limits](../guides/blood.md#limits) before choosing
+a transport or relying on compatibility checks.
 
 ## Rust
 

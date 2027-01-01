@@ -14,7 +14,7 @@ that calls its HTTP surface the version 1 Handoff protocol MUST frame it
 exactly as specified here.
 
 Reviewed evidence is `tests/conformance/v1/http-framing.json`, consumed
-independently by both implementations.
+independently by TypeScript and Rust.
 
 ## Two routes under a host-chosen base
 

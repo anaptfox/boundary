@@ -1,0 +1,140 @@
+namespace boundary_core
+
+fn strings(v: std.json.Value) -> Vec<str> {
+    let result = Vec.new<str>()
+    if v is .List { items } {
+        for i in 0u64..items.len() { result.push(text(items[i])) }
+    }
+    result
+}
+
+fn subset(a: Vec<str>, b: Vec<str>) -> bool {
+    for k in a { if !b.contains(k) { return false } }
+    true
+}
+
+fn literals(s: std.json.Value) -> Vec<str> {
+    if keys_of(s).contains("const") { return [field(s, "const")] }
+    strings(lookup(s, "enum"))
+}
+
+// Filter already valid portable fixtures to the fragment this comparison understands.
+fn supported(s: std.json.Value) -> bool {
+    if !s.is_object() { return false }
+    let t = field(s, "type")
+    for k in keys_of(s) {
+        let v = lookup(s, k)
+        if k == "type" {
+            let known: Vec<str> = ["string", "number", "integer", "object", "array", "null", "boolean"]
+            if !known.contains(t) { return false }
+        } else if k == "const" {
+            if !v.is_str() { return false }
+        } else if k == "enum" || k == "required" {
+            let .List { items } = v else { return false }
+            if k == "enum" && items.len() == 0 { return false }
+            let seen = Vec.new<str>()
+            for i in 0u64..items.len() {
+                let .Some(item) = items[i].as_str() else { return false }
+                if seen.contains(item) { return false }
+                seen.push(item.clone())
+            }
+        } else if k == "properties" {
+            if !v.is_object() { return false }
+            for name in keys_of(v) { if !supported(lookup(v, name)) { return false } }
+        } else if k == "anyOf" || k == "oneOf" || k == "allOf" || k == "prefixItems" {
+            let .List { items } = v else { return false }
+            if items.len() == 0 { return false }
+            for i in 0u64..items.len() { if !supported(items[i]) { return false } }
+        } else if k == "items" {
+            if v.as_bool() != .Some(false) && !supported(v) { return false }
+        } else if k == "propertyNames" {
+            if !supported(v) { return false }
+        } else if k == "additionalProperties" {
+            if !v.is_bool() && !supported(v) { return false }
+        } else if k == "uniqueItems" {
+            if !v.is_bool() { return false }
+        } else if k == "pattern" {
+            if !v.is_str() || !valid_pattern(text(v)) { return false }
+        } else if k == "minItems" || k == "maxItems" || k == "minLength" || k == "maxLength" {
+            let .Some(bound) = number(v) else { return false }
+            if bound < 0 { return false }
+        } else if k == "minimum" || k == "exclusiveMinimum" || k == "maximum" ||
+                  k == "exclusiveMaximum" {
+            if number(v) is .None { return false }
+        } else { return false }
+    }
+    if number(lookup(s, "minLength")) is .Some(low) &&
+       number(lookup(s, "maxLength")) is .Some(high) && low > high { return false }
+    if number(lookup(s, "minItems")) is .Some(low) &&
+       number(lookup(s, "maxItems")) is .Some(high) && low > high { return false }
+    true
+}
+
+// For the reviewed schema fragment, can the wider side w accept values from n?
+// Unsupported keywords are rejected by supported() before any equality shortcut.
+fn accepts(w: std.json.Value, n: std.json.Value) -> bool {
+    if w.len() == 0 { return true }
+    let equal = try { boundary.canonical_json(w)? == boundary.canonical_json(n)? } catch { _ => false }
+    if equal { return true }
+    if n.len() == 0 { return false }
+    let a = field(w, "type")
+    let b = field(n, "type")
+    if a != "" && !subtype(b, a) { return false }
+    if keys_of(w).contains("const") {
+        let offered = literals(n)
+        if offered.len() == 0 || !subset(offered, [field(w, "const")]) { return false }
+    } else if keys_of(n).contains("const") && !string_allowed(w, field(n, "const")) { return false }
+    let choices = strings(lookup(n, "enum"))
+    if keys_of(w).contains("enum") {
+        let offered = if choices.len() == 0 { literals(n) } else { choices.clone() }
+        if offered.len() == 0 || !subset(offered, strings(lookup(w, "enum"))) { return false }
+    } else {
+        for value in choices { if !string_allowed(w, value) { return false } }
+    }
+    for key in ["minimum", "exclusiveMinimum", "minLength", "minItems", "maximum", "exclusiveMaximum", "maxLength"] {
+        if number(lookup(w, key)) is .Some(bound) {
+            let .Some(actual) = number(lookup(n, key)) else { return false }
+            if key == "minimum" || key == "exclusiveMinimum" || key == "minLength" || key == "minItems" {
+                if actual < bound { return false }
+            } else if actual > bound { return false }
+        }
+    }
+    if keys_of(w).contains("pattern") && field(w, "pattern") != field(n, "pattern") { return false }
+    accepts_array(w, n) && accepts_object(w, n) && accepts_branches(w, n)
+}
+
+fn profile(c: std.json.Value) -> bool {
+    let known: Vec<str> = ["version", "id", "inputSchema", "outputSchema", "errorSchema", "reads", "changes"]
+    if !subset(keys_of(c), known) || lookup(c, "version").as_i64() != .Some(1) { return false }
+    if field(c, "id") == "" { return false }
+    for k in ["reads", "changes"] {
+        let .List { items } = lookup(c, k) else { return false }
+        for i in 0u64..items.len() {
+            let x = text(items[i])
+            if x == "" || x.contains("{") || x.contains("}") || x.contains("*") ||
+               x.contains("/") || x.contains(":") { return false }
+        }
+    }
+    supported(lookup(c, "inputSchema")) && supported(lookup(c, "outputSchema")) &&
+      (!keys_of(c).contains("errorSchema") || supported(lookup(c, "errorSchema")))
+}
+
+// The offered implementation must accept the expected inputs. Its outputs,
+// errors and effects must fit within the expected contract.
+fn compatible(e: std.json.Value, o: std.json.Value) -> str {
+    if !profile(e) || !profile(o) { return "unsupported" }
+    if field(e, "id") != field(o, "id") { return "false" }
+    for key in ["reads", "changes"] {
+        if !subset(strings(lookup(o, key)), strings(lookup(e, key))) { return "false" }
+    }
+    if !accepts(lookup(o, "inputSchema"), lookup(e, "inputSchema")) ||
+       !accepts(lookup(e, "outputSchema"), lookup(o, "outputSchema")) { return "false" }
+    if keys_of(o).contains("errorSchema") && (!keys_of(e).contains("errorSchema") ||
+       !accepts(lookup(e, "errorSchema"), lookup(o, "errorSchema"))) { return "false" }
+    "true"
+}
+
+fn number(v: std.json.Value) -> Option<i64> {
+    if !v.is_number() { return .None }
+    try { .Some(std.json.decode<i64>(boundary.canonical_json(v)?)?) } catch { _ => .None }
+}

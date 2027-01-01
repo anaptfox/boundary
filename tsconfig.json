@@ -23,6 +23,7 @@
   },
   "include": [
     "tests/typescript",
+    "tests/process/blood",
     "config/**/*.ts",
     "packages/**/*.ts",
     "packages/**/*.tsx",
@@ -30,6 +31,7 @@
     "examples/apps/typescript",
     "examples/harness",
     "examples/concepts/typescript",
+    "examples/concepts/blood",
     "examples/snippets/typescript",
     "tests/fixtures/runtimes/**/*.ts",
     "tests/fixtures/runtimes/**/*.tsx"

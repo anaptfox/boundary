@@ -1,0 +1,200 @@
+// Generated from a checked Boundary projection. Review contract changes before regenerating.
+namespace actions
+
+fn selected_mode() -> str { "direct" }
+
+fn expected_control() -> str { "" }
+
+@derive(std.Json)
+pub enum DomainCode {
+    @std.Json(rename: "todo_not_found") TodoNotFound,
+    @std.Json(rename: "todo_unavailable") TodoUnavailable,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ErrorDetails {
+    @std.Json(rename: "id") pub id: str,
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", deny_unknown_fields)
+pub enum ResultKind<T> {
+    @std.Json(rename: "returned") Returned { value: T },
+    @std.Json(rename: "declared-error") Declared { code: DomainCode, details: ErrorDetails },
+    @std.Json(rename: "denied") Denied { code: str },
+    @std.Json(rename: "fault") Fault { cause: str, @std.Json(omit_empty) issues: Option<Vec<boundary.Issue>> },
+}
+
+fn valid_result<T>(reply: boundary.Reply<ResultKind<T>>) -> bool {
+    match reply.result {
+        .Returned { .. } => reply.certainty == "completed",
+        .Declared { .. } => reply.certainty == "completed",
+        .Denied { code } => boundary.legal_denial(reply.certainty, code),
+        .Fault { cause, issues } => boundary.legal_fault(selected_mode(), cause, reply.certainty) &&
+            boundary.legal_issues(cause, issues),
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ClearCompletedOutput {
+    @std.Json(rename: "count") pub count: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CreateInput {
+    @std.Json(rename: "title") pub title: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CreateOutput {
+    @std.Json(rename: "completed") pub completed: bool,
+    @std.Json(rename: "id") pub id: str,
+    @std.Json(rename: "title") pub title: str,
+}
+
+@derive(std.Json)
+pub enum ListInputFilter {
+    @std.Json(rename: "all") All,
+    @std.Json(rename: "active") Active,
+    @std.Json(rename: "completed") Completed,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ListInput {
+    @std.Json(rename: "filter") pub filter: ListInputFilter,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ListOutputItemsItem {
+    @std.Json(rename: "completed") pub completed: bool,
+    @std.Json(rename: "id") pub id: str,
+    @std.Json(rename: "title") pub title: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ListOutput {
+    @std.Json(rename: "items") pub items: Vec<ListOutputItemsItem>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct RemoveInput {
+    @std.Json(rename: "id") pub id: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct RemoveOutput {
+    @std.Json(rename: "completed") pub completed: bool,
+    @std.Json(rename: "id") pub id: str,
+    @std.Json(rename: "title") pub title: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct RenameInput {
+    @std.Json(rename: "id") pub id: str,
+    @std.Json(rename: "title") pub title: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct RenameOutput {
+    @std.Json(rename: "completed") pub completed: bool,
+    @std.Json(rename: "id") pub id: str,
+    @std.Json(rename: "title") pub title: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SetAllCompletedInput {
+    @std.Json(rename: "completed") pub completed: bool,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SetAllCompletedOutput {
+    @std.Json(rename: "count") pub count: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SetCompletedInput {
+    @std.Json(rename: "completed") pub completed: bool,
+    @std.Json(rename: "id") pub id: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SetCompletedOutput {
+    @std.Json(rename: "completed") pub completed: bool,
+    @std.Json(rename: "id") pub id: str,
+    @std.Json(rename: "title") pub title: str,
+}
+
+pub service Actions {
+    fn clear_completed() -> boundary.Reply<ResultKind<ClearCompletedOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain }
+    fn create(input: CreateInput) -> boundary.Reply<ResultKind<CreateOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain }
+    fn list(input: ListInput) -> boundary.Reply<ResultKind<ListOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain }
+    fn remove(input: RemoveInput) -> boundary.Reply<ResultKind<RemoveOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain }
+    fn rename(input: RenameInput) -> boundary.Reply<ResultKind<RenameOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain }
+    fn set_all_completed(input: SetAllCompletedInput) -> boundary.Reply<ResultKind<SetAllCompletedOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain }
+    fn set_completed(input: SetCompletedInput) -> boundary.Reply<ResultKind<SetCompletedOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain }
+}
+
+layer Wire: Actions needs { std.sys.Stdio } {
+    fn clear_completed() -> boundary.Reply<ResultKind<ClearCompletedOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+        exchange<ClearCompletedOutput>("todos.clearCompleted", "sha256:a8402ffaebd4d7e3fcd192c061e42ce4335a89f304983d6936f625a2b3d46952", std.json.Value.Null)?
+    }
+    fn create(input: CreateInput) -> boundary.Reply<ResultKind<CreateOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+        exchange<CreateOutput>("todos.create", "sha256:51fd461bca934b7cf3937cca5eb57e74325c82d2ec60e172bb7ef04f2eecdd6d", std.json.decode<std.json.Value>(std.json.encode(input))?)?
+    }
+    fn list(input: ListInput) -> boundary.Reply<ResultKind<ListOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+        exchange<ListOutput>("todos.list", "sha256:29b863d46a935567e2ccb23d7003c2d64b18cc2ae323d8b642d45bf5bc513045", std.json.decode<std.json.Value>(std.json.encode(input))?)?
+    }
+    fn remove(input: RemoveInput) -> boundary.Reply<ResultKind<RemoveOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+        exchange<RemoveOutput>("todos.remove", "sha256:ec4c651d39bae8f9d929e589032adeefab87efe72b4fd24fee201bceea82c897", std.json.decode<std.json.Value>(std.json.encode(input))?)?
+    }
+    fn rename(input: RenameInput) -> boundary.Reply<ResultKind<RenameOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+        exchange<RenameOutput>("todos.rename", "sha256:70b52183900713ed7f7e4e8f250568fd9768408ad3fd61db4d6beaf7998d641c", std.json.decode<std.json.Value>(std.json.encode(input))?)?
+    }
+    fn set_all_completed(input: SetAllCompletedInput) -> boundary.Reply<ResultKind<SetAllCompletedOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+        exchange<SetAllCompletedOutput>("todos.setAllCompleted", "sha256:326fd2b3e86cec56700dbfa068f525cb1e669ed60ab2c83f8f469c4ab388c81d", std.json.decode<std.json.Value>(std.json.encode(input))?)?
+    }
+    fn set_completed(input: SetCompletedInput) -> boundary.Reply<ResultKind<SetCompletedOutput>> fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+        exchange<SetCompletedOutput>("todos.setCompleted", "sha256:668afd36961c25700c851f680b9d36d2df1daeb35042a65ccf22b1a6743bd328", std.json.decode<std.json.Value>(std.json.encode(input))?)?
+    }
+}
+
+fn dispatch(cmd: Command) -> str needs { Actions } fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
+    if cmd.method == "todos.clearCompleted" {
+        if !(cmd.input is .Null) { fail std.sys.io(.Invalid, "zero-input") }
+        return std.json.encode(Actions.clear_completed()?)
+    }
+    if cmd.method == "todos.create" {
+        return std.json.encode(Actions.create(std.json.decode<CreateInput>(std.json.encode(cmd.input))?)?)
+    }
+    if cmd.method == "todos.list" {
+        return std.json.encode(Actions.list(std.json.decode<ListInput>(std.json.encode(cmd.input))?)?)
+    }
+    if cmd.method == "todos.remove" {
+        return std.json.encode(Actions.remove(std.json.decode<RemoveInput>(std.json.encode(cmd.input))?)?)
+    }
+    if cmd.method == "todos.rename" {
+        return std.json.encode(Actions.rename(std.json.decode<RenameInput>(std.json.encode(cmd.input))?)?)
+    }
+    if cmd.method == "todos.setAllCompleted" {
+        return std.json.encode(Actions.set_all_completed(std.json.decode<SetAllCompletedInput>(std.json.encode(cmd.input))?)?)
+    }
+    if cmd.method == "todos.setCompleted" {
+        return std.json.encode(Actions.set_completed(std.json.decode<SetCompletedInput>(std.json.encode(cmd.input))?)?)
+    }
+    fail std.sys.io(.Invalid, "unselected")
+}

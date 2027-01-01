@@ -1,0 +1,37 @@
+namespace boundary_core
+
+fn valid_pattern(pattern: str) -> bool {
+    try {
+        let _ = regex.Matcher.compile(pattern, .{})?
+        true
+    } catch { regex.Refused { .. } => false }
+}
+
+// Evaluate a literal key or a string enum candidate, rather than proving schema inclusion.
+fn string_allowed(s: std.json.Value, value: str) -> bool {
+    let t = field(s, "type")
+    if t != "" && t != "string" { return false }
+    if keys_of(s).contains("const") && field(s, "const") != value { return false }
+    if keys_of(s).contains("enum") && !strings(lookup(s, "enum")).contains(value) { return false }
+    let len = value.char_count().to_i64()
+    if number(lookup(s, "minLength")) is .Some(min) && len < min { return false }
+    if number(lookup(s, "maxLength")) is .Some(max) && len > max { return false }
+    if keys_of(s).contains("pattern") {
+        let m = try { regex.Matcher.compile(field(s, "pattern"), .{})? } catch {
+            regex.Refused { .. } => { return false }
+        }
+        if !regex.is_match(m, value) { return false }
+    }
+    for k in ["anyOf", "oneOf", "allOf"] {
+        if lookup(s, k) is .List { items } {
+            let hits = 0u64
+            for i in 0u64..items.len() {
+                if string_allowed(items[i], value) { hits += 1 }
+            }
+            if k == "anyOf" && hits == 0 { return false }
+            if k == "oneOf" && hits != 1 { return false }
+            if k == "allOf" && hits != items.len() { return false }
+        }
+    }
+    true
+}

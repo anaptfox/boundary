@@ -1,0 +1,103 @@
+namespace shop
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Order { quantity: i64 }
+
+@derive(std.Json)
+pub struct Quote { @std.Json(rename: "totalCents") total_cents: i64 }
+
+@derive(std.Json)
+pub struct Shortage { available: i64 }
+
+@derive(Boundary)
+pub service Pricing {
+    fn quote(order: Order) -> Quote fails { Shortage }
+}
+
+layer Store: Pricing needs { std.sys.Stdio } {
+    fn quote(order: Order) -> Quote fails { Shortage } {
+        // The process test counts dispatches on stderr. Only the reply goes to stdout.
+        std.sys.Stdio.eprintln("dispatch")
+        if order.quantity > 99i64 { fail Shortage { available: 99 } }
+        Quote { total_cents: 250i64 * order.quantity }
+    }
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind")
+enum Effect {
+    @std.Json(rename: "returned") Returned { value: Quote },
+    @std.Json(rename: "declared-error") Declared { code: str, details: Shortage },
+    @std.Json(rename: "denied") Denied { code: str },
+    @std.Json(rename: "fault") Fault { cause: str },
+}
+
+fn outcome(certainty: str, move result: Effect) -> str {
+    let reply = try { boundary.reply<Effect>(expected(), certainty, result)? } catch {
+        _ => { return "rejected-result" }
+    }
+    std.json.encode(reply)
+}
+
+fn admitted(member: bool, _order: Order, _mode: boundary.Mode) -> bool { member }
+
+fn price(order: Order) -> Effect needs { Pricing } {
+    try {
+        let quote = Pricing.quote(order)?
+        Effect.Returned { value: quote }
+    } catch {
+        e => Effect.Declared { code: "insufficient_stock", details: e }
+    }
+}
+
+fn invalid() -> str {
+    outcome("not-started", Effect.Fault { cause: "invalid-input" })
+}
+
+fn respond(wire: str, member: bool) -> str needs { Pricing } {
+    // Malformed envelopes have no trusted identity for an outcome.
+    // Decode the raw order separately so an invalid input can return a checked fault.
+    let req = try { std.json.decode<boundary.Invocation>(wire)? } catch {
+        std.json.Bad { .. } => { return "rejected-frame" }
+    }
+    let pins = expected()
+    if !boundary.matches_invocation(pins, req) { return "rejected-pin" }
+    let order = try { std.json.decode<Order>(req.input)? } catch {
+        std.json.Bad { .. } => { return invalid() }
+    }
+    if order.quantity < 1i64 || order.quantity > 1000i64 { return invalid() }
+    let shop = try {
+        boundary.bind<bool, Order>(pins.interaction_id, pins.actual_contract_digest, .Direct, admitted)?
+    } catch { _ => { return "rejected-pin" } }
+    defer shop.close()
+    match shop.call(member, order, price) {
+        .Returned { value } => outcome("completed", value),
+        .Denied => outcome("not-started", Effect.Denied { code: "CALL_NOT_ADMITTED" }),
+        .Revoked => outcome("not-started", Effect.Fault { cause: "revoked" }),
+        .ModeNotSelected | .Proposed { .. } => "rejected-pin",
+    }
+}
+
+fn run(member: bool) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Stdio.read_all_bytes(16384u64)?
+    let wire = std.bytes.to_str(bytes.view_of())?
+    if wire == "metadata" {
+        std.sys.Stdio.write_out(Pricing.boundary())?
+        return
+    }
+    if wire == "inspect" {
+        std.sys.Stdio.write_out(manifest())?
+        return
+    }
+    provide { Store } {
+        let reply = respond(wire, member)
+        std.sys.Stdio.write_out(reply)?
+    }
+}
+
+// The trusted test launcher chooses the actor. A real host would authenticate the caller.
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let member = (std.sys.Env.var("SHOP_ACTOR") ?? "") == "member"
+    run(member)?
+}
