@@ -1,0 +1,57 @@
+namespace boundary
+
+priv fn sample_program() -> Program fails { IdentityError, std.json.Bad } {
+    let a = parse_identity_json(r#"{"version":1,"id":"things.read","inputSchema":{},"outputSchema":{},"reads":["shared"],"changes":[]}"#)?
+    let b = parse_identity_json(r#"{"version":1,"id":"things.write","inputSchema":{},"outputSchema":{},"reads":[],"changes":["shared"]}"#)?
+    let first = compile_interactions([Definition { contract: a }])?
+    let second = compile_interactions([Definition { contract: b }])?
+    compose_programs([first, second])?
+}
+
+test "plans deduplicate dependencies, join modes, serialize hazards and reject stale identities" {
+    let p = sample_program()?
+    let source = parse_identity_json(r#"{"id":"audit","steps":[
+        {"id":"write","alias":"write","interactionId":"things.write","mode":"direct"},
+        {"id":"read","alias":"read","interactionId":"things.read","mode":"direct"},
+        {"id":"again","alias":"read","interactionId":"things.read","mode":"request","dependsOn":["read","read"]}
+    ]}"#)?
+    let plan = create_plan(source)?
+    let result = analyze_plan(plan, p)?
+    assert std.json.encode(result.waves) == r#"[["read"],["again"],["write"]]"#
+    assert plan_covered(plan, p, plan_projection(plan, p)?)
+    let direct = project_interactions(p, [Selection { alias: "read", id: "things.read", modes: .Direct }])?
+    assert !plan_covered(plan, p, direct)
+    let altered = artifact_field(plan.manifest(), "id", host_str("different"))
+    assert (try validate_plan(altered)).ok() is .None
+}
+
+test "module composition preserves local selections and rejects repeated aliases and IDs" {
+    let p = sample_program()?
+    let a = project_interactions(p, [Selection { alias: "read", id: "things.read", modes: .Request }])?
+    let b = project_interactions(p, [Selection { alias: "write", id: "things.write", modes: .Direct }])?
+    let other = project_interactions(p, [Selection { alias: "read", id: "things.write", modes: .Direct }])?
+    let c = compose_projections([a.clone(), b.clone()])?
+    assert c.digest() == compose_projections([b.clone(), a.clone()])?.digest()
+    assert (try compose_projections([a.clone(), other.clone()])).ok() is .None
+    assert (try compose_projections([a.clone(), a.clone()])).ok() is .None
+    assert (try compose_programs([p.clone(), p.clone()])).ok() is .None
+    let changed = classify_projection_diff(a, c)?
+    assert changed.verdict == "widened" && !changed.caller_breaking
+    assert classify_projection_diff(c, a)?.caller_breaking
+    let escalated = project_interactions(p, [Selection { alias: "read", id: "things.read", modes: .Both }])?
+    assert classify_projection_diff(a, escalated)?.verdict == "mode-escalated"
+}
+
+test "draft dates require an offset and a real calendar day" {
+    assert valid_draft_timestamp("2000-02-29T23:59:60.123-04:00")
+    for invalid in ["1900-02-29T23:59:60Z", "2026-06-01T00:00:00+24:00", "2026-06-01T00:00:00.Z"] {
+        assert !valid_draft_timestamp(invalid)
+    }
+}
+
+test "normalize author effects before assigning identity" {
+    let source = parse_identity_json(r#"{"version":1,"id":"a","inputSchema":{},"outputSchema":{},"reads":["z","a","a"],"changes":[]}"#)?
+    let normalized = normalize_contract(source)?
+    assert valid_contract(normalized) && !valid_contract(source)
+    assert std.json.encode(schema_names(wire_value(normalized, "reads"))) == r#"["a","z"]"#
+}

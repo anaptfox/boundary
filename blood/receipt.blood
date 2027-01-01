@@ -1,0 +1,93 @@
+namespace boundary
+
+/// Public, terminal-only v1 receipt. The host validates that output is
+/// suitable for disclosure before committing the ControlEntry.
+pub fn ControlEntry.receipt(row: ControlEntry) -> std.json.Value fails { ControlError } {
+    if row.status()? != "completed" { fail ControlError.OutOfOrder }
+    let .Object { keys, values } = control_json(std.json.encode(row.proposal.request.target))?
+        else { fail ControlError.InvalidTarget }
+    let o = std.json.object()
+    for i in 0u64..keys.len() { o.push(keys[i], values[i]) }
+    o.push("version", control_json("1")?)
+    o.push("id", .Str(row.receipt_id.clone()))
+    o.push("attemptId", .Str(row.attempt_id.clone()))
+    o.push("proposalId", .Str(row.proposal.id.clone()))
+    o.push("proposalDigest", .Str(row.proposal_digest.clone()))
+    o.push("grantId", .Str(row.grant_id.clone()))
+    o.push("completedAt", control_json(std.json.encode(row.settled_at))?)
+    o.push("output", row.output)
+    o.finish()
+}
+
+pub fn receipt_digest(receipt: std.json.Value) -> str fails { ControlError } {
+    let _ = control_canonical(receipt)?
+    if !wire_shape(receipt, ["version", "id", "attemptId", "proposalId", "proposalDigest",
+        "bindingDigest", "projectionDigest", "installationId", "installationDigest",
+        "expectedProgramDigest", "actualProgramDigest", "programDigest", "grantId", "controlDigest",
+        "interactionId", "expectedContractDigest", "contractDigest", "requestRealizationId",
+        "executionRealizationId", "controlRealizationDigest", "output", "completedAt"],
+        ["evidence", "sequence", "prevReceiptDigest", "receiptDigest"]) ||
+        wire_value(receipt, "version").as_i64() != .Some(1) || !wire_value(receipt, "completedAt").is_number() ||
+        !valid_interaction_id(wire_text(receipt, "interactionId")) { fail ControlError.InvalidRecord }
+    for field in ["proposalDigest", "bindingDigest", "projectionDigest", "installationDigest",
+         "expectedProgramDigest", "actualProgramDigest", "programDigest", "controlDigest",
+         "expectedContractDigest", "contractDigest", "controlRealizationDigest"] {
+        if !valid_digest(wire_text(receipt, field)) { fail ControlError.InvalidRecord }
+    }
+    for field in ["id", "attemptId", "grantId", "proposalId", "installationId", "requestRealizationId", "executionRealizationId"] {
+        if std.text.trim(wire_text(receipt, field)) == "" { fail ControlError.InvalidRecord }
+    }
+    try { artifact_digest("boundary.control-receipt/v1", wire_without(receipt, "receiptDigest"))? }
+        catch { _ => fail ControlError.InvalidRecord }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+pub struct ReceiptAnchor {
+    pub expected_head_sequence: u64,
+    pub expected_head_digest: str,
+}
+
+/// Call in the same transaction that persists the receipt and advances the
+/// chain head. With chaining disabled persist receipt() unchanged instead.
+pub fn chain_receipt(receipt: std.json.Value, head: Option<ReceiptAnchor>)
+    -> std.json.Value fails { ControlError } {
+    let .Object { keys, values } = receipt else { fail ControlError.InvalidRecord }
+    let o = std.json.object()
+    for i in 0u64..keys.len() { o.push(keys[i], values[i]) }
+    let sequence = 1u64
+    if head is .Some(h) {
+        if h.expected_head_sequence == 0 || h.expected_head_sequence >= 9007199254740991 ||
+           !valid_digest(h.expected_head_digest) { fail ControlError.InvalidRecord }
+        sequence = h.expected_head_sequence + 1u64
+        o.push("prevReceiptDigest", .Str(h.expected_head_digest.clone()))
+    }
+    if wire_has(receipt, "receiptDigest") || wire_has(receipt, "prevReceiptDigest") ||
+       wire_has(receipt, "sequence") { fail ControlError.InvalidRecord }
+    o.push("sequence", control_json(std.json.encode(sequence))?)
+    let body = o.finish()
+    let digest = receipt_digest(body)?
+    let .Object { keys: names, values: fields } = body else { fail ControlError.InvalidRecord }
+    let link = std.json.object()
+    for i in 0u64..names.len() { link.push(names[i], fields[i]) }
+    link.push("receiptDigest", .Str(digest))
+    link.finish()
+}
+
+/// A valid prefix cannot prove that no suffix was removed without a trusted anchor.
+pub fn verify_receipt_chain(chain: Vec<std.json.Value>, anchor: Option<ReceiptAnchor>) -> bool {
+    let previous: str = ""
+    for i in 0u64..chain.len() {
+        let link = chain[i].clone()
+        if wire_value(link, "sequence").as_i64() != .Some((i + 1u64).to_i64()) { return false }
+        if i == 0 && wire_has(link, "prevReceiptDigest") { return false }
+        if i > 0 && wire_text(link, "prevReceiptDigest") != previous { return false }
+        let .Some(digest) = (try receipt_digest(link)).ok() else { return false }
+        if wire_text(link, "receiptDigest") != digest { return false }
+        previous = digest.clone()
+    }
+    if anchor is .Some(h) {
+        return chain.len() > 0 && h.expected_head_sequence == chain.len() && h.expected_head_digest == previous
+    }
+    true
+}

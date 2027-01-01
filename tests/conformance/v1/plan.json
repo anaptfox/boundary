@@ -6,6 +6,7 @@
     {"id": "plan.gamma", "reads": [], "changes": ["audit"]}
   ],
   "valid": [
+    {"name": "one alias can require both direct and request", "plan": {"version": 1, "id": "both", "steps": [{"id": "a", "alias": "reserve", "interactionId": "plan.beta", "mode": "direct"}, {"id": "b", "alias": "reserve", "interactionId": "plan.beta", "mode": "request", "dependsOn": ["a"]}]}, "planDigest": "sha256:cf8a2048c05962d80c438a77f76f7abb5febf610b90e27e2a0ca828877330ff3", "aggregateFootprints": {"reads": [], "changes": ["orders"]}, "parallelWaves": [["a"], ["b"]]},
     {
       "name": "all binding kinds and deterministic waves",
       "plan": {

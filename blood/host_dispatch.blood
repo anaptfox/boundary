@@ -1,0 +1,160 @@
+namespace boundary
+
+pub enum HostOutcome {
+    Returned { value: std.json.Value },
+    Proposed { preview: std.json.Value },
+    Declared { error: std.json.Value },
+    Denied,
+    Fault { cause: str, certainty: str },
+}
+
+pub fn HostOutcome.certainty(result: HostOutcome) -> str {
+    match result {
+        .Returned { .. } => "completed",
+        .Declared { .. } => "completed",
+        .Fault { certainty, .. } => certainty.clone(),
+        _ => "not-started",
+    }
+}
+
+priv fn refused(cause: str) -> HostOutcome { .Fault { cause: cause.clone(), certainty: "not-started" } }
+
+priv fn invalid_result(mode: Mode) -> HostOutcome {
+    if mode == .Request { return refused("request-failed") }
+    .Fault { cause: "invalid-realization-outcome", certainty: "unknown" }
+}
+
+priv fn execute_host<C>(b: HostBinding<C>, alias: str, mode: Mode, input: std.json.Value, context: C, mut validated: bool) -> HostOutcome {
+    let .Some(pins) = b.pins(alias, mode) else { return refused("invalid-invocation") }
+    if b.revoked() { return refused("revoked") }
+    let .Some(expected) = b.projection.program.find_operation(pins.interaction_id) else { return refused("invalid-invocation") }
+    let .Some(actual) = b.installation.program.find_operation(pins.interaction_id) else { return refused("invalid-invocation") }
+    let .Some(h) = b.installation.lookup(pins.interaction_id, mode) else { return refused("invalid-invocation") }
+    if (expected.arity == 0 && !(input is .Null)) ||
+        !accepts_value(host_field(expected.contract, "inputSchema"), input) ||
+        !accepts_value(host_field(actual.contract, "inputSchema"), input) {
+        return refused("invalid-input")
+    }
+    validated = true
+    for rule in b.rules {
+        if b.revoked() { return refused("revoked") }
+        let allow = rule.allow
+        pins.binding_digest = rule.binding_digest.clone()
+        if !allow(pins, input, context) { return .Denied }
+    }
+    if b.revoked() { return refused("revoked") }
+    let run = h.run
+    match run(input, context) {
+        .Value { value } => {
+            if mode == .Request {
+                if !accepts_value(h.preview_schema, value) { return invalid_result(mode) }
+                return .Proposed { preview: value.clone() }
+            }
+            if !accepts_value(host_field(actual.contract, "outputSchema"), value) ||
+               !accepts_value(host_field(expected.contract, "outputSchema"), value) { return invalid_result(mode) }
+            .Returned { value: value.clone() }
+        },
+        .Declared { error } => {
+            let schema = host_field(actual.contract, "errorSchema")
+            let declared = host_field(expected.contract, "errorSchema")
+            if mode == .Request || schema is .Null || declared is .Null ||
+                !wire_shape(error, ["code", "details"], []) || !handoff_nonblank(wire_text(error, "code")) ||
+                !accepts_value(schema, error) || !accepts_value(declared, error) { return invalid_result(mode) }
+            .Declared { error: error.clone() }
+        },
+        .Failed => {
+            if mode == .Request { return refused("request-failed") }
+            .Fault { cause: "realization-failed", certainty: "unknown" }
+        },
+    }
+}
+
+pub fn HostBinding.call<C>(b: HostBinding<C>, alias: str, input: std.json.Value, context: C) -> HostOutcome {
+    dispatch<C>(b, alias, .Direct, input, context)
+}
+
+pub fn HostBinding.request<C>(b: HostBinding<C>, alias: str, input: std.json.Value, context: C) -> HostOutcome {
+    dispatch<C>(b, alias, .Request, input, context)
+}
+
+priv fn result_json(outcome: HostOutcome) -> std.json.Value {
+    let result = std.json.object()
+    match outcome {
+        .Returned { value } => {
+            result.push("kind", host_str("returned"))
+            result.push("value", value)
+        },
+        .Proposed { preview } => {
+            result.push("kind", host_str("proposed"))
+            result.push("proposal", preview)
+        },
+        .Declared { error } => {
+            result.push("kind", host_str("declared-error"))
+            result.push("code", host_field(error, "code"))
+            result.push("details", host_field(error, "details"))
+        },
+        .Denied => {
+            result.push("kind", host_str("denied"))
+            result.push("code", host_str("CALL_NOT_ADMITTED"))
+        },
+        .Fault { cause, .. } => {
+            result.push("kind", host_str("fault"))
+            result.push("cause", host_str(cause))
+        },
+    }
+    result.finish()
+}
+
+/// Accept only an invocation previously checked against an authentic manifest.
+/// Recheck all pins against this live binding. The host supplies the context
+/// independently and can incorporate validated request metadata there.
+pub fn HostBinding.invoke<C>(b: HostBinding<C>, req: CheckedInvocation, context: C)
+    -> Reply<std.json.Value> fails { ProtocolError } {
+    let mode = if req.mode() == "direct" { Mode.Direct } else { Mode.Request }
+    for s in b.projection.selected {
+        if s.op.id != req.interaction_id() { continue }
+        let .Some(pins) = b.pins(s.alias, mode) else { fail ProtocolError.ModeNotExposed }
+        if !matches_invocation(pins, req.sent()) { fail ProtocolError.StaleBinding }
+        let input = checked_payload(req.input(), default_limits())?
+        let outcome = dispatch<C>(b, s.alias, mode, input, context)
+        return try { reply<std.json.Value>(pins, outcome.certainty(), result_json(outcome))? }
+            catch { _ => fail ProtocolError.InvalidOutcome }
+    }
+    fail ProtocolError.InteractionNotExposed
+}
+
+
+priv fn dispatch<C>(b: HostBinding<C>, alias: str, mode: Mode, input: std.json.Value, context: C) -> HostOutcome {
+    let validated = false
+    let outcome = execute_host<C>(b, alias, mode, input, context, mut validated)
+    if b.observer is .Some(publish) && b.pins(alias, mode) is .Some(pins) &&
+        b.installation.program.find_operation(pins.interaction_id) is .Some(op) {
+        let event = std.json.object()
+        event.push("version", host_num(1))
+        event.push("bindingDigest", host_str(pins.binding_digest))
+        event.push("projectionDigest", host_str(b.projection.digest))
+        event.push("installationId", host_str(pins.installation_id))
+        event.push("installationDigest", host_str(b.installation.digest))
+        event.push("interactionId", host_str(pins.interaction_id))
+        event.push("expectedContractDigest", host_str(pins.expected_contract_digest))
+        event.push("actualContractDigest", host_str(pins.actual_contract_digest))
+        event.push("mode", host_str(pins.mode))
+        event.push("realizationId", host_str(pins.realization_id))
+        event.push("certainty", host_str(outcome.certainty()))
+        event.push("resultKind", host_field(result_json(outcome), "kind"))
+        event.push("reads", host_field(op.contract, "reads"))
+        event.push("changes", host_field(op.contract, "changes"))
+        if validated {
+            for field in ["reads", "changes"] {
+                let names = schema_names(host_field(op.contract, field))
+                if !has_template(names) { continue }
+                if (try resolve_footprints(names, input)).ok() is .Some(resolved) {
+                    let key = if field == "reads" { "scopedReads" } else { "scopedChanges" }
+                    event.push(key, artifact_strings(resolved))
+                }
+            }
+        }
+        publish(event.finish(), context)
+    }
+    outcome
+}

@@ -1,0 +1,59 @@
+namespace boundary
+
+pub fn declared_effect_class(mode: str, changes: Vec<str>) -> str {
+    if mode == "request" { return "controlled-request" }
+    if mode != "direct" { return "invalid" }
+    if changes.len() == 0 { "read-only" } else { "direct-mutation" }
+}
+
+pub fn consequential_fact(fact: std.json.Value) -> bool {
+    wire_text(fact, "kind") != "invoked" ||
+    wire_text(wire_value(fact, "header"), "declaredEffectClass") != "read-only" ||
+    wire_text(wire_value(fact, "outcome"), "kind") != "returned"
+}
+
+pub fn valid_observation(event: std.json.Value) -> bool {
+    if (try canonical_json(event)).ok() is .None || !wire_shape(event, ["version", "bindingDigest",
+        "projectionDigest", "installationId", "installationDigest", "interactionId", "expectedContractDigest",
+        "actualContractDigest", "mode", "realizationId", "certainty", "resultKind", "reads", "changes"],
+        ["correlation", "scopedReads", "scopedChanges"]) { return false }
+    if wire_value(event, "version").as_i64() != .Some(1) || !valid_interaction_id(wire_text(event, "interactionId")) ||
+       !valid_opaque_id(wire_text(event, "installationId")) || !valid_opaque_id(wire_text(event, "realizationId")) { return false }
+    for key in ["bindingDigest", "projectionDigest", "installationDigest", "expectedContractDigest", "actualContractDigest"] {
+        if !valid_digest(wire_text(event, key)) { return false }
+    }
+    for key in ["reads", "changes", "scopedReads", "scopedChanges"] {
+        if !wire_has(event, key) { continue }
+        let .List { items } = wire_value(event, key) else { return false }
+        for i in 0u64..items.len() { if (items[i].as_str() ?? "") == "" { return false } }
+    }
+    let mode = wire_text(event, "mode")
+    if mode != "direct" && mode != "request" { return false }
+    let certainty = wire_text(event, "certainty")
+    match wire_text(event, "resultKind") {
+        "fault" => certainty == "not-started" || certainty == "not-completed" || certainty == "unknown",
+        "denied" => certainty == "not-started",
+        "proposed" => mode == "request" && certainty == "not-started",
+        "returned" | "declared-error" => mode == "direct" && certainty == "completed",
+        _ => false,
+    }
+}
+
+/// Project only the portable fields. A miss has no invocation identity.
+pub fn invocation_observation(fact: std.json.Value, correlation: Option<std.json.Value>) -> Option<std.json.Value> {
+    if wire_text(fact, "kind") != "invoked" || (try canonical_json(fact)).ok() is .None { return .None }
+    let header = wire_value(fact, "header")
+    let o = std.json.object()
+    let .Some(version) = (try parse_identity_json("1")).ok() else { return .None }
+    o.push("version", version)
+    for key in ["bindingDigest", "projectionDigest", "installationId", "installationDigest", "interactionId",
+                "expectedContractDigest", "actualContractDigest", "mode", "realizationId", "reads", "changes"] {
+        o.push(key, wire_value(header, key))
+    }
+    o.push("certainty", wire_value(fact, "certainty"))
+    o.push("resultKind", wire_value(wire_value(fact, "outcome"), "kind"))
+    if correlation is .Some(v) { o.push("correlation", v) }
+    let event = o.finish()
+    if valid_observation(event) { return .Some(move event) }
+    .None
+}

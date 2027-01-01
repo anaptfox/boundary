@@ -1,0 +1,85 @@
+namespace deploy
+
+fn arg(v: std.json.Value, k: str) -> str {
+    try { v.get(k)?.as_str() ?? "" } catch { std.NotFound {} => "" }
+}
+
+fn number(v: std.json.Value, k: str) -> u64 {
+    try { v.get(k)?.as_u64() ?? 0u64 } catch { std.NotFound {} => 0u64 }
+}
+
+fn context(req: boundary.CheckedInvocation, session: Session) -> Option<Session> {
+    if req.request_meta() is .Some(_) { return .None }
+    .Some(Session { owner: session.owner, writes: std.cell.Cell.new<u64>(0u64) })
+}
+
+fn frame(job: std.json.Value) -> str fails { boundary.IdentityError, boundary.Unrealized, std.json.Bad } {
+    let program = release_program()?
+    let handlers = release_handlers()?
+    let installation = boundary.install_interactions<Session>(program, "deploy:framing", handlers)?
+    defer installation.close()
+    let projection = release_projection(program)?
+    let binding = boundary.bind_projection<Session>(projection, installation, admit)?
+    defer binding.close()
+    let request = boundary.HttpRequest { method: arg(job, "method"), path: arg(job, "path"),
+        if_none_match: arg(job, "etag"), body: arg(job, "body") }
+    let session = Session { owner: false, writes: std.cell.Cell.new<u64>(0u64) }
+    let response = boundary.serve_http<Session>(binding, "/api", request, session, context)
+    let result = std.json.object()
+    result.push("body", .Str { value: response.body })
+    result.push("status", std.json.Value.from_u64(response.status))
+    result.push("etag", .Str { value: response.etag })
+    result.push("cache", .Str { value: response.cache_control })
+    result.push("type", .Str { value: response.content_type })
+    result.finish().encode()
+}
+
+fn run(job: std.json.Value) -> str fails { std.NotFound, boundary.ReachError, boundary.ProtocolError,
+    boundary.IdentityError, boundary.Unrealized, std.json.Bad } {
+    let op = arg(job, "op")
+    if op == "grant" { return try { grant_job(job)? } catch { _ => "rejected" } }
+    if op == "http" { return frame(job)? }
+    if op == "status" { return std.json.encode(boundary.outcome_status(arg(job, "kind"), arg(job, "cause"))) }
+    if op == "conflict" { return std.json.encode(boundary.rejection_status(arg(job, "code"))) }
+    if op == "rejection" {
+        let .Some(r) = boundary.remote_rejection(number(job, "status"), arg(job, "body")) else { return "unknown" }
+        let o = std.json.object()
+        o.push("code", .Str { value: r.code })
+        o.push("path", .Str { value: r.path })
+        o.push("issues", std.json.Value.parse(std.json.encode(r.issues))?)
+        return o.finish().encode()
+    }
+    if op == "reach" {
+        let transports = job.get("transports")?
+        let rec = try { boundary.reach_record(arg(job, "bindingDigest"), arg(job, "installationId"), transports)? }
+            catch { e => { return match e {
+                boundary.ReachError.EmptyBinding | boundary.ReachError.EmptyInstallation => "empty",
+                boundary.ReachError.NoTransports => "no-transports",
+                boundary.ReachError.Transport => "transport", _ => "invalid",
+            } } }
+        return boundary.bus_line(.Register { record: rec })?
+    }
+    if op == "bus" { return std.json.encode(boundary.bus_records(arg(job, "body"))?) }
+    if op == "bounds" {
+        let l = job.get("limits")?
+        let limits = boundary.HandoffLimits { bytes: number(l, "maxPayloadBytes"), depth: number(l, "maxJsonDepth"),
+            entries: number(l, "maxContainerEntries"), nodes: number(l, "maxTotalNodes"), string_length: number(l, "maxStringLength") }
+        return try { let _ = boundary.checked_payload(arg(job, "body"), limits)?; "accepted" } catch { e => e.code() }
+    }
+    let m = boundary.checked_manifest(job.get("manifest")?.encode())?
+    if op == "manifest" { return "accepted" }
+    let invocation = boundary.checked_invocation(m, job.get("invocation")?.encode())?
+    if op == "meta" {
+        let .Some(metadata) = invocation.request_meta() else { return "missing" }
+        return metadata.encode()
+    }
+    let response = boundary.checked_response(m, invocation.sent(), job.get("response")?.encode())?
+    response.result.encode()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Stdio.read_all_bytes(1048576u64)?
+    let text = std.bytes.to_str(bytes.view_of())?
+    let output = try { run(boundary.parse_identity_json(text)?)? } catch { _ => "rejected" }
+    std.sys.Stdio.write_out(output)?
+}

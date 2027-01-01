@@ -1,0 +1,120 @@
+namespace sdk_parity
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+struct RejectedDetails {
+    message: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(tag: "code", deny_unknown_fields)
+enum ToolError {
+    @std.Json(rename: "sand_rejected")
+    Rejected { details: RejectedDetails },
+}
+
+@derive(std.Json, std.JsonSchema, Copy)
+@std.Json(deny_unknown_fields)
+struct Revision {
+    revision: u64,
+    document_revision: u64,
+}
+
+@derive(std.Json, std.JsonSchema)
+struct MaterialCommandBody {
+    kind: str,
+    form: str,
+    duration: f64,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+struct MaterialCommand {
+    command: MaterialCommandBody,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(tag: "kind", rename_all: "camelCase", deny_unknown_fields)
+enum SceneQuery {
+    Capabilities,
+    List,
+    Document { document_id: str },
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+struct WorkQuery {
+    kind: str,
+    @std.Json(omit_empty)
+    work_id: Option<str>,
+}
+
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, boundary_typed.ProgramError, boundary_typed.WireError, boundary_typed.ProjectError, boundary_typed.InstallError, boundary_typed.IdentityError, boundary_typed.UnrealizedReport } {
+    let err_schema = boundary_typed.declared_error_schema<ToolError>()?
+
+    let inspect = boundary_typed.compile_zero_input_interaction<std.json.Value>(
+        "sand.design.inspect",
+        boundary_typed.Footprint.read_only(["sand.design", "sand.instance"]),
+        .Some(err_schema.clone()),
+        boundary_typed.InteractionDocumentation.empty().with_summary("Inspect desktop state"),
+    )?
+    let command = boundary_typed.compile_typed_interaction<MaterialCommand, Revision>(
+        "sand.material.command",
+        boundary_typed.Footprint.changes_state(["sand.instance"], ["sand.instance"]),
+        .Some(err_schema.clone()),
+        boundary_typed.InteractionDocumentation.empty().with_summary("Apply material command"),
+    )?
+    let scene_inspect = boundary_typed.compile_typed_interaction<SceneQuery, std.json.Value>(
+        "sand.scene.library.inspect",
+        boundary_typed.Footprint.read_only(["sand.scene.documents", "sand.scene.workspaces", "sand.scene.playback"]),
+        .Some(err_schema.clone()),
+        boundary_typed.InteractionDocumentation.empty().with_summary("Inspect scene library"),
+    )?
+    let work_inspect = boundary_typed.compile_typed_interaction<WorkQuery, std.json.Value>(
+        "sand.work.inspect",
+        boundary_typed.Footprint.read_only(["sand.work", "sand.work.receipts"]),
+        .Some(err_schema.clone()),
+        boundary_typed.InteractionDocumentation.empty().with_summary("Inspect agent work"),
+    )?
+
+    let dev_proj = boundary_typed.project([
+        boundary_typed.select("inspect", inspect, .Direct)?,
+        boundary_typed.select("command", command, .Direct)?,
+        boundary_typed.select("scene_inspect", scene_inspect, .Direct)?,
+        boundary_typed.select("work_inspect", work_inspect, .Direct)?,
+    ])?
+    let agent_proj = boundary_typed.project([
+        boundary_typed.select("scene_inspect", scene_inspect, .Direct)?,
+        boundary_typed.select("work_inspect", work_inspect, .Direct)?,
+    ])?
+
+    let installed = boundary_typed.install(
+        boundary_typed.InstallationId.parse("sand/development/v1")?,
+        [
+            boundary_typed.direct_realization(inspect, boundary_typed.RealizationId.parse("sand/native/inspect/v1")?),
+            boundary_typed.direct_realization(command, boundary_typed.RealizationId.parse("sand/native/command/v1")?),
+            boundary_typed.direct_realization(scene_inspect, boundary_typed.RealizationId.parse("sand/native/scene-inspect/v1")?),
+            boundary_typed.direct_realization(work_inspect, boundary_typed.RealizationId.parse("sand/native/work-inspect/v1")?),
+        ],
+    )?
+    defer installed.close()
+
+    let dev_bound = boundary_typed.bind_projection<bool>(dev_proj, installed.installation, boundary_typed.admit_all<bool>).into_bound()?
+    defer dev_bound.close()
+    let agent_bound = boundary_typed.bind_projection<bool>(agent_proj, installed.installation, boundary_typed.admit_all<bool>).into_bound()?
+    defer agent_bound.close()
+
+    // Canonical float & integer parity payload
+    let canon_input = boundary_typed.parse_strict_json(r#"{"z":-0.0,"f":1.125,"s":1e-6,"t":1e-7,"b":1e+20,"e":1e+21,"é":1.0}"#)?
+    let canon_text = boundary_typed.canonical_json(canon_input)?
+
+    let out = std.json.object()
+    out.push("developerProjection", dev_proj.manifest().to_json())
+    out.push("agentProjection", agent_proj.manifest().to_json())
+    out.push("installation", installed.installation.manifest().to_json())
+    out.push("developerBinding", dev_bound.binding.manifest().to_json())
+    out.push("agentBinding", agent_bound.binding.manifest().to_json())
+    out.push("canonicalFloats", std.json.Value.Str { value: move canon_text })
+    std.sys.Stdio.write_out(out.finish().encode())?
+}

@@ -1,0 +1,71 @@
+namespace boundary
+
+/// Scope a session to a restricted binding. The host authenticates the
+/// principal and supplies a fresh access decision on every operation.
+pub struct GrantPolicy {
+    pub principal: str,
+    pub owner_only: Vec<str>,
+    pub confirm_first: Vec<str>,
+}
+
+@derive(std.Eq, Copy)
+pub enum GrantError { InvalidPrincipal, EmptyGrant, OwnerOnly, ConfirmationRequired, AccessDenied, ScopeDenied }
+
+enum GrantSource<C> {
+    Session { resolve: fn(C) -> Option<str> },
+    Stored { lookup: fn(C) -> Option<GrantCheck> },
+}
+
+pub linear struct Harness<C> {
+    priv binding: HostBinding<C>,
+    priv principal: str,
+    priv resolve: GrantSource<C>,
+}
+
+pub fn grant_session<C>(parent: HostBinding<C>, scope: Projection, policy: GrantPolicy,
+    resolve: fn(C) -> Option<str>, admit: fn(Pins, std.json.Value, C) -> bool)
+    -> Harness<C> fails { GrantError, Unrealized, IdentityError } {
+    if !handoff_nonblank(policy.principal) { fail GrantError.InvalidPrincipal }
+    if scope.selected.len() == 0 { fail GrantError.EmptyGrant }
+    for entry in scope.selected {
+        if policy.owner_only.contains(entry.op.id) { fail GrantError.OwnerOnly }
+        if policy.confirm_first.contains(entry.op.id) && entry.modes.includes(.Direct) { fail GrantError.ConfirmationRequired }
+    }
+    let binding = parent.restrict(scope, admit)?
+    Harness<C> { binding: move binding, principal: policy.principal.clone(), resolve: .Session { resolve } }
+}
+
+pub fn Harness.close<C>(move h: Harness<C>) {
+    let Harness { binding, .. } = move h
+    binding.close()
+}
+
+pub fn Harness.revoke<C>(h: Harness<C>) -> bool { h.binding.revoke() }
+
+fn Harness.authorize<C>(h: Harness<C>, actor: C) fails { GrantError } {
+    if h.binding.revoked() { fail GrantError.AccessDenied }
+    match h.resolve {
+        .Session { resolve } => {
+            if resolve(actor) != .Some(h.principal.clone()) { fail GrantError.AccessDenied }
+        },
+        .Stored { lookup } => {
+            let .Some(check) = lookup(actor) else { fail GrantError.AccessDenied }
+            if authenticate_grant(check)? != h.principal { fail GrantError.AccessDenied }
+        },
+    }
+    if h.binding.revoked() { fail GrantError.AccessDenied }
+}
+
+pub fn Harness.discover<C>(h: Harness<C>, actor: C) -> std.json.Value fails { GrantError } {
+    h.authorize(actor)?
+    h.binding.manifest()
+}
+
+pub fn Harness.invoke<C>(h: Harness<C>, alias: str, mode: Mode, input: std.json.Value, actor: C)
+    -> HostOutcome fails { GrantError } {
+    h.authorize(actor)?
+    if h.binding.pins(alias, mode) is .None { fail GrantError.ScopeDenied }
+    h.authorize(actor)?
+    if mode == .Direct { return h.binding.call(alias, input, actor) }
+    h.binding.request(alias, input, actor)
+}

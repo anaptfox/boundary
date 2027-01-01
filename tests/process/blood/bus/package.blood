@@ -1,0 +1,6 @@
+Package {
+    name: "bus",
+    entry: "bus.main",
+    caps: [.Env, .Net, .Clock, .Stdio],
+    deps: [Dep { name: "boundary", source: .Path { path: "../boundary" } }],
+}

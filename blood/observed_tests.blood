@@ -1,0 +1,107 @@
+namespace boundary
+
+priv const OBSERVED_PIN: str = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+priv fn observed_identity(actor: str) -> ReadIdentity {
+    ReadIdentity {
+        pins: Pins { version: 1, binding_digest: OBSERVED_PIN, installation_id: "docs",
+            interaction_id: "docs.read", mode: "direct", expected_contract_digest: OBSERVED_PIN,
+            actual_contract_digest: OBSERVED_PIN, realization_id: "docs-v1" },
+        installation_digest: OBSERVED_PIN, visibility: .Str(actor.clone()), input: .Null,
+    }
+}
+
+priv fn resolve_read(source: std.json.Value, _kind: ReadKind, selector: std.json.Value) -> Option<std.json.Value> {
+    observed_point(source, selector.as_str() ?? "")
+}
+
+priv fn read_world(world: str) -> ReadSnapshot fails { std.json.Bad } {
+    ReadSnapshot { source: parse_identity_json(world)?, resolve: resolve_read }
+}
+
+priv fn selected(mut view: ReadView) -> Option<std.json.Value> {
+    let .Some(selector) = view.observe(.Point, .Str("selector")) else { return .None }
+    view.observe(.Point, wire_value(selector, "value"))
+}
+
+priv fn allowed_read() -> bool { true }
+priv fn read_valid(v: std.json.Value) -> bool { v.is_object() }
+
+test "observed reads retain only successful fresh authorized captures and follow changing selectors" {
+    let first = r#"{"selector":"a","a":1,"b":2}"#
+    let second = r#"{"selector":"b","a":1,"b":2}"#
+    let third = r#"{"selector":"b","a":3,"b":2}"#
+    let cache = observed_reads(.Some(1))
+    let a = observed_identity("one")
+    let initial = cache.read(a, read_world(first)?, allowed_read, selected, read_valid)?
+    assert !initial.reused && cache.retained() == 1
+    let changed = cache.read(a, read_world(second)?, allowed_read, selected, read_valid)?
+    assert changed.reason == "changed" && wire_value(changed.output, "value").as_i64() == .Some(2)
+    assert cache.read(a, read_world(third)?, allowed_read, selected, read_valid)?.reused
+    assert (try cache.read(a, read_world(third)?, || -> bool { false }, selected, read_valid)).ok() is .None
+    assert !cache.read(observed_identity("two"), read_world(third)?, allowed_read, selected, read_valid)?.reused
+    assert !cache.read(a, read_world(third)?, allowed_read, selected, read_valid)?.reused
+    cache.revoke()
+    assert cache.retained() == 0
+    assert (try cache.read(a, read_world(third)?, allowed_read, selected, read_valid)).ok() is .None
+}
+
+test "failed observations poison retention even if the evaluator handles failure" {
+    let cache = observed_reads(.Some(128))
+    let a = observed_identity("one")
+    let result = cache.read(a, read_world("null")?, allowed_read, |mut view: ReadView| -> Option<std.json.Value> {
+        let _ = view.observe(.Point, .Str("bad"))
+        .Some(.Str("fallback"))
+    }, |_v: std.json.Value| -> bool { true })?
+    assert result.output == .Str("fallback") && cache.retained() == 0
+    let off = observed_reads(.None)
+    let _ = off.read(a, read_world(r#"{"selector":"a"}"#)?, allowed_read, selected, read_valid)?
+    assert off.retained() == 0
+}
+
+priv fn event(id: str, kind: str, code: str) -> TelemetryFact {
+    TelemetryFact { interaction_id: id.clone(), session: "test", kind: kind.clone(), code: code.clone(),
+        certainty: if code == "realization-failed" { "unknown" } else { "completed" } }
+}
+
+test "bounded tap conserves events and attributes drops to exactly one drain" {
+    for policy in [DropPolicy.Oldest, DropPolicy.Newest] {
+        let .Some(tap) = telemetry_tap(2, policy) else { assert false; return }
+        for id in ["first", "second", "third"] { tap.push(event(id, "returned", "")) }
+        let first = tap.drain(1)
+        let stats = tap.stats()
+        assert stats.observed == stats.drained + stats.buffered + stats.dropped
+        assert first.dropped == 1 && tap.drain(1).dropped == 0
+        if policy == .Oldest { assert first.facts[0].interaction_id == "second" }
+        else { assert first.facts[0].interaction_id == "first" }
+    }
+}
+
+test "telemetry separates trust, records guardrails, detects five findings and withholds narrowing under overflow" {
+    assert telemetry(OBSERVED_PIN, "untrusted-external", 4, 4) is .None
+    let .Some(t) = telemetry(OBSERVED_PIN, "trusted", 4, 6) else { assert false; return }
+    let .Some(tap) = telemetry_tap(20, .Newest) else { assert false; return }
+    t.exclude_untrusted(20)
+    t.authority_diff("widened")
+    t.authority_diff("narrowed")
+    tap.push(event("doc.write", "fault", "realization-failed"))
+    for _i in 0u64..3u64 { tap.push(event("doc.write", "fault", "invalid-input")) }
+    for _i in 0u64..3u64 { tap.push(event("doc.write", "declared-error", "stale")) }
+    for _i in 0u64..3u64 { tap.push(event("", "seam-miss", "disallowed-mode")) }
+    tap.push(event("doc.read", "returned", ""))
+    t.ingest(tap.drain(20))
+    let report = t.report(["doc.write", "doc.read", "doc.unused"])
+    assert report.completeness.complete && report.completeness.excluded_untrusted_count == 20
+    assert report.guardrails.unknown_certainty_count == 1 && report.guardrails.realization_fault_count == 1
+    assert report.guardrails.authority_widening_count == 1 && report.guardrails.contract_churn_count == 2
+    assert report.findings.len() == 5 && wire_has(report.findings[4], "narrowingCandidates")
+    for kind in ["reliability-debt", "retry-thrash", "schema-friction", "unmet-demand", "overbroad-projection"] {
+        let found = false
+        for finding in report.findings { if wire_text(finding, "kind") == kind { found = true } }
+        assert found
+    }
+    tap.push(event("extra", "returned", ""))
+    t.ingest(tap.drain(20))
+    let lagged = t.report(["doc.unused"])
+    assert !lagged.completeness.complete && !wire_has(lagged.findings[4], "narrowingCandidates")
+}

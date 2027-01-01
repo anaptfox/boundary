@@ -1,0 +1,229 @@
+namespace boundary
+
+/// A bounded import reader for synchronous Wasm components. The engine must
+/// still validate the same immutable bytes and enforce its execution limits.
+/// Unsupported component model features fail closed, including nested
+/// components and type declarations outside the host's string ABI.
+@derive(std.Eq, Copy)
+pub enum ComponentError { Malformed, Unsupported, Limit, InvalidOffer }
+
+priv enum ComponentType {
+    Reply,
+    Unary,
+    Interface { names: Vec<str> },
+}
+
+priv struct TypeExport { name: str, index: u64 }
+
+priv fn octet(b: [u8], mut at: u64) -> u8 fails { ComponentError } {
+    if at >= b.len { fail ComponentError.Malformed }
+    let byte = b[at]
+    at += 1
+    byte
+}
+
+priv fn expect_byte(b: [u8], mut at: u64, byte: u8) fails { ComponentError } {
+    if octet(b, mut at)? != byte { fail ComponentError.Unsupported }
+}
+
+priv fn leb32(b: [u8], mut at: u64) -> u64 fails { ComponentError } {
+    let n = 0u64
+    let scale = 1u64
+    for i in 0u64..5u64 {
+        let byte = octet(b, mut at)?.to_u64()
+        if i == 4 && byte > 15 { fail ComponentError.Malformed }
+        n += (byte % 128u64) * scale
+        if byte < 128 { return n }
+        scale *= 128u64
+    }
+    fail ComponentError.Malformed
+}
+
+priv fn binary_name(b: [u8], mut at: u64) -> str fails { ComponentError } {
+    let len = leb32(b, mut at)?
+    if len > 1024 { fail ComponentError.Limit }
+    if len == 0 || len > b.len - at { fail ComponentError.Malformed }
+    let start = at
+    at += len
+    // Blood 0.0.19 std/bytes_tests.blood:435-466 exercises strict UTF-8.
+    let .Some(name) = (try std.bytes.to_str(b[start..at])).ok() else { fail ComponentError.Malformed }
+    if name.contains("#") || name.contains("\u{0}") { fail ComponentError.Unsupported }
+    name
+}
+
+priv fn external_name(b: [u8], mut at: u64) -> str fails { ComponentError } {
+    expect_byte(b, mut at, 0)?
+    binary_name(b, mut at)?
+}
+
+priv fn type_index(b: [u8], mut at: u64, types: Vec<ComponentType>) -> u64 fails { ComponentError } {
+    let index = leb32(b, mut at)?
+    if index >= types.len() { fail ComponentError.Malformed }
+    index
+}
+
+priv fn signature(tag: u8, b: [u8], mut at: u64, types: Vec<ComponentType>) -> ComponentType fails { ComponentError } {
+    if tag == 0x6a {
+        // result<string, string>, with both optional fields present.
+        for _slot in 0u64..2u64 {
+            expect_byte(b, mut at, 1)?
+            expect_byte(b, mut at, 0x73)?
+        }
+        return .Reply
+    }
+    if tag != 0x40 || leb32(b, mut at)? != 1 { fail ComponentError.Unsupported }
+    let _ = binary_name(b, mut at)?
+    expect_byte(b, mut at, 0x73)?
+    expect_byte(b, mut at, 0)?
+    // Nonnegative signed LEB33 type reference. A primitive (negative)
+    // value type must never be interpreted as a positive table index.
+    let i = type_index(b, mut at, types)?
+    if b[at - 1u64] >= 64 || !(types[i] is .Reply) { fail ComponentError.Unsupported }
+    .Unary
+}
+
+priv fn instance_type(b: [u8], mut at: u64, outer: Vec<ComponentType>) -> ComponentType fails { ComponentError } {
+    let local = Vec.new<ComponentType>()
+    let names = Vec.new<str>()
+    let count = leb32(b, mut at)?
+    if count > 512 { fail ComponentError.Limit }
+    for _entry in 0u64..count {
+        match octet(b, mut at)? {
+            1 => {
+                let tag = octet(b, mut at)?
+                let item = signature(tag, b, mut at, local)?
+                local.push(item)
+            },
+            2 => {
+                // Type alias in the immediate enclosing component.
+                expect_byte(b, mut at, 3)?
+                expect_byte(b, mut at, 2)?
+                if leb32(b, mut at)? != 1 { fail ComponentError.Unsupported }
+                let index = type_index(b, mut at, outer)?
+                if outer[index] is .Interface { .. } { fail ComponentError.Unsupported }
+                local.push(outer[index].clone())
+            },
+            4 => {
+                let name = external_name(b, mut at)?
+                expect_byte(b, mut at, 1)?
+                let index = type_index(b, mut at, local)?
+                if !(local[index] is .Unary) || names.contains(name) { fail ComponentError.Unsupported }
+                names.push(name)
+            },
+            _ => fail ComponentError.Unsupported,
+        }
+    }
+    if names.len() == 0 { fail ComponentError.Unsupported }
+    .Interface { names }
+}
+
+priv fn alias_type(b: [u8], mut at: u64, instances: Vec<Vec<TypeExport>>, mut types: Vec<ComponentType>)
+    fails { ComponentError } {
+    let kind = octet(b, mut at)?
+    if kind == 0 {
+        // A core alias cannot introduce a component type or instance.
+        let _ = octet(b, mut at)?
+        expect_byte(b, mut at, 1)?
+        let _ = leb32(b, mut at)?
+        let _ = binary_name(b, mut at)?
+        return
+    }
+    if kind != 1 && kind != 3 { fail ComponentError.Unsupported }
+    expect_byte(b, mut at, 0)?
+    let index = leb32(b, mut at)?
+    let name = binary_name(b, mut at)?
+    if index >= instances.len() { fail ComponentError.Malformed }
+    if kind == 1 { return }
+    for item in instances[index] {
+        if item.name == name {
+            let alias = types[item.index].clone()
+            types.push(alias)
+            return
+        }
+    }
+    fail ComponentError.Malformed
+}
+
+priv fn type_exports(b: [u8], mut at: u64, types: Vec<ComponentType>) -> Vec<TypeExport> fails { ComponentError } {
+    // An explicit instance constructed from exported type references.
+    expect_byte(b, mut at, 1)?
+    let count = leb32(b, mut at)?
+    if count > 256 { fail ComponentError.Limit }
+    let exports = Vec.new<TypeExport>()
+    for _entry in 0u64..count {
+        let name = external_name(b, mut at)?
+        expect_byte(b, mut at, 3)?
+        let index = type_index(b, mut at, types)?
+        if types[index] is .Interface { .. } { fail ComponentError.Unsupported }
+        for old in exports { if old.name == name { fail ComponentError.Malformed } }
+        exports.push(TypeExport { name, index })
+    }
+    exports
+}
+
+/// Read all external instance imports and compare their qualified names and
+/// exact string -> result<string,string> signatures with a host grant. Only
+/// a "satisfied" result may proceed to engine validation and instantiation.
+/// Errors and "refused" are pre-start refusals. Never fall back to names.
+pub fn check_guest_component(bytes: [u8], iface: str, provided: Vec<str>) -> std.json.Value fails { ComponentError } {
+    if bytes.len > 67108864 { fail ComponentError.Limit }
+    if !bytes.starts_with(b"\x00asm\x0d\x00\x01\x00") { fail ComponentError.Malformed }
+    let types = Vec.new<ComponentType>()
+    let instances = Vec.new<Vec<TypeExport>>()
+    let imported = Vec.new<str>()
+    let required = Vec.new<str>()
+    let offset = 8u64
+    let sections = 0u64
+    while offset < bytes.len {
+        sections += 1
+        if sections > 4096 { fail ComponentError.Limit }
+        let section = octet(bytes, mut offset)?
+        let len = leb32(bytes, mut offset)?
+        if len == 0 || len > bytes.len - offset { fail ComponentError.Malformed }
+        let b = bytes[offset..(offset + len)]
+        offset += len
+        // Custom data, core modules/instances/types and canonical functions
+        // introduce no external component imports or component types.
+        if section <= 3 || section == 8 { continue }
+        if section != 5 && section != 6 && section != 7 && section != 10 && section != 11 {
+            fail ComponentError.Unsupported
+        }
+        let at = 0u64
+        let count = leb32(b, mut at)?
+        if count > 4096 { fail ComponentError.Limit }
+        for _entry in 0u64..count {
+            if types.len() >= 1024 || instances.len() >= 256 { fail ComponentError.Limit }
+            match section {
+                5 => { instances.push(type_exports(b, mut at, types)?) },
+                6 => { alias_type(b, mut at, instances, mut types)? },
+                7 => {
+                    let tag = octet(b, mut at)?
+                    let item = if tag == 0x42 { instance_type(b, mut at, types)? }
+                        else { signature(tag, b, mut at, types)? }
+                    types.push(item)
+                },
+                10 => {
+                    let name = external_name(b, mut at)?
+                    if imported.contains(name) { fail ComponentError.Malformed }
+                    expect_byte(b, mut at, 5)?
+                    let i = type_index(b, mut at, types)?
+                    let .Interface { names } = types[i] else { fail ComponentError.Unsupported }
+                    if required.len() + names.len() > 1024 { fail ComponentError.Limit }
+                    for field in names { required.push("${name}#${field}") }
+                    imported.push(name)
+                    instances.push(Vec.new<TypeExport>())
+                },
+                11 => {
+                    // Function exports cannot shift the type or instance tables.
+                    let _ = external_name(b, mut at)?
+                    expect_byte(b, mut at, 1)?
+                    let _ = leb32(b, mut at)?
+                    expect_byte(b, mut at, 0)?
+                },
+                _ => fail ComponentError.Unsupported,
+            }
+        }
+        if at != b.len { fail ComponentError.Malformed }
+    }
+    try { check_guest_imports(iface, provided, required)? } catch { _ => fail ComponentError.InvalidOffer }
+}

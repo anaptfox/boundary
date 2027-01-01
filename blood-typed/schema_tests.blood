@@ -1,0 +1,192 @@
+namespace boundary_typed
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct StrictObj {
+    id: str,
+    count: u8,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct OptionalNullableObj {
+    @std.Json(omit_empty)
+    note: Option<str>,
+}
+
+@derive(std.Json, std.JsonSchema)
+priv struct OpenDto {
+    name: str,
+    rev: u64,
+    score: f64,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct RejectedMsg {
+    message: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(tag: "code", deny_unknown_fields)
+priv enum SandToolError {
+    @std.Json(rename: "sand_rejected")
+    Rejected { details: RejectedMsg },
+}
+
+@derive(std.Json, std.JsonSchema, Copy)
+@std.Json(deny_unknown_fields)
+priv struct ConflictDetails {
+    expected: u8,
+    actual: u8,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct NotFoundDetails {
+    id: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(tag: "code", deny_unknown_fields)
+priv enum MultiError {
+    @std.Json(rename: "item_not_found")
+    NotFound { details: NotFoundDetails },
+    @std.Json(rename: "item_gone")
+    Gone,
+    @std.Json(rename: "item_conflict")
+    Conflict { details: ConflictDetails },
+}
+
+test "PortableSchema validates 23-keyword Program v1 allowlist and instance rules" {
+    // Reject unsupported keyword
+    let bad = std.json.Value.parse(r#"{"type":"string","format":"date-time"}"#)?
+    let unsupported = try { let _ = PortableSchema.from_value(bad)?; false } catch {
+        e => e.kind == .UnsupportedSchema
+    }
+    assert unsupported
+
+    // Reject items: true, empty enum, duplicate required, min > max, bad pattern
+    for raw in [
+        r#"{"type":"array","items":true}"#,
+        r#"{"enum":[]}"#,
+        r#"{"enum":[1,1.0]}"#,
+        r#"{"type":"object","required":["a","a"]}"#,
+        r#"{"type":"string","minLength":5,"maxLength":2}"#,
+        r#"{"type":"string","pattern":"["}"#,
+        r#"{"oneOf":[]}"#,
+    ] {
+        assert (try PortableSchema.from_json_str(raw)).ok() is .None
+    }
+
+    // TS validatePortableSchema permits contradictory numeric bounds.
+    // The schema is valid, but no integer can satisfy it.
+    let empty = PortableSchema.from_json_str(r#"{"type":"integer","minimum":10,"maximum":5}"#)?
+    assert !empty.accepts(std.json.Value.parse("7")?)
+
+    // Closed object + bounds + uniqueItems + tuple
+    let s = PortableSchema.from_json_str(r#"{
+        "type":"object",
+        "additionalProperties":false,
+        "required":["id","tags","pair"],
+        "properties":{
+            "id":{"type":"string","minLength":2,"maxLength":8,"pattern":"^[a-z0-9_-]+$"},
+            "tags":{"type":"array","items":{"type":"string"},"uniqueItems":true,"minItems":1},
+            "pair":{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":10},{"type":"boolean"}],"items":false}
+        }
+    }"#)?
+    assert s.accepts(std.json.Value.parse(r#"{"id":"ok_1","tags":["a","b"],"pair":[5,true]}"#)?)
+    assert !s.accepts(std.json.Value.parse(r#"{"id":"ok_1","tags":["a","b"],"pair":[5,true],"extra":1}"#)?)
+    assert !s.accepts(std.json.Value.parse(r#"{"id":"BAD ID","tags":["a"],"pair":[5,true]}"#)?)
+    assert !s.accepts(std.json.Value.parse(r#"{"id":"ok_1","tags":["a","a"],"pair":[5,true]}"#)?)
+    assert !s.accepts(std.json.Value.parse(r#"{"id":"ok_1","tags":["a"],"pair":[5,true,99]}"#)?)
+    assert !s.accepts(std.json.Value.parse(r#"{"id":"ok_1","tags":["a"],"pair":[11,true]}"#)?)
+    assert !s.accepts(std.json.Value.parse(r#"{"id":"ok_1","tags":["a"],"pair":[1.5,true]}"#)?)
+}
+
+priv fn plain_sha256(text: str) -> str {
+    let hex = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text).view_of()))
+    "sha256:${hex}"
+}
+
+test "Blood @derive(std.JsonSchema) lowering matches rust-authoring.json golden digests" {
+    // 1. strict-object matches `tests/conformance/v1/rust-authoring.json`
+    let strict = PortableSchema.for_type<StrictObj>()?
+    assert plain_sha256(strict.canonical()) ==
+        "sha256:a6bf9525f94a6c0eb98b19feb6022bfd3a6a0ed72022bb596a56d52ef6e33200"
+
+    // 2. optional-nullable matches `tests/conformance/v1/rust-authoring.json`
+    let opt = PortableSchema.for_type<OptionalNullableObj>()?
+    assert plain_sha256(opt.canonical()) ==
+        "sha256:480c36928198af09800f51b10859019f1fa660c229673976697d7453baec8fee"
+
+    // 3. uuid & email format lowering matches `tests/conformance/v1/rust-authoring.json`
+    let raw_ue = std.json.Value.parse(r#"{
+        "type":"object","additionalProperties":false,
+        "properties":{"id":{"type":"string","format":"uuid"},"e":{"type":"string","format":"email"}},
+        "required":["id","e"]
+    }"#)?
+    let ue = lower_schema(raw_ue)?
+    assert plain_sha256(ue.canonical()) ==
+        "sha256:6d53728e5f6daede355a7ba01dd01f5b48b7be8a02f43d64227ab5401e9c4274"
+}
+
+test "closed wire lowering closes open DTOs, clamps safe integers, and strips float formats" {
+    // Strict lowering rejects OpenDto (missing deny_unknown_fields)
+    assert (try PortableSchema.for_type<OpenDto>()).ok() is .None
+
+    // Closed wire lowering closes OpenDto and intersects u64 with safe-integer max
+    let closed = PortableSchema.for_closed_type<OpenDto>()?
+    assert closed.accepts(std.json.Value.parse(r#"{"name":"sand","rev":42,"score":1.5}"#)?)
+    // Rejects unknown fields even though OpenDto itself had no deny_unknown_fields
+    assert !closed.accepts(std.json.Value.parse(r#"{"name":"sand","rev":42,"score":1.5,"extra":true}"#)?)
+    // Rejects integer outside safe-integer domain
+    assert !closed.accepts(std.json.Value.parse(r#"{"name":"sand","rev":9007199254740992,"score":1.5}"#)?)
+    // Rejects negative u64
+    assert !closed.accepts(std.json.Value.parse(r#"{"name":"sand","rev":-1,"score":1.5}"#)?)
+
+    // CompiledCodec validates raw JSON BEFORE decoding (rejects unknown fields & duplicate keys)
+    let codec = CompiledCodec.closed_wire<OpenDto>()?
+    let ok = codec.decode_raw<OpenDto>(r#"{"name":"sand","rev":7,"score":2.25}"#)?
+    assert ok.name == "sand" && ok.rev == 7u64
+    assert (try codec.decode_raw<OpenDto>(r#"{"name":"sand","rev":7,"score":2.25,"extra":true}"#)).ok() is .None
+    assert (try codec.decode_raw<OpenDto>(r#"{"name":"a","name":"b","rev":7,"score":2.25}"#)).ok() is .None
+    assert (try codec.decode_raw<OpenDto>(r#"{"name":"sand","rev":9007199254740992,"score":2.25}"#)).ok() is .None
+
+    // Format lowering for float/double and pointer-width uint/int
+    let raw_fmt = std.json.Value.parse(r#"{
+        "type":"object",
+        "properties":{
+            "w":{"type":"integer","format":"uint"},
+            "x":{"type":"number","format":"float"},
+            "y":{"type":"number","format":"double"}
+        },
+        "required":["w","x","y"]
+    }"#)?
+    let lowered = lower_schema_with(raw_fmt, LowerOptions.closed_wire())?
+    assert lowered.canonical() ==
+        r#"{"additionalProperties":false,"properties":{"w":{"maximum":9007199254740991,"minimum":0,"type":"integer"},"x":{"type":"number"},"y":{"type":"number"}},"required":["w","x","y"],"type":"object"}"#
+}
+
+test "declared error envelope normalization matches rust-authoring.json golden digests" {
+    // Multi-variant enum with unit + payload variants matches payload-and-unit golden digest
+    let multi = declared_error_schema<MultiError>()?
+    assert plain_sha256(multi.canonical()) ==
+        "sha256:b90e431ba78ff43956afaedeb4f1d31f86a2ac0acf1839abba797db77f2cc780"
+
+    // Single-variant Living Sand ToolError unwraps oneOf cleanly
+    let sand = declared_error_schema<SandToolError>()?
+    assert sand.canonical() ==
+        r#"{"additionalProperties":false,"properties":{"code":{"const":"sand_rejected"},"details":{"additionalProperties":false,"properties":{"message":{"type":"string"}},"required":["message"],"type":"object"}},"required":["code","details"],"type":"object"}"#
+    assert sand.accepts(std.json.Value.parse(r#"{"code":"sand_rejected","details":{"message":"bad rev"}}"#)?)
+    assert !sand.accepts(std.json.Value.parse(r#"{"code":"other","details":{"message":"bad rev"}}"#)?)
+}
+
+test "EmptyObjectCodec accepts only {}" {
+    let s = empty_object_schema()
+    assert s.accepts(std.json.Value.parse("{}")?)
+    assert !s.accepts(std.json.Value.parse(r#"{"extra":true}"#)?)
+    assert !s.accepts(std.json.Value.parse("null")?)
+    empty_object_decode_raw("{}")?
+    assert (try empty_object_decode_raw(r#"{"a":1}"#)).ok() is .None
+}

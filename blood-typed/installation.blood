@@ -1,0 +1,303 @@
+namespace boundary_typed
+
+// ---------------------------------------------------------------------------
+// Installation, InstallationCatalog, InstallationManifest & Controller
+// ---------------------------------------------------------------------------
+
+/// Control identity pinned by a request-mode realization.
+pub struct RequestIdentity {
+    pub control_digest: RequestControlDigest,
+    pub preview_schema: PortableSchema,
+}
+
+pub struct InstallationRequestAvailability {
+    pub realization_id: RealizationId,
+    pub control_digest: RequestControlDigest,
+    pub preview_schema: PortableSchema,
+}
+
+pub struct InstallationAvailability {
+    pub interaction_id: InteractionId,
+    pub direct: Option<RealizationId>,
+    pub request: Option<InstallationRequestAvailability>,
+}
+
+/// Exhaustive portable availability for an Installation Program (sorted by interaction ID).
+pub struct InstallationCatalog {
+    pub program_digest: ProgramDigest,
+    pub interactions: Vec<InstallationAvailability>,
+}
+
+pub fn InstallationCatalog.to_json(c: InstallationCatalog) -> std.json.Value {
+    let rows = Vec.with_capacity<std.json.Value>(c.interactions.len())
+    for i in 0u64..c.interactions.len() {
+        let av = c.interactions[i]
+        let entry = std.json.object()
+        entry.push("interactionId", std.json.Value.Str { value: av.interaction_id.as_str() })
+        if av.direct is .Some(rid) {
+            let db = std.json.object()
+            db.push("realizationId", std.json.Value.Str { value: rid.as_str() })
+            entry.push("direct", db.finish())
+        }
+        if av.request is .Some(req) {
+            let rb = std.json.object()
+            rb.push("realizationId", std.json.Value.Str { value: req.realization_id.as_str() })
+            rb.push("controlDigest", std.json.Value.Str { value: req.control_digest.as_str() })
+            rb.push("previewSchema", req.preview_schema.as_value())
+            entry.push("request", rb.finish())
+        }
+        rows.push(entry.finish())
+    }
+    let b = std.json.object()
+    b.push("version", std.json.Value.from_u64(1u64))
+    b.push("programDigest", std.json.Value.Str { value: c.program_digest.as_str() })
+    b.push("interactions", std.json.Value.List { items: rows.items })
+    b.finish()
+}
+
+pub struct InstallationManifest {
+    pub installation_id: InstallationId,
+    pub program: Program,
+    pub catalog: InstallationCatalog,
+    pub installation_digest: InstallationDigest,
+}
+
+pub fn InstallationManifest.to_json(m: InstallationManifest) -> std.json.Value {
+    let b = std.json.object()
+    b.push("version", std.json.Value.from_u64(1u64))
+    b.push("installationId", std.json.Value.Str { value: m.installation_id.as_str() })
+    b.push("program", m.program.to_json())
+    b.push("catalog", m.catalog.to_json())
+    b.push("installationDigest", std.json.Value.Str { value: m.installation_digest.as_str() })
+    b.finish()
+}
+
+@derive(std.Eq, Copy)
+pub enum InstallErrorKind {
+    DuplicateMode,
+    DuplicateRealization,
+    ContractMismatch,
+    ProgramError,
+}
+
+pub struct InstallError {
+    pub kind: InstallErrorKind,
+    pub message: str,
+}
+
+priv fn install_err(kind: InstallErrorKind, message: str) -> InstallError {
+    InstallError { kind, message: message.clone() }
+}
+
+priv enum ContributionMode {
+    Declared,
+    Direct { realization_id: RealizationId },
+    Request { realization_id: RealizationId, identity: RequestIdentity },
+}
+
+/// One exact contribution assembled into an immutable `Installation`.
+pub struct InstallationContribution {
+    priv interaction: CompiledInteraction,
+    priv mode: ContributionMode,
+}
+
+/// Retain an unrealized declared interaction in an installation.
+pub fn declared_interaction(interaction: CompiledInteraction) -> InstallationContribution {
+    InstallationContribution { interaction: interaction.clone(), mode: .Declared }
+}
+
+/// Contribute a direct execution realization for one compiled interaction.
+pub fn direct_realization(
+    interaction: CompiledInteraction,
+    realization_id: RealizationId,
+) -> InstallationContribution {
+    InstallationContribution {
+        interaction: interaction.clone(),
+        mode: .Direct { realization_id: realization_id.clone() },
+    }
+}
+
+/// Contribute a request-mode realization with its exact Control identity.
+pub fn request_realization(
+    interaction: CompiledInteraction,
+    realization_id: RealizationId,
+    identity: RequestIdentity,
+) -> InstallationContribution {
+    InstallationContribution {
+        interaction: interaction.clone(),
+        mode: .Request { realization_id: realization_id.clone(), identity: identity.clone() },
+    }
+}
+
+struct InstalledEntry {
+    interaction: CompiledInteraction,
+    direct: Option<RealizationId>,
+    request: Option<InstallationRequestAvailability>,
+}
+
+/// Immutable live installation. Use `defer installed.close()` to release revocation state.
+pub linear struct Installation {
+    priv manifest: InstallationManifest,
+    priv entries: Vec<InstalledEntry>,
+    priv revoked: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+/// Host-held lifecycle authority for one `Installation`.
+pub linear struct InstallationController {
+    priv revoked: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+/// Result of `install(...)`: immutable installation + host-only controller.
+pub linear struct Installed {
+    pub installation: Installation,
+    pub controller: InstallationController,
+}
+
+pub fn Installation.manifest(inst: Installation) -> InstallationManifest { inst.manifest.clone() }
+
+pub fn Installation.revoked(inst: Installation) -> bool {
+    inst.revoked.with { flag: std.sync.Atomic<bool> => flag.load(.Acquire) }
+}
+
+pub fn Installation.close(move inst: Installation) {
+    let Installation { revoked, .. } = move inst
+    std.sync.Shared.release_atomic<bool>(move revoked)
+}
+
+pub fn InstallationController.revoked(ctrl: InstallationController) -> bool {
+    ctrl.revoked.with { flag: std.sync.Atomic<bool> => flag.load(.Acquire) }
+}
+
+pub fn InstallationController.revoke(ctrl: InstallationController) -> bool {
+    !ctrl.revoked.with { flag: std.sync.Atomic<bool> => flag.swap(true, .AcqRel) }
+}
+
+pub fn InstallationController.close(move ctrl: InstallationController) {
+    let InstallationController { revoked } = move ctrl
+    std.sync.Shared.release_atomic<bool>(move revoked)
+}
+
+pub fn Installed.close(move installed: Installed) {
+    let Installed { installation, controller } = move installed
+    installation.close()
+    controller.close()
+}
+
+/// Atomically assembles an immutable `Installation` and computes its exact `installationDigest`.
+pub fn install(
+    installation_id: InstallationId,
+    contributions: Vec<InstallationContribution>,
+) -> Installed fails { InstallError } {
+    let seen_rids = Set.new<str>()
+    let pending = Vec.new<InstalledEntry>()
+
+    for i in 0u64..contributions.len() {
+        let contrib = contributions[i]
+        let id_str = contrib.interaction.interaction_id_str()
+        match contrib.mode {
+            .Direct { realization_id } => {
+                if !seen_rids.insert(realization_id.as_str()) {
+                    fail install_err(.DuplicateRealization, "duplicate realization id `${realization_id.as_str()}`")
+                }
+            },
+            .Request { realization_id, .. } => {
+                if !seen_rids.insert(realization_id.as_str()) {
+                    fail install_err(.DuplicateRealization, "duplicate realization id `${realization_id.as_str()}`")
+                }
+            },
+            .Declared => {},
+        }
+
+        let found_idx: Option<u64> = for j in 0u64..pending.len() {
+            if pending[j].interaction.interaction_id_str() == id_str { break .Some(j) }
+        } else { .None }
+
+        let idx = match found_idx {
+            .Some(j) => {
+                if pending[j].interaction.contract_digest_str() != contrib.interaction.contract_digest_str() ||
+                   pending[j].interaction.input_arity() != contrib.interaction.input_arity() {
+                    fail install_err(.ContractMismatch, "contributions disagree for interaction `${id_str}`")
+                }
+                j
+            },
+            .None => {
+                let pos = pending.len()
+                pending.push(InstalledEntry {
+                    interaction: contrib.interaction.clone(),
+                    direct: .None,
+                    request: .None,
+                })
+                pos
+            },
+        }
+
+        match contrib.mode {
+            .Declared => {},
+            .Direct { realization_id } => {
+                if pending[idx].direct.is_some() {
+                    fail install_err(.DuplicateMode, "duplicate direct realization for `${id_str}`")
+                }
+                pending[idx].direct = .Some(realization_id.clone())
+            },
+            .Request { realization_id, identity } => {
+                if pending[idx].request.is_some() {
+                    fail install_err(.DuplicateMode, "duplicate request realization for `${id_str}`")
+                }
+                pending[idx].request = .Some(InstallationRequestAvailability {
+                    realization_id: realization_id.clone(),
+                    control_digest: identity.control_digest.clone(),
+                    preview_schema: identity.preview_schema.clone(),
+                })
+            },
+        }
+    }
+
+    pending.sort_by_key { e: InstalledEntry => e.interaction.interaction_id_str() }
+    let pb = Program.builder()
+    let avail = Vec.with_capacity<InstallationAvailability>(pending.len())
+    for i in 0u64..pending.len() {
+        pb = try { pb.add(pending[i].interaction.descriptor())? } catch {
+            e => fail install_err(.ProgramError, e.message)
+        }
+        avail.push(InstallationAvailability {
+            interaction_id: pending[i].interaction.interaction_id(),
+            direct: pending[i].direct.clone(),
+            request: pending[i].request.clone(),
+        })
+    }
+    let program = try { pb.finish()? } catch {
+        e => fail install_err(.ProgramError, e.message)
+    }
+    let catalog = InstallationCatalog {
+        program_digest: program.digest(),
+        interactions: move avail,
+    }
+
+    let id_body = std.json.object()
+    id_body.push("version", std.json.Value.from_u64(1u64))
+    id_body.push("program", program.to_json())
+    id_body.push("catalog", catalog.to_json())
+    let raw_digest = try { hash_json_digest(INSTALLATION_DOMAIN, id_body.finish())? } catch {
+        _ => fail install_err(.ProgramError, "failed to hash installation identity")
+    }
+    let inst_digest = try { InstallationDigest.parse(raw_digest)? } catch {
+        _ => fail install_err(.ProgramError, "invalid installation digest")
+    }
+
+    let manifest = InstallationManifest {
+        installation_id: installation_id.clone(),
+        program: move program,
+        catalog: move catalog,
+        installation_digest: move inst_digest,
+    }
+    let revoked = std.sync.Shared.new_atomic<bool>(false)
+    let ctrl_revoked = revoked.share()
+    Installed {
+        installation: Installation {
+            manifest: move manifest,
+            entries: move pending,
+            revoked: move revoked,
+        },
+        controller: InstallationController { revoked: move ctrl_revoked },
+    }
+}

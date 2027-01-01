@@ -1,0 +1,159 @@
+namespace boundary
+
+/// Host handlers return a direct value, preview, declared failure or unexpected failure.
+/// A request handler must only propose work. The host owns this effect boundary.
+pub enum Execution {
+    Value { value: std.json.Value },
+    Declared { error: std.json.Value },
+    Failed,
+}
+
+pub struct Realization<C> {
+    pub id: str,
+    pub mode: Mode,
+    pub realization_id: str,
+    pub run: fn(std.json.Value, C) -> Execution,
+    pub preview_schema: std.json.Value = .Null,
+    pub control_digest: str = "",
+}
+
+pub linear struct Installation<C> {
+    priv id: str,
+    priv program: Program,
+    priv handlers: Vec<Realization<C>>,
+    priv digest: str,
+    priv revoked: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+pub fn Installation.digest<C>(i: Installation<C>) -> str { i.digest.clone() }
+pub fn Installation.id<C>(i: Installation<C>) -> str { i.id.clone() }
+
+fn Realization.request_info<C>(r: Realization<C>, include_id: bool) -> std.json.Value {
+    let o = std.json.object()
+    if include_id { o.push("realizationId", host_str(r.realization_id)) }
+    o.push("previewSchema", r.preview_schema)
+    o.push("controlDigest", host_str(r.control_digest))
+    o.finish()
+}
+
+fn host_catalog<C>(p: Program, handlers: Vec<Realization<C>>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for op in p.operations {
+        let row = std.json.object()
+        row.push("interactionId", host_str(op.id))
+        for h in handlers {
+            if h.id != op.id { continue }
+            if h.mode == .Request { row.push("request", h.request_info(true)) }
+            else {
+                let direct = std.json.object()
+                direct.push("realizationId", host_str(h.realization_id))
+                row.push("direct", direct.finish())
+            }
+        }
+        items.push(row.finish())
+    }
+    let o = std.json.object()
+    o.push("version", host_num(1))
+    o.push("programDigest", host_str(p.digest))
+    o.push("interactions", .List { items })
+    o.finish()
+}
+
+fn installation_body<C>(p: Program, handlers: Vec<Realization<C>>) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push("version", host_num(1))
+    o.push("program", p.manifest())
+    o.push("catalog", host_catalog<C>(p, handlers))
+    o
+}
+
+pub fn Installation.manifest<C>(i: Installation<C>) -> std.json.Value {
+    let o = installation_body<C>(i.program, i.handlers)
+    o.push("installationId", host_str(i.id))
+    o.push("installationDigest", host_str(i.digest))
+    o.finish()
+}
+
+/// The host must issue a fresh installation ID and change realization IDs when
+/// implementations change. A missing mode remains unavailable, without fallback.
+pub fn install_interactions<C>(p: Program, id: str, handlers: Vec<Realization<C>>) -> Installation<C>
+    fails { IdentityError } {
+    if !valid_opaque_id(id) { fail IdentityError.InvalidContract }
+    let entries = Vec.new<Realization<C>>()
+    for h in handlers {
+        let .Some(op) = p.find_operation(h.id) else { fail IdentityError.InvalidContract }
+        if !valid_opaque_id(h.realization_id) { fail IdentityError.InvalidContract }
+        for prev in entries {
+            if prev.realization_id == h.realization_id || (prev.id == h.id && prev.mode == h.mode) {
+                fail IdentityError.DuplicateInteraction
+            }
+        }
+        let entry = h.snapshot()
+        if h.mode == .Request {
+            if !valid_schema(h.preview_schema) { fail IdentityError.InvalidContract }
+            if h.control_digest == "" {
+                let o = std.json.object()
+                o.push("interactionId", host_str(h.id))
+                o.push("contractDigest", host_str(op.digest))
+                o.push("realizationId", host_str(h.realization_id))
+                o.push("previewSchema", h.preview_schema)
+                entry.control_digest = artifact_digest("boundary.host-request/v1", o.finish())?
+            } else if !valid_digest(h.control_digest) { fail IdentityError.InvalidContract }
+        } else if !(h.preview_schema is .Null) || h.control_digest != "" { fail IdentityError.InvalidContract }
+        entries.push(entry)
+    }
+    let digest = artifact_digest("boundary.installation/v1", installation_body<C>(p, entries).finish())?
+    Installation<C> {
+        id: id.clone(), program: p.clone(), handlers: entries, digest,
+        revoked: std.sync.Shared.new_atomic<bool>(false),
+    }
+}
+
+pub fn Installation.revoke<C>(i: Installation<C>) -> bool {
+    !i.revoked.with(|flag: std.sync.Atomic<bool>| -> bool { flag.swap(true, .AcqRel) })
+}
+
+pub fn Installation.revoked<C>(i: Installation<C>) -> bool {
+    i.revoked.with(|flag: std.sync.Atomic<bool>| -> bool { flag.load(.Acquire) })
+}
+
+pub fn Installation.close<C>(move i: Installation<C>) {
+    let Installation { revoked, .. } = move i
+    std.sync.Shared.release_atomic<bool>(move revoked)
+}
+
+fn Realization.snapshot<C>(h: Realization<C>) -> Realization<C> {
+    Realization<C> {
+        id: h.id.clone(), mode: h.mode, run: h.run, realization_id: h.realization_id.clone(),
+        preview_schema: h.preview_schema.clone(), control_digest: h.control_digest.clone(),
+    }
+}
+
+/// A complete direct implementation set. Partial deployments may instead
+/// install explicitly chosen realizations and report missing modes at bind.
+pub struct Implementation<C> {
+    pub id: str,
+    pub realization_id: str,
+    pub run: fn(std.json.Value, C) -> Execution,
+}
+
+pub fn implement_interactions<C>(p: Program, implementations: Vec<Implementation<C>>)
+    -> Vec<Realization<C>> fails { IdentityError } {
+    if implementations.len() != p.operations.len() { fail IdentityError.InvalidContract }
+    let entries = Vec.new<Realization<C>>()
+    for implementation in implementations {
+        if p.find_operation(implementation.id) is .None || !valid_opaque_id(implementation.realization_id) {
+            fail IdentityError.InvalidContract
+        }
+        for prev in entries {
+            if prev.id == implementation.id || prev.realization_id == implementation.realization_id {
+                fail IdentityError.DuplicateInteraction
+            }
+        }
+        entries.push(Realization<C> {
+            id: implementation.id.clone(), mode: .Direct,
+            realization_id: implementation.realization_id.clone(), run: implementation.run,
+        })
+    }
+    entries
+}

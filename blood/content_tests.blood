@@ -1,0 +1,21 @@
+namespace boundary
+
+test "package comparison binds exact bytes, rejects unsafe members and reports a reused version" {
+    let first = PackageFile { path: "src/app", bytes: std.bytes.of_str("ok") }
+    let next = PackageFile { path: "src/app", bytes: std.bytes.of_str("v2") }
+    let old: Vec<PackageFile> = [first.clone()]
+    let fresh: Vec<PackageFile> = [next, PackageFile { path: "docs", bytes: [] }]
+    let before = content_manifest("demo", "1", old)?
+    let after = content_manifest("demo", "1", fresh)?
+    // Computed independently with the fixed-order payload in artifact-comparison.test.ts.
+    assert wire_text(before, "aggregateDigest") == "sha256:77194347eb008990d70d80482ab2f3a50a69a2fb532cb9f8af43522c983ba481"
+    assert !verify_content_manifest(after, old)
+    let delta = compare_content(before, old, after, fresh)?
+    assert delta.version_reused && delta.added.len() == 1 && delta.added[0] == "docs"
+    assert delta.changed.len() == 1 && delta.changed[0] == "src/app"
+    assert (try content_manifest("demo", "1", [first.clone(), first.clone()])).ok() is .None
+    for bad in ["../file", "/file", "a/../b", ".", "boundary-artifact.json", "a//b", "a\\b"] {
+        let files: Vec<PackageFile> = [PackageFile { path: bad.clone(), bytes: [] }]
+        assert (try content_manifest("demo", "1", files)).ok() is .None
+    }
+}

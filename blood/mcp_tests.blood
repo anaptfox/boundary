@@ -1,0 +1,80 @@
+namespace boundary
+
+priv struct McpActor {
+    principal: str,
+    checks: std.cell.Cell<u64>,
+    calls: std.cell.Cell<u64>,
+    expires: u64 = 100,
+}
+
+priv fn mcp_principal(actor: McpActor) -> Option<str> {
+    actor.checks.set(actor.checks.get() + 1u64)
+    if actor.checks.get() >= actor.expires { return .None }
+    .Some(actor.principal.clone())
+}
+
+priv fn mcp_admit(_pins: Pins, _input: std.json.Value, _actor: McpActor) -> bool { true }
+
+priv fn mcp_invoke(_input: std.json.Value, actor: McpActor) -> Execution {
+    actor.calls.set(actor.calls.get() + 1u64)
+    .Failed
+}
+
+priv fn mcp_request(values: str) -> str {
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{${meta},${values}}}"
+}
+
+priv fn mcp_refused(response: Option<std.json.Value>, code: i64) -> bool {
+    let .Some(r) = response else { return false }
+    wire_value(wire_value(r, "error"), "code").as_i64() == .Some(code) && !wire_has(r, "result")
+}
+
+test "MCP scopes both discovery and dispatch and preserves an uncertain failure" {
+    let contract = parse_identity_json(r#"{"version":1,"id":"app.read","inputSchema":{"type":"null"},"outputSchema":{"type":"string"},"reads":["app"],"changes":[]}"#)?
+    let program = compile_interactions([Definition { contract, arity: 0 }])?
+    let selection = project_interactions(program, [Selection { alias: "read", id: "app.read", modes: .Direct }])?
+    let handlers: Vec<Realization<McpActor>> = [
+        Realization<McpActor> { id: "app.read", mode: .Direct, realization_id: "read:1", run: mcp_invoke },
+    ]
+    let installation = install_interactions<McpActor>(program, "app:1", handlers)?
+    defer installation.close()
+    let b = bind_projection<McpActor>(selection, installation, mcp_admit)?
+    defer b.close()
+    let policy = GrantPolicy { principal: "visitor", owner_only: [], confirm_first: [] }
+    let h = grant_session<McpActor>(b, selection, policy, mcp_principal, mcp_admit)?
+    defer h.close()
+    let actor = McpActor { principal: "visitor", checks: std.cell.Cell.new<u64>(0), calls: std.cell.Cell.new<u64>(0) }
+    let tool = McpTool { name: "get", alias: "read", mode: .Direct }
+    let request = McpTool { name: "ask", alias: "read", mode: .Request }
+    assert try {
+        let _ = mcp_server<McpActor>(h, actor, "host", "1", [request])?
+        false
+    } catch { McpError.UnboundTool => true, _ => ? }
+    assert try {
+        let _ = mcp_server<McpActor>(h, actor, "host", "1", [tool.clone(), tool.clone()])?
+        false
+    } catch { McpError.DuplicateTool => true, _ => ? }
+    let s = mcp_server<McpActor>(h, actor, "host", "1", [tool])?
+    let discover = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let call = mcp_request(r#""name":"get""#)
+    actor.principal = "guest"
+    assert mcp_refused(s.handle(h, actor, discover), -32001)
+    assert mcp_refused(s.handle(h, actor, call), -32001)
+    actor.principal = "visitor"
+    actor.expires = actor.checks.get() + 2u64
+    assert mcp_refused(s.handle(h, actor, call), -32001)
+    assert actor.calls.get() == 0
+    actor.expires = 100
+    assert mcp_refused(s.handle(h, actor, mcp_request(r#""name":"get","arguments":{"x":1}"#)), -32602)
+    assert actor.calls.get() == 0
+    let response = s.handle(h, actor, call) ?? std.json.Value.Null
+    let result = wire_value(response, "result")
+    assert wire_value(result, "isError").as_bool() == .Some(true)
+    assert wire_text(wire_value(result, "structuredContent"), "certainty") == "unknown"
+    assert actor.calls.get() == 1
+    assert h.revoke()
+    assert mcp_refused(s.handle(h, actor, discover), -32001)
+    assert mcp_refused(s.handle(h, actor, call), -32001)
+    assert actor.calls.get() == 1
+}

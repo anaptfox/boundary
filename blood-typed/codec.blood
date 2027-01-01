@@ -1,0 +1,366 @@
+namespace boundary_typed
+
+@derive(std.Eq, Copy)
+pub enum WireErrorKind {
+    Schema,
+    Encode,
+    Decode,
+    UndeclaredError,
+}
+
+pub struct WireError {
+    pub kind: WireErrorKind,
+    pub message: str,
+}
+
+priv fn wire_err(kind: WireErrorKind, message: str) -> WireError {
+    WireError { kind, message: message.clone() }
+}
+
+/// Trait implemented by portable declared domain errors exposed across a Boundary.
+/// The public `fault_code` is part of the portable error vocabulary.
+pub trait Fault {
+    fn fault_code(e: Self) -> str
+}
+
+/// Marker type for interactions that declare no portable domain error.
+@derive(std.Eq, Copy)
+pub struct NoError {}
+
+/// Wire codec contract for converting a native Blood type to and from checked portable JSON.
+pub trait WireCodec<T> {
+    fn schema() -> PortableSchema fails { WireError }
+    fn encode(value: T) -> std.json.Value fails { WireError }
+    fn decode(value: std.json.Value) -> T fails { WireError }
+}
+
+/// Pre-compiled portable wire codec holding a validated `PortableSchema`.
+/// Validates raw JSON (including duplicate keys and unknown/out-of-range fields)
+/// BEFORE `std.json.decode` can silently discard anything.
+pub struct CompiledCodec {
+    pub schema: PortableSchema,
+}
+
+/// Build a strict codec from a `@derive(std.JsonSchema)` type (rejects open objects).
+pub fn CompiledCodec.strict<T: std.JsonSchema>() -> CompiledCodec fails { WireError } {
+    let schema = try { PortableSchema.for_type<T>()? } catch {
+        e => fail wire_err(.Schema, e.message)
+    }
+    CompiledCodec { schema: move schema }
+}
+
+/// Build a closed-wire codec from a `@derive(std.JsonSchema)` type (Living Sand `SandWire`
+/// semantics: closes open objects with `additionalProperties: false`, intersects integer bounds
+/// with JSON's safe-integer domain, and strips float format annotations).
+pub fn CompiledCodec.closed_wire<T: std.JsonSchema>() -> CompiledCodec fails { WireError } {
+    let schema = try { PortableSchema.for_closed_type<T>()? } catch {
+        e => fail wire_err(.Schema, e.message)
+    }
+    CompiledCodec { schema: move schema }
+}
+
+/// Build a codec from an already validated `PortableSchema`.
+pub fn CompiledCodec.from_schema(schema: PortableSchema) -> CompiledCodec {
+    CompiledCodec { schema: schema.clone() }
+}
+
+/// Canonical `{}` codec for zero-input interactions (`InputArity.Zero`).
+pub fn CompiledCodec.empty_object() -> CompiledCodec {
+    CompiledCodec { schema: PortableSchema.empty_object() }
+}
+
+/// Validate raw JSON text against the compiled wire schema, failing closed on duplicate keys,
+/// lone surrogates, unknown properties, or out-of-range values.
+pub fn CompiledCodec.validate_raw(c: CompiledCodec, raw: str) -> std.json.Value fails { WireError } {
+    try { c.schema.validate_raw_json(raw)? } catch {
+        e => fail wire_err(.Decode, e.message)
+    }
+}
+
+/// Validate a parsed JSON value against the compiled wire schema.
+pub fn CompiledCodec.validate_value(c: CompiledCodec, value: std.json.Value) -> std.json.Value fails { WireError } {
+    let normalized = try { normalize_json_value(value)? } catch {
+        _ => fail wire_err(.Decode, "value contains duplicate keys or non-finite numbers")
+    }
+    if !c.schema.accepts(normalized) {
+        fail wire_err(.Decode, "value does not satisfy the portable schema")
+    }
+    normalized
+}
+
+/// Validate raw JSON text against the compiled schema FIRST, then decode into `T`.
+pub fn CompiledCodec.decode_raw<T: std.Json>(c: CompiledCodec, raw: str) -> T fails { WireError } {
+    let normalized = c.validate_raw(raw)?
+    let wire = try { canonical_json(normalized)? } catch {
+        _ => fail wire_err(.Decode, "failed to canonicalize validated JSON")
+    }
+    try { std.json.decode<T>(wire)? } catch {
+        e => fail wire_err(.Decode, e.format())
+    }
+}
+
+/// Validate a JSON value against the compiled schema FIRST, then decode into `T`.
+pub fn CompiledCodec.decode_value<T: std.Json>(c: CompiledCodec, value: std.json.Value) -> T fails { WireError } {
+    let normalized = c.validate_value(value)?
+    let wire = try { canonical_json(normalized)? } catch {
+        _ => fail wire_err(.Decode, "failed to canonicalize validated JSON")
+    }
+    try { std.json.decode<T>(wire)? } catch {
+        e => fail wire_err(.Decode, e.format())
+    }
+}
+
+/// Encode `T` to normalized portable JSON and verify it satisfies the compiled schema.
+pub fn CompiledCodec.encode_checked<T: std.Json>(c: CompiledCodec, value: T) -> std.json.Value fails { WireError } {
+    let text = std.json.encode(value)
+    let parsed = try { parse_strict_json(text)? } catch {
+        _ => fail wire_err(.Encode, "encoded value is not valid portable JSON")
+    }
+    if !c.schema.accepts(parsed) {
+        fail wire_err(.Encode, "encoded value violates the portable schema")
+    }
+    parsed
+}
+
+// ---------------------------------------------------------------------------
+// Ergonomic stateless codec helpers (`JsonCodec`, `ClosedWireCodec`, `EmptyObjectCodec`)
+// ---------------------------------------------------------------------------
+
+pub fn json_encode<T: std.Json>(value: T) -> std.json.Value fails { WireError } {
+    let text = std.json.encode(value)
+    try { parse_strict_json(text)? } catch {
+        _ => fail wire_err(.Encode, "encoded value is not valid portable JSON")
+    }
+}
+
+pub fn json_decode_raw<T: std.Json + std.JsonSchema>(raw: str) -> T fails { WireError } {
+    let codec = CompiledCodec.strict<T>()?
+    codec.decode_raw<T>(raw)?
+}
+
+pub fn json_decode_value<T: std.Json + std.JsonSchema>(value: std.json.Value) -> T fails { WireError } {
+    let codec = CompiledCodec.strict<T>()?
+    codec.decode_value<T>(value)?
+}
+
+pub fn closed_wire_decode_raw<T: std.Json + std.JsonSchema>(raw: str) -> T fails { WireError } {
+    let codec = CompiledCodec.closed_wire<T>()?
+    codec.decode_raw<T>(raw)?
+}
+
+pub fn closed_wire_decode_value<T: std.Json + std.JsonSchema>(value: std.json.Value) -> T fails { WireError } {
+    let codec = CompiledCodec.closed_wire<T>()?
+    codec.decode_value<T>(value)?
+}
+
+pub fn empty_object_schema() -> PortableSchema {
+    PortableSchema.empty_object()
+}
+
+pub fn empty_object_encode() -> std.json.Value {
+    std.json.object().finish()
+}
+
+pub fn empty_object_decode_raw(raw: str) fails { WireError } {
+    let parsed = try { parse_strict_json(raw)? } catch {
+        _ => fail wire_err(.Decode, "zero-input interactions require an empty object")
+    }
+    empty_object_decode_value(parsed)?
+}
+
+pub fn empty_object_decode_value(value: std.json.Value) fails { WireError } {
+    let .Object { keys, .. } = value else {
+        fail wire_err(.Decode, "zero-input interactions require an empty object")
+    }
+    if keys.len() != 0u64 {
+        fail wire_err(.Decode, "zero-input interactions require an empty object")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Declared error `{ code, details }` envelope schema normalization
+// Matches Rust `crates/boundary/src/codec/envelope.rs` & TypeScript error schemas.
+// ---------------------------------------------------------------------------
+
+/// TypeScript/Rust declared-error code token rule: `[A-Za-z][A-Za-z0-9_-]{0,63}`.
+pub fn valid_fault_code(code: str) -> bool {
+    if code.len() == 0u64 || code.len() > 64u64 { return false }
+    let first = code.byte(0u64)
+    if !((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) { return false }
+    for i in 1u64..code.len() {
+        let c = code.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+priv fn envelope_err(msg: str) -> WireError {
+    wire_err(.Schema, "declared error envelope must use `tag: \"code\"` and `details`: ${msg}")
+}
+
+priv fn normalize_envelope_branch(branch: std.json.Value) -> (str, std.json.Value) fails { WireError } {
+    let .Object { keys, values } = branch else {
+        fail envelope_err("each variant must be an object")
+    }
+    let has_closed = false
+    let props_opt: Option<std.json.Value> = .None
+    for i in 0u64..keys.len() {
+        if keys[i] == "additionalProperties" && values[i].as_bool() == .Some(false) {
+            has_closed = true
+        }
+        if keys[i] == "properties" {
+            props_opt = .Some(values[i].clone())
+        }
+    }
+    if !has_closed {
+        fail envelope_err("add `@std.Json(deny_unknown_fields)` to the error enum")
+    }
+    let .Some(props_val) = props_opt else {
+        fail envelope_err("each variant needs `code` and `details` properties")
+    }
+    let .Object { keys: pkeys, values: pvals } = props_val else {
+        fail envelope_err("properties must be an object")
+    }
+
+    let code_token: Option<str> = .None
+    let details_schema: Option<std.json.Value> = .None
+    for i in 0u64..pkeys.len() {
+        if pkeys[i] == "code" {
+            let .Some(cv) = json_object_field(pvals[i], "const") else {
+                fail envelope_err("each variant needs a `code` constant")
+            }
+            let .Some(tok) = cv.as_str() else {
+                fail envelope_err("each variant needs a string `code` constant")
+            }
+            if !valid_fault_code(tok) {
+                fail envelope_err("codes must match [A-Za-z][A-Za-z0-9_-]{0,63}")
+            }
+            code_token = .Some(tok)
+        } else if pkeys[i] == "details" {
+            details_schema = .Some(pvals[i].clone())
+        } else {
+            fail envelope_err("variants may only declare `code` and `details`")
+        }
+    }
+    let .Some(token) = code_token else {
+        fail envelope_err("each variant needs a `code` constant")
+    }
+    let details = match details_schema {
+        .Some(d) => d,
+        .None => {
+            let nb = std.json.object()
+            nb.push("type", std.json.Value.Str { value: "null" })
+            nb.finish()
+        },
+    }
+
+    // Build canonical branch: bare `{ "const": token }` for `code`, required `["code", "details"]`.
+    let code_b = std.json.object()
+    code_b.push("const", std.json.Value.Str { value: token.clone() })
+    let np = std.json.object()
+    np.push("code", code_b.finish())
+    np.push("details", details)
+    let req_items: Vec<std.json.Value> = [
+        std.json.Value.Str { value: "code" },
+        std.json.Value.Str { value: "details" },
+    ]
+    let out = std.json.object()
+    out.push("additionalProperties", std.json.Value.Bool { value: false })
+    out.push("properties", np.finish())
+    out.push("required", std.json.Value.List { items: req_items.items })
+    out.push("type", std.json.Value.Str { value: "object" })
+    (token, out.finish())
+}
+
+/// Normalize an error enum schema (`@std.Json(tag: "code", deny_unknown_fields)`) into
+/// Boundary's canonical `{ code, details }` `errorSchema` (sorting branches by `code` and
+/// unwrapping single-variant `oneOf`), matching Rust & TypeScript byte-for-byte.
+pub fn declared_error_schema_from_envelope(raw: std.json.Value, opts: LowerOptions) -> PortableSchema fails { WireError } {
+    let lowered = try { lower_schema_with(raw, opts)? } catch {
+        e => fail wire_err(.Schema, e.message)
+    }
+    let root = lowered.as_value()
+    let branches: Vec<std.json.Value> = if json_object_field(root, "oneOf") is .Some(ov) {
+        let .List { items } = ov else {
+            fail envelope_err("oneOf must be an array")
+        }
+        let copy = Vec.with_capacity<std.json.Value>(items.len())
+        for i in 0u64..items.len() { copy.push(items[i].clone()) }
+        copy
+    } else if root.is_object() {
+        let single = Vec.new<std.json.Value>()
+        single.push(root)
+        single
+    } else {
+        fail envelope_err("schema must be an object")
+    }
+    if branches.len() == 0u64 {
+        fail envelope_err("error enum must have at least one variant")
+    }
+
+    let keyed = Vec.with_capacity<(str, std.json.Value)>(branches.len())
+    for i in 0u64..branches.len() {
+        keyed.push(normalize_envelope_branch(branches[i])?)
+    }
+    keyed.sort_by_key { pair: (str, std.json.Value) => pair.0.clone() }
+    for i in 1u64..keyed.len() {
+        if keyed[i].0 == keyed[i - 1u64].0 {
+            fail envelope_err("duplicate error code `${keyed[i].0}`")
+        }
+    }
+
+    let schema_val = if keyed.len() == 1u64 {
+        keyed[0].1.clone()
+    } else {
+        let out_branches = Vec.with_capacity<std.json.Value>(keyed.len())
+        for i in 0u64..keyed.len() { out_branches.push(keyed[i].1.clone()) }
+        let b = std.json.object()
+        b.push("oneOf", std.json.Value.List { items: out_branches.items })
+        b.finish()
+    }
+    try { PortableSchema.from_value(schema_val)? } catch {
+        e => fail wire_err(.Schema, e.message)
+    }
+}
+
+/// Compile a `{ code, details }` `errorSchema` directly from a Blood error enum with
+/// `@derive(std.Json, std.JsonSchema)` and `@std.Json(tag: "code", deny_unknown_fields)`.
+pub fn declared_error_schema<E: std.JsonSchema>() -> PortableSchema fails { WireError } {
+    declared_error_schema_from_envelope(E.json_schema(), LowerOptions.strict())?
+}
+
+/// Wrap any details `PortableSchema` in Boundary's generic `{ code, details }` error envelope.
+pub fn wrap_error_details_schema(details: PortableSchema) -> PortableSchema fails { WireError } {
+    let code_b = std.json.object()
+    code_b.push("minLength", std.json.Value.from_u64(1u64))
+    code_b.push("type", std.json.Value.Str { value: "string" })
+    let props = std.json.object()
+    props.push("code", code_b.finish())
+    props.push("details", details.as_value())
+    let req: Vec<std.json.Value> = [
+        std.json.Value.Str { value: "code" },
+        std.json.Value.Str { value: "details" },
+    ]
+    let out = std.json.object()
+    out.push("additionalProperties", std.json.Value.Bool { value: false })
+    out.push("properties", props.finish())
+    out.push("required", std.json.Value.List { items: req.items })
+    out.push("type", std.json.Value.Str { value: "object" })
+    try { PortableSchema.from_value(out.finish())? } catch {
+        e => fail wire_err(.Schema, e.message)
+    }
+}
+
+/// Build a `{ code, details }` JSON value for a declared error.
+pub fn encode_fault_envelope(code: str, details: std.json.Value) -> std.json.Value fails { WireError } {
+    if !valid_fault_code(code) {
+        fail wire_err(.Encode, "invalid fault code `${code}`")
+    }
+    let norm = try { normalize_json_value(details)? } catch {
+        _ => fail wire_err(.Encode, "fault details are not portable JSON")
+    }
+    let b = std.json.object()
+    b.push("code", std.json.Value.Str { value: code.clone() })
+    b.push("details", norm)
+    b.finish()
+}

@@ -203,6 +203,8 @@ fn cases() needs { std.sys.Stdio } fails { std.sys.IoError } {
                         else if s.denied { "denied" }
                         else if s.phase is .Proposed { "proposed" } else { "returned" }
                     let proposed = if s.phase is .Proposed { 1u8 } else { 0u8 }
+                    let actual = try { trial(p, c, m, r)? } catch { _ => fail std.sys.io(.Invalid, "trial failed") }
+                    assert actual.kind == status && actual.applied == s.dispatches && actual.proposed == proposed
                     std.sys.Stdio.write_out("case ${p} ${c} ${m} ${r} ${status} ${s.dispatches} ${proposed}\n")?
                 }
             }

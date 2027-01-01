@@ -296,7 +296,7 @@ function acceptsCombinators(
     }
   }
   if (isObject(wider.not) || isObject(narrower.not)) {
-    if (!jsonEquals(wider.not, narrower.not)) {
+    if (!isObject(wider.not) || !isObject(narrower.not) || !jsonEquals(wider.not, narrower.not)) {
       return incompatible("not schemas are not compatible", `${path}.not`);
     }
   }

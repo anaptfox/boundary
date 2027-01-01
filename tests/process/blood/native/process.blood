@@ -1,0 +1,45 @@
+namespace deploy
+
+// The process boundary carries data only. No TS-created manifest or binding
+// is compiled into this host. The launcher independently selects the actor.
+fn serve(text: str, owner: bool) -> str
+    fails { boundary.IdentityError, boundary.Unrealized, boundary.ProtocolError, std.json.Bad } {
+    let program = release_program()?
+    let handlers = release_handlers()?
+    let installation = boundary.install_interactions<Session>(program, "deploy:process", handlers)?
+    defer installation.close()
+    let projection = release_projection(program)?
+    let binding = boundary.bind_projection<Session>(projection, installation, admit)?
+    defer binding.close()
+    let manifest = binding.manifest().encode()
+    if text == "inspect" { return manifest }
+    let checked = boundary.checked_manifest(manifest)?
+    let invocation = boundary.checked_invocation(checked, text)?
+    let actor = Session { owner, writes: std.cell.Cell.new<u64>(0u64) }
+    let response = binding.invoke(invocation, actor)?
+    std.json.encode(response)
+}
+
+// The second process runs as a Blood caller. It pins its own contract and
+// verifies the actual response against its own original invocation.
+fn caller(text: str) -> str fails { boundary.ProtocolError, boundary.InvalidPins, std.json.Bad, std.NotFound } {
+    let command = std.json.Value.parse(text)?
+    let checked = boundary.checked_manifest(command.get("manifest")?.encode())?
+    let digest = "sha256:d0ea41c66e0191bec200966223c9a3a5a9ef0825d0fb0ce7d607d364815e3da9"
+    let pins = boundary.manifest_pins(checked, "app.promote", "direct", digest, "")?
+    let sent = boundary.invocation(pins, std.json.Value.parse(r#"{"version":"v2"}"#)?)?
+    if command.get_view("response") is .None { return std.json.encode(sent) }
+    let response = boundary.checked_response(checked, sent, command.get("response")?.encode())?
+    response.result.encode()
+}
+
+// Blood 0.0.19, std/sys/stdio_tests.blood:64-83 exercises the byte cap.
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Stdio.read_all_bytes(262144u64)?
+    let text = std.bytes.to_str(bytes.view_of())?
+    let response = try {
+        if std.sys.Env.var("ROLE") == .Some("caller") { caller(text)? }
+        else { serve(text, std.sys.Env.var("ROLE") == .Some("owner"))? }
+    } catch { _ => "rejected" }
+    std.sys.Stdio.write_out(response)?
+}

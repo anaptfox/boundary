@@ -89,6 +89,14 @@ describe("handler-free Plan algebra", () => {
     expect(bindProjection(projection, installed.installation, { admit: () => ({ decision: "allow" }) }).status).toBe("bound");
   });
 
+  it("checks both modes when an alias supports direct calls and requests", () => {
+    const value = plan([step("1", "writer", "data.write"), step("2", "writer", "data.write", "request")]);
+    const manifest = manifestFor(value);
+    for (const interactions of [manifest.interactions, [...manifest.interactions].reverse()]) {
+      expect(preflightPlan(value, { ...manifest, interactions }, program)).toMatchObject({ ready: true, issues: [] });
+    }
+  });
+
   it("preflights every step and reports missing or wrong modes before execution", () => {
     const value = plan([step("1", "reader", "data.read"), step("2", "otherReader", "data.other"), step("3", "writer", "data.write"), step("4", "writer2", "data.write2")]);
     expect(preflightPlan(value, manifestFor(value), program)).toMatchObject({ ready: true, issues: [] });

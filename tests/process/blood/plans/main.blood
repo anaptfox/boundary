@@ -1,0 +1,68 @@
+namespace plans
+
+fn modes(v: std.json.Value) -> Option<boundary.Modes> {
+    if v.len() == 0 { return .None }
+    if v.len() == 2 { return .Some(.Both) }
+    if v.encode().contains("direct") { return .Some(.Direct) }
+    .Some(.Request)
+}
+
+fn report(diff: boundary.AuthorityDiff) -> str {
+    let row = std.json.object()
+    row.push("verdict", .Str { value: diff.verdict.clone() })
+    row.push("callerBreaking", .Bool { value: diff.caller_breaking })
+    row.push("dimensions", diff.dimensions)
+    let reasons = std.buf.new<std.json.Value>()
+    for reason in diff.reasons { reasons.push(.Str { value: reason.clone() }) }
+    row.push("indeterminateReasons", .List { items: reasons })
+    row.finish().encode()
+}
+
+fn run(job: std.json.Value) -> str fails { std.NotFound, boundary.PlanError, boundary.DraftError, boundary.IdentityError } {
+    let op = job.get("op")?.as_str() ?? ""
+    let value = job.get("value")?
+    if op == "draft" {
+        let draft = try { boundary.create_draft(value)? } catch {
+            boundary.DraftError.EmptyGap => { return "empty-gap" },
+            boundary.DraftError.EmptyProposer => { return "empty-proposer" },
+            boundary.DraftError.InvalidCreatedAt => { return "invalid-created-at" },
+            boundary.DraftError.InvalidContract | boundary.DraftError.DigestMismatch => { return "invalid-contract" },
+        }
+        boundary.verify_draft(draft)?
+        return draft.get("draftDigest")?.as_str() ?? ""
+    }
+    if op == "verify" { boundary.verify_draft(value)?; return "valid" }
+    if op == "authority" { return report(boundary.classify_contract_diff(value.get("before")?, value.get("after")?)?) }
+    if op == "modes" { return report(boundary.classify_modes_diff(modes(value.get("before")?), modes(value.get("after")?))) }
+    let .List { items } = job.get("contracts")? else { return "invalid" }
+    let modules = Vec.new<boundary.Program>()
+    for i in 0u64..items.len() {
+        modules.push(boundary.compile_interactions([boundary.Definition { contract: items[i].clone() }])?)
+    }
+    let program = boundary.compose_programs(modules)?
+    if op == "empty" {
+        let surface = boundary.compose_projections([])?
+        return program.digest().concat("/").concat(surface.digest())
+    }
+    if op == "present" {
+        let surface = boundary.project_interactions(program, [boundary.Selection { id: "todos.create", alias: "create", modes: .Both }])?
+        return boundary.present_projection(surface, value)?.encode()
+    }
+    let plan = boundary.create_plan(value)?
+    let checked = boundary.validate_plan(plan.manifest())?
+    let projection = boundary.plan_projection(checked, program)?
+    if !boundary.plan_covered(checked, program, projection) { return "uncovered" }
+    let analysis = boundary.analyze_plan(checked, program)?
+    let reads = std.json.encode(analysis.reads)
+    let changes = std.json.encode(analysis.changes)
+    let waves = std.json.encode(analysis.waves)
+    let digest = checked.digest()
+    "${digest}\n${reads}\n${changes}\n${waves}"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Stdio.read_all_bytes(65536u64)?
+    let text = std.bytes.to_str(bytes.view_of())?
+    let reply = try { run(boundary.parse_identity_json(text)?)? } catch { _ => "invalid" }
+    std.sys.Stdio.write_out(reply)?
+}

@@ -1,0 +1,83 @@
+namespace boundary
+
+/// The host explicitly specifies the interface and allowed footprints. A
+/// component-aware host must extract the complete required import list and
+/// check signatures before startup. This helper accepts names, never bytes.
+pub fn check_guest_imports(iface: str, provided: Vec<str>, required: Vec<str>) -> std.json.Value fails { IdentityError } {
+    if iface.len == 0 || iface.contains("#") || iface.contains("\u{0}") { fail IdentityError.InvalidContract }
+    let names = Vec.new<str>()
+    let seen = Vec.new<str>()
+    for source in provided {
+        if seen.contains(source) { continue }
+        let .Some(name) = wit_identifier(source) else { fail IdentityError.InvalidContract }
+        if names.contains(name) { fail IdentityError.InvalidContract }
+        seen.push(source.clone())
+        names.push(name.clone())
+    }
+    names.sort()
+    // The authority identity uses NUL-separated interface and import names,
+    // distinct from the JSON identity of a program or projection.
+    let bytes = std.bytes.Bytes.with_capacity(128)
+    bytes.push_str("boundary.wasm-authority/v1")
+    bytes.push_byte(0)
+    bytes.push_str(iface)
+    for name in names { bytes.push_byte(0); bytes.push_str(name) }
+    let hex = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    let used = Vec.new<str>()
+    let unmapped = Vec.new<str>()
+    for import_name in required {
+        let parts = import_name.split("#")
+        if parts.len() == 2 && parts[0] == iface && names.contains(parts[1]) {
+            if !used.contains(parts[1]) { used.push(parts[1].clone()) }
+        } else if !unmapped.contains(import_name) { unmapped.push(import_name.clone()) }
+    }
+    let obj = std.json.object()
+    obj.push("authorityDigest", host_str("sha256:${hex}"))
+    if unmapped.len() > 0 {
+        unmapped.sort()
+        obj.push("status", host_str("refused"))
+        obj.push("unmapped", artifact_strings(unmapped))
+        obj.push("provided", artifact_strings(names))
+    } else {
+        used.sort()
+        obj.push("status", host_str("satisfied"))
+        obj.push("used", artifact_strings(used))
+    }
+    obj.finish()
+}
+
+pub const DEFAULT_HOSTCALL_COPY_BYTES: u64 = 134217728;
+
+pub enum GuestReply {
+    Returned { text: str },
+    DeclaredError { text: str },
+    Unknown,
+}
+
+/// One budget per invocation, shared across all its imports. Create a fresh
+/// budget at startup and for every call of a persistent instance.
+pub struct GuestCopyBudget { priv remaining: u64, priv stopped: bool }
+
+pub fn guest_copy_budget(limit: u64) -> GuestCopyBudget {
+    GuestCopyBudget { remaining: limit, stopped: false }
+}
+
+priv fn charge_copy(mut budget: GuestCopyBudget, size: u64) -> bool {
+    if budget.stopped || size > budget.remaining { budget.stopped = true; return false }
+    budget.remaining -= size
+    true
+}
+
+/// Charge request bytes before entering the callback and reply bytes before
+/// returning them. A denied copy cannot establish whether guest effects ran.
+pub fn GuestCopyBudget.invoke(mut budget: GuestCopyBudget, request: str, host: |str| -> GuestReply) -> GuestReply {
+    if !charge_copy(mut budget, request.len) { return .Unknown }
+    let reply = host(request)
+    let size = match reply {
+        .Returned { text } => text.len,
+        .DeclaredError { text } => text.len,
+        .Unknown => { budget.stopped = true; return .Unknown },
+    }
+    if !charge_copy(mut budget, size) { return .Unknown }
+    reply
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "boundary-native-benchmark",
+    entry: "measure.main",
+    caps: [.Stdio],
+    deps: [Dep { name: "boundary", source: .Path { path: "../blood" } }],
+}

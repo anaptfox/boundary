@@ -24,7 +24,7 @@ export function preflightPlan(
       issue("alias-mismatch", `alias ${step.alias} is bound to a different interaction`);
       continue;
     }
-    if (exact.mode !== step.mode) issue("mode-not-bound", `mode ${step.mode} is not bound for alias ${step.alias}`);
+    if (!sameAlias.some(entry => entry.interactionId === step.interactionId && entry.mode === step.mode)) issue("mode-not-bound", `mode ${step.mode} is not bound for alias ${step.alias}`);
     if (expectedProgram) {
       const expected = expectedProgram.interactions.find((entry) => entry.contract.id === step.interactionId)?.contract;
       const actual = manifest.actualProgram.interactions.find((entry) => entry.contract.id === exact.interactionId)?.contract;

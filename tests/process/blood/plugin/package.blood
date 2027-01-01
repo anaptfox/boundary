@@ -1,0 +1,6 @@
+Package {
+    name: "plugin",
+    entry: "plugin.main",
+    caps: [.Stdio],
+    deps: [Dep { name: "boundary", source: .Path { path: "../boundary" } }],
+}

@@ -11,7 +11,9 @@ export function stageProgram(root: string, kind: "caller" | "host") {
   const program = join(root, kind);
   mkdirSync(library);
   mkdirSync(program);
-  for (const name of readdirSync(source)) {
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const name = entry.name;
     if (name.endsWith(".blood") && !name.endsWith("_tests.blood")) {
       copyFileSync(join(source, name), join(library, name));
     }

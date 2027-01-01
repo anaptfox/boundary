@@ -1,0 +1,175 @@
+namespace boundary
+
+/// An owned, validated v1 description. No handlers or admission authority.
+pub struct CheckedManifest {
+    priv source: std.json.Value,
+    priv modes: Vec<CheckedMode>,
+}
+
+struct CheckedMode {
+    pins: Pins, zero: bool, expected: std.json.Value, actual: std.json.Value,
+    preview: std.json.Value, control: str,
+}
+
+fn manifest_hash(domain: str, value: std.json.Value) -> str fails { ProtocolError } {
+    try { artifact_digest(domain, value)? } catch { _ => fail ProtocolError.InvalidManifest }
+}
+
+fn pinned_program(program: std.json.Value, digest: str) -> Vec<std.json.Value> fails { ProtocolError } {
+    if !wire_shape(program, ["version", "programDigest", "interactions"], []) ||
+        wire_value(program, "version").as_u64() != .Some(1) || wire_text(program, "programDigest") != digest {
+        fail ProtocolError.InvalidProgram
+    }
+    let rows = wire_value(program, "interactions")
+    let .List { items } = rows else { fail ProtocolError.InvalidProgram }
+    let contracts = Vec.new<std.json.Value>()
+    let last: str = ""
+    for i in 0u64..items.len() {
+        let row = items[i].clone()
+        let contract = wire_value(row, "contract")
+        let id = wire_text(contract, "id")
+        if !wire_shape(row, ["version", "contract", "contractDigest", "docs", "annotations"], []) ||
+           wire_value(row, "version").as_u64() != .Some(1) || !wire_value(row, "docs").is_object() ||
+           !wire_value(row, "annotations").is_object() || id <= last || !valid_contract(contract) {
+            fail ProtocolError.InvalidProgram
+        }
+        let hash = try { contract_digest(contract)? } catch { _ => fail ProtocolError.InvalidProgram }
+        if hash != wire_text(row, "contractDigest") { fail ProtocolError.InvalidProgram }
+        contracts.push(contract.clone())
+        last = id.clone()
+    }
+    let identity = try { program_identity(contracts)? } catch { _ => fail ProtocolError.InvalidProgram }
+    if identity.program_digest != digest { fail ProtocolError.InvalidProgram }
+    contracts
+}
+
+fn manifest_catalog(catalog: std.json.Value, digest: str, contracts: Vec<std.json.Value>, count: u64)
+    -> Vec<std.json.Value> fails { ProtocolError } {
+    if !wire_shape(catalog, ["version", "programDigest", "interactions"], []) ||
+       wire_value(catalog, "version").as_u64() != .Some(1) || wire_text(catalog, "programDigest") != digest {
+        fail ProtocolError.InvalidCatalog
+    }
+    let rows = wire_value(catalog, "interactions")
+    let .List { items } = rows else { fail ProtocolError.InvalidCatalog }
+    if items.len() != contracts.len() { fail ProtocolError.InvalidCatalog }
+    let ids = Vec.new<str>()
+    let entries = Vec.new<std.json.Value>()
+    for i in 0u64..items.len() {
+        let row = items[i].clone()
+        if !wire_shape(row, ["interactionId"], ["direct", "request"]) || row.len() < 2 ||
+           wire_text(row, "interactionId") != wire_text(contracts[i], "id") { fail ProtocolError.InvalidCatalog }
+        for mode in ["direct", "request"] {
+            if !wire_has(row, mode) { continue }
+            let detail = wire_value(row, mode)
+            let rid = wire_text(detail, "realizationId")
+            if !valid_opaque_id(rid) || ids.contains(rid) { fail ProtocolError.InvalidCatalog }
+            if mode == "direct" && !wire_shape(detail, ["realizationId"], []) { fail ProtocolError.InvalidCatalog }
+            if mode == "request" && (!wire_shape(detail, ["realizationId", "controlDigest", "previewSchema"], []) ||
+               !valid_digest(wire_text(detail, "controlDigest")) || !valid_schema(wire_value(detail, "previewSchema"))) {
+                fail ProtocolError.InvalidCatalog
+            }
+            ids.push(rid.clone())
+        }
+        entries.push(row.clone())
+    }
+    if ids.len() != count { fail ProtocolError.InvalidCatalog }
+    entries
+}
+
+fn checked_mode(root: std.json.Value, row: std.json.Value, expected: std.json.Value,
+    actual: std.json.Value, catalog: std.json.Value) -> CheckedMode fails { ProtocolError } {
+    let mode = wire_text(row, "mode")
+    let selected = wire_value(catalog, mode)
+    let request = wire_value(row, "request")
+    let pins = Pins {
+        version: 1, binding_digest: wire_text(root, "bindingDigest"), installation_id: wire_text(root, "installationId"),
+        interaction_id: wire_text(row, "interactionId"), mode: mode.clone(), realization_id: wire_text(row, "realizationId"),
+        expected_contract_digest: wire_text(row, "expectedContractDigest"), actual_contract_digest: wire_text(row, "actualContractDigest"),
+    }
+    let arity = wire_value(row, "inputArity").as_u64()
+    if !wire_shape(row, ["alias", "interactionId", "expectedContractDigest", "actualContractDigest", "inputArity", "mode", "realizationId"], ["request"]) ||
+       !valid_pins(pins) || (arity != .Some(0) && arity != .Some(1)) ||
+       pins.realization_id != wire_text(selected, "realizationId") || (mode == "request") != wire_has(row, "request") ||
+       pins.expected_contract_digest != manifest_hash("boundary.interaction-contract/v1", expected)? ||
+       pins.actual_contract_digest != manifest_hash("boundary.interaction-contract/v1", actual)? ||
+       !compatible_contract(expected, actual) { fail ProtocolError.InvalidManifest }
+    if mode == "request" && !json_equal(request, wire_without(selected, "realizationId")) {
+        fail ProtocolError.InvalidCatalog
+    }
+    CheckedMode { pins: move pins, zero: arity == .Some(0), expected: expected.clone(), actual: actual.clone(),
+        control: wire_text(request, "controlDigest"), preview: wire_value(request, "previewSchema") }
+}
+
+pub fn checked_manifest(text: str) -> CheckedManifest fails { ProtocolError } {
+    let root = checked_payload(text, default_limits())?
+    if !wire_shape(root, ["version", "bindingDigest", "projectionDigest", "installationId", "installationDigest",
+        "expectedProgramDigest", "actualProgramDigest", "expectedProgram", "actualProgram", "actualCatalog", "interactions"], []) ||
+        wire_value(root, "version").as_u64() != .Some(1) || !valid_opaque_id(wire_text(root, "installationId")) ||
+        !valid_digest(wire_text(root, "installationDigest")) ||
+        manifest_hash("boundary.projection-binding/v1", wire_without(root, "bindingDigest"))? != wire_text(root, "bindingDigest") {
+        fail ProtocolError.InvalidManifest
+    }
+    let ed = wire_text(root, "expectedProgramDigest")
+    let ad = wire_text(root, "actualProgramDigest")
+    let expected = pinned_program(wire_value(root, "expectedProgram"), ed)?
+    let actual = pinned_program(wire_value(root, "actualProgram"), ad)?
+    let rows = wire_value(root, "interactions")
+    let .List { items } = rows else { fail ProtocolError.InvalidManifest }
+    let catalog = manifest_catalog(wire_value(root, "actualCatalog"), ad, actual, items.len())?
+    if expected.len() != actual.len() { fail ProtocolError.InvalidProgram }
+    let modes = Vec.new<CheckedMode>()
+    let definitions = Vec.new<Definition>()
+    let selections = Vec.new<Selection>()
+    let previous: str = ""
+    for i in 0u64..items.len() {
+        let row = items[i].clone()
+        let alias = wire_text(row, "alias")
+        let id = wire_text(row, "interactionId")
+        let mode = wire_text(row, "mode")
+        let both = alias == previous
+        if alias == "" || alias < previous ||
+            (both && (mode != "request" || wire_text(items[i - 1u64], "mode") != "direct" ||
+            wire_text(items[i - 1u64], "interactionId") != id ||
+            wire_value(items[i - 1u64], "inputArity").as_u64() != wire_value(row, "inputArity").as_u64())) {
+            fail ProtocolError.InvalidProjection
+        }
+        let index = 0u64
+        while index < actual.len() && wire_text(actual[index], "id") != id { index += 1 }
+        if index == actual.len() || wire_text(expected[index], "id") != id { fail ProtocolError.InvalidProjection }
+        let entry = checked_mode(root, row, expected[index], actual[index], catalog[index])?
+        if !both {
+            let dual = i + 1u64 < items.len() && wire_text(items[i + 1u64], "alias") == alias
+            definitions.push(Definition { contract: expected[index].clone(), arity: if entry.zero { 0u64 } else { 1u64 } })
+            selections.push(Selection { alias: alias.clone(), id: id.clone(), modes:
+                if dual { Modes.Both } else if mode == "direct" { Modes.Direct } else { Modes.Request } })
+        }
+        previous = alias.clone()
+        modes.push(move entry)
+    }
+    let projection = try { project_interactions(compile_interactions(definitions)?, selections)? }
+        catch { _ => fail ProtocolError.InvalidProjection }
+    if definitions.len() != expected.len() || projection.digest() != wire_text(root, "projectionDigest") {
+        fail ProtocolError.InvalidProjection
+    }
+    CheckedManifest { source: move root, modes: move modes }
+}
+
+fn mode_index(manifest: CheckedManifest, id: str, mode: str) -> u64 fails { ProtocolError } {
+    let found = false
+    for i in 0u64..manifest.modes.len() {
+        if manifest.modes[i].pins.interaction_id != id { continue }
+        found = true
+        if manifest.modes[i].pins.mode == mode { return i }
+    }
+    if found { fail ProtocolError.ModeNotExposed }
+    fail ProtocolError.InteractionNotExposed
+}
+
+/// Anchor both the expected contract and request control in the caller.
+pub fn manifest_pins(manifest: CheckedManifest, id: str, mode: str, expected_digest: str, control: str)
+    -> Pins fails { ProtocolError } {
+    let i = mode_index(manifest, id, mode)?
+    if manifest.modes[i].pins.expected_contract_digest != expected_digest { fail ProtocolError.StaleContract }
+    if manifest.modes[i].control != control { fail ProtocolError.StaleRealization }
+    manifest.modes[i].pins.clone()
+}

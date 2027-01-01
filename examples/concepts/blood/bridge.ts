@@ -54,7 +54,7 @@ export async function callBlood(
 ): Promise<HandoffOutcome> {
   const manifest = validateProjectionBindingManifest(target.manifest);
   const child = spawn(binary, [], {
-    cwd: dirname(binary), env: { HOME: dirname(binary) }, timeout: 10_000,
+    cwd: dirname(binary), env: { NODE_ENV: "test", HOME: dirname(binary) }, timeout: 10_000,
     stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = once(child, "close");
@@ -78,11 +78,7 @@ export async function callBlood(
         const entry = manifest.interactions.find(item => item.interactionId === method);
         assert(entry, "caller asked for an unselected action");
         expected = await createHandoffInvocation(manifest, method, entry.mode, input);
-        const { bindingDigest, installationId, realizationId, actualContractDigest } = expected;
-        write({
-          control: entry.request?.controlDigest ?? "",
-          bindingDigest, installationId, realizationId, actualContractDigest,
-        });
+        write(manifest);
         phase = "identity";
       } else if (!sent) {
         sent = validateHandoffInvocation(JSON.parse(line));

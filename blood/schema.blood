@@ -1,0 +1,107 @@
+namespace boundary
+
+// Always validate the complete tree before a lookup, equality or short circuit.
+// Null and absent are distinct for const and required properties.
+fn schema_member(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { std.NotFound {} => .Null }
+}
+
+fn schema_text(v: std.json.Value, key: str) -> str {
+    schema_member(v, key).as_str() ?? ""
+}
+
+fn schema_has(v: std.json.Value, key: str) -> bool {
+    v.get_view(key) is .Some(_)
+}
+
+fn schema_names(v: std.json.Value) -> Vec<str> {
+    let names = Vec.new<str>()
+    if v is .List { items } {
+        for i in 0u64..items.len() { names.push(items[i].as_str() ?? "") }
+    }
+    names
+}
+
+fn portable_json(v: std.json.Value) -> bool {
+    (try canonical_json(v)).ok() is .Some(_)
+}
+
+fn json_equal(a: std.json.Value, b: std.json.Value) -> bool {
+    let .Some(left) = (try canonical_json(a)).ok() else { return false }
+    (try canonical_json(b)).ok() == .Some(left)
+}
+
+fn distinct_values(v: std.json.Value) -> bool {
+    let .List { items } = v else { return false }
+    let seen = Vec.new<str>()
+    for i in 0u64..items.len() {
+        let .Some(key) = (try canonical_json(items[i])).ok() else { return false }
+        seen.push(key)
+    }
+    seen.sort()
+    for i in 0u64..seen.len() {
+        if i > 0 && seen[i] == seen[i - 1u64] { return false }
+    }
+    true
+}
+
+fn schema_bound(s: std.json.Value, key: str) -> Option<f64> {
+    schema_member(s, key).as_f64()
+}
+
+fn schema_tree(s: std.json.Value) -> bool {
+    let .Object { keys, values } = s else { return false }
+    for i in 0u64..keys.len() {
+        let key = keys[i]
+        let v = values[i]
+        match key {
+            "type" => {
+                let types: Vec<str> = ["string", "number", "integer", "object", "array", "null", "boolean"]
+                if !types.contains(v.as_str() ?? "") { return false }
+            },
+            "const" => {},
+            "enum" => { if v.len() == 0 || !distinct_values(v) { return false } },
+            "required" => {
+                let .List { items } = v else { return false }
+                if !distinct_values(v) { return false }
+                for j in 0u64..items.len() { if !items[j].is_str() { return false } }
+            },
+            "properties" => {
+                let .Object { values: props, .. } = v else { return false }
+                for j in 0u64..props.len() { if !schema_tree(props[j]) { return false } }
+            },
+            "oneOf" | "anyOf" | "allOf" | "prefixItems" => {
+                let .List { items } = v else { return false }
+                if items.len() == 0 { return false }
+                for j in 0u64..items.len() { if !schema_tree(items[j]) { return false } }
+            },
+            "items" => { if v.as_bool() != .Some(false) && !schema_tree(v) { return false } },
+            "additionalProperties" => { if !v.is_bool() && !schema_tree(v) { return false } },
+            "not" | "propertyNames" => { if !schema_tree(v) { return false } },
+            "uniqueItems" => { if !v.is_bool() { return false } },
+            "pattern" => { if !v.is_str() || !schema_pattern(schema_text(s, key), "", true) { return false } },
+            "minItems" | "maxItems" | "minLength" | "maxLength" => {
+                let .Some(n) = v.as_f64() else { return false }
+                if n < 0.0 || n != std.f64.floor(n) { return false }
+            },
+            "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => {
+                if !v.is_number() { return false }
+            },
+            _ => { return false },
+        }
+    }
+    if schema_bound(s, "minLength") is .Some(lo) && schema_bound(s, "maxLength") is .Some(hi) && hi < lo { return false }
+    if schema_bound(s, "minItems") is .Some(lo) && schema_bound(s, "maxItems") is .Some(hi) && hi < lo { return false }
+    true
+}
+
+/// Check the portable keyword vocabulary and every nested schema. Unsupported
+/// pattern syntax is rejected even in a branch that could never match.
+pub fn valid_schema(schema: std.json.Value) -> bool {
+    portable_json(schema) && schema_tree(schema)
+}
+
+/// Check both JSON trees before testing a value against the portable schema.
+pub fn accepts_value(schema: std.json.Value, value: std.json.Value) -> bool {
+    valid_schema(schema) && portable_json(value) && schema_matches(schema, value)
+}

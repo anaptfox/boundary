@@ -1,0 +1,161 @@
+namespace boundary
+
+pub struct Selection {
+    pub alias: str,
+    pub id: str,
+    pub modes: Modes,
+}
+
+struct Selected {
+    alias: str,
+    op: Operation,
+    modes: Modes,
+}
+
+pub struct Projection {
+    priv program: Program,
+    priv selected: Vec<Selected>,
+    priv digest: str,
+}
+
+pub fn Projection.digest(p: Projection) -> str { p.digest.clone() }
+
+fn Mode.label(m: Mode) -> str { if m == .Direct { "direct" } else { "request" } }
+fn Modes.includes(ms: Modes, m: Mode) -> bool {
+    ms == .Both || (ms == .Direct && m == .Direct) || (ms == .Request && m == .Request)
+}
+
+priv fn valid_alias(alias: str) -> bool {
+    if alias.len == 0 { return false }
+    for i in 0u64..alias.len {
+        let c = alias.byte(i)
+        if c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { continue }
+        if i == 0 || c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+pub fn project_interactions(program: Program, selections: Vec<Selection>) -> Projection fails { IdentityError } {
+    let subset = Vec.new<Definition>()
+    let selected = Vec.new<Selected>()
+    for s in selections {
+        if !valid_alias(s.alias) { fail IdentityError.InvalidContract }
+        let .Some(op) = program.find_operation(s.id) else { fail IdentityError.InvalidContract }
+        for prev in selected {
+            if prev.alias == s.alias || prev.op.id == s.id { fail IdentityError.DuplicateInteraction }
+        }
+        subset.push(Definition { contract: op.contract.clone(), arity: op.arity })
+        selected.push(Selected { alias: s.alias.clone(), op, modes: s.modes })
+    }
+    selected.sort_by_key(|s: Selected| -> str { s.alias.clone() })
+    let expected = compile_interactions(subset)?
+    let items = std.buf.new<std.json.Value>()
+    for s in selected {
+        let row = std.json.object()
+        row.push("alias", host_str(s.alias))
+        row.push("interaction", host_str(s.op.id))
+        row.push("contract", host_str(s.op.digest))
+        row.push("arity", host_str(if s.op.arity == 0 { "zero" } else { "one" }))
+        row.push("modes", host_str(match s.modes {
+            .Both => "direct-and-request", .Direct => "direct", .Request => "request",
+        }))
+        items.push(row.finish())
+    }
+    let o = std.json.object()
+    o.push("program", host_str(expected.digest))
+    o.push("interactions", .List { items })
+    let digest = artifact_digest("boundary.projection/v1", o.finish())?
+    Projection { program: expected, selected, digest }
+}
+
+pub fn Projection.manifest(p: Projection) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for s in p.selected {
+        let row = std.json.object()
+        row.push("alias", host_str(s.alias))
+        row.push("interactionId", host_str(s.op.id))
+        row.push("expectedContractDigest", host_str(s.op.digest))
+        row.push("inputArity", host_num(s.op.arity))
+        let modes = std.buf.new<std.json.Value>()
+        for mode in [Mode.Direct, Mode.Request] {
+            if s.modes.includes(mode) { modes.push(host_str(mode.label())) }
+        }
+        row.push("modes", .List { items: modes })
+        items.push(row.finish())
+    }
+    let o = std.json.object()
+    o.push("version", host_num(1))
+    o.push("program", p.program.manifest())
+    o.push("interactions", .List { items })
+    o.push("projectionDigest", host_str(p.digest))
+    o.finish()
+}
+
+priv fn Selected.selection(s: Selected, modes: Modes) -> Selection {
+    Selection { alias: s.alias.clone(), id: s.op.id.clone(), modes }
+}
+
+fn Projection.named(p: Projection, alias: str) -> Option<Selected> {
+    for s in p.selected { if s.alias == alias { return .Some(s.clone()) } }
+    .None
+}
+
+priv fn filter_projection(p: Projection, keys: Vec<str>, keep: bool) -> Projection fails { IdentityError } {
+    let aliases = Vec.new<str>()
+    for key in keys {
+        let alias = if p.named(key) is .Some(_) { key.clone() } else {
+            for s in p.selected { if s.op.id == key { break s.alias.clone() } } else { "" }
+        }
+        if alias == "" || aliases.contains(alias) { fail IdentityError.InvalidContract }
+        aliases.push(alias)
+    }
+    let selections = Vec.new<Selection>()
+    for s in p.selected {
+        if aliases.contains(s.alias) == keep { selections.push(s.selection(s.modes)) }
+    }
+    project_interactions(p.program, selections)?
+}
+
+pub fn Projection.pick(p: Projection, keys: Vec<str>) -> Projection fails { IdentityError } {
+    filter_projection(p, keys, true)?
+}
+
+pub fn Projection.omit(p: Projection, keys: Vec<str>) -> Projection fails { IdentityError } {
+    filter_projection(p, keys, false)?
+}
+
+priv fn combine_projections(a: Projection, b: Projection, union: bool) -> Projection fails { IdentityError } {
+    let definitions = Vec.new<Definition>()
+    let selections = Vec.new<Selection>()
+    for s in a.selected {
+        let modes = s.modes
+        if b.named(s.alias) is .Some(other) {
+            if s.op.digest != other.op.digest || s.op.id != other.op.id || s.op.arity != other.op.arity {
+                fail IdentityError.InvalidContract
+            }
+            if modes != other.modes {
+                if union { modes = .Both }
+                else if modes == .Both { modes = other.modes }
+                else if other.modes != .Both { continue }
+            }
+        } else if !union { continue }
+        definitions.push(Definition { contract: s.op.contract.clone(), arity: s.op.arity })
+        selections.push(s.selection(modes))
+    }
+    if union {
+        for s in b.selected {
+            if a.named(s.alias) is .Some(_) { continue }
+            definitions.push(Definition { contract: s.op.contract.clone(), arity: s.op.arity })
+            selections.push(s.selection(s.modes))
+        }
+    }
+    project_interactions(compile_interactions(definitions)?, selections)?
+}
+
+pub fn Projection.union(a: Projection, b: Projection) -> Projection fails { IdentityError } {
+    combine_projections(a, b, true)?
+}
+
+pub fn Projection.intersect(a: Projection, b: Projection) -> Projection fails { IdentityError } {
+    combine_projections(a, b, false)?
+}

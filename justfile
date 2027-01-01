@@ -382,13 +382,42 @@ example-blood-interop:
 
 # Native Blood tests, callers against TypeScript and Rust, and a native Blood host
 test-blood: blood-check example-blood example-blood-interop
-    cargo build --locked -p boundary --example cross_language_todo --features derive --target-dir target
+    cargo build --locked -p boundary --example cross_language_todo --example blood_caller --example todo_caller --features derive --target-dir target
     BOUNDARY_CROSS_LANGUAGE_TODO_HOST="$PWD/target/debug/examples/cross_language_todo" sh scripts/check/blood.sh node --import tsx tests/process/blood/caller/run.ts
     sh scripts/check/blood.sh node --import tsx tests/process/blood/host/run.ts
+    sh scripts/check/blood.sh node --import tsx tests/process/blood/native/run.ts
+    sh scripts/check/blood.sh sh tests/process/blood/protocol/run.sh
+    sh scripts/check/blood.sh sh tests/process/blood/mcp/run.sh
+    sh scripts/check/blood.sh sh tests/process/blood/http-native/run.sh
+    sh scripts/check/blood.sh sh tests/process/blood/bus/run.sh
+    sh scripts/check/blood.sh node tests/process/blood/control/run.mjs
+    sh scripts/check/blood.sh node tests/process/blood/evidence/run.mjs
+
+# Assemble the standalone Blood workspace package with its license and notice
+pack-blood:
+    sh scripts/build/blood.sh
+
+# Compile the packed SDK into an import-free Wasm guest and check reviewed contracts
+test-blood-wasm:
+    sh scripts/check/blood.sh sh tests/process/blood/wasm/run.sh
+
+# Time TypeScript, native Blood and Blood Wasm on the same contracts
+bench-blood:
+    sh scripts/check/blood.sh sh tests/process/blood/wasm/run.sh --bench
+
+# All Blood proofs including pinned-source model replay and Wasm
+blood-ci: test-blood test-blood-conformance test-blood-wasm test-blood-typed
+
+# Check derived wire codecs and the packed Living Sand consumer on Blood 0.0.28
+test-blood-typed:
+    cargo build --locked -p boundary --example blood_manifests --target-dir target
+    node --import tsx tests/process/blood/sdk-parity/run.ts target/debug/examples/blood_manifests
 
 # Additional reviewed vectors and finite model (also needs BLOOD_SOURCE)
 test-blood-conformance:
     sh scripts/check/blood.sh --source sh tests/process/blood/core/run.sh
+    sh scripts/check/blood.sh sh tests/process/blood/plans/run.sh
+    sh scripts/check/blood.sh sh tests/process/blood/plugin/run.sh
     sh scripts/check/blood.sh --source sh tests/process/blood/verify/run.sh
 
 # Compare two just bench JSON reports. Defaults: baseline.json vs current.json

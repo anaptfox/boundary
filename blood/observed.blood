@@ -1,0 +1,141 @@
+namespace boundary
+
+/// A host supplies one immutable, already acquired snapshot per call.
+/// Resolve point selectors to {kind:"absent"} or {kind:"present",value}.
+/// For queries return the complete ordered page. None denotes a failed
+/// observation, never a missing point. The resolver must be deterministic.
+pub struct ReadSnapshot {
+    pub source: std.json.Value,
+    pub resolve: fn(std.json.Value, ReadKind, std.json.Value) -> Option<std.json.Value>,
+}
+
+@derive(std.Eq, Copy)
+pub enum ReadKind { Point, Query }
+
+pub struct ReadIdentity {
+    pub pins: Pins,
+    pub installation_digest: str,
+    pub visibility: std.json.Value,
+    pub input: std.json.Value,
+}
+
+priv struct Dependency { kind: ReadKind, selector: std.json.Value, token: str }
+priv struct RetainedRead { key: str, dependencies: Vec<Dependency>, output: std.json.Value }
+
+pub struct ObservedReads {
+    priv entries: Vec<RetainedRead>,
+    priv capacity: u64,
+    priv revoked: bool,
+}
+
+pub struct ReadView {
+    priv snapshot: ReadSnapshot,
+    priv dependencies: Vec<Dependency>,
+    priv failed: bool,
+}
+
+pub struct ObservedResult {
+    pub output: std.json.Value,
+    pub reused: bool,
+    pub reason: str,
+}
+
+@derive(std.Eq, Copy)
+pub enum ReadError { Denied, InvalidIdentity, Revoked, EvaluationFailed, InvalidOutput }
+
+/// Default retention is off. Pass Some(128) for the standard validated cache.
+pub fn observed_reads(capacity: Option<u64>) -> ObservedReads {
+    ObservedReads { entries: [], capacity: capacity ?? 0u64, revoked: false }
+}
+
+pub fn validated_reads() -> ObservedReads { observed_reads(.Some(128)) }
+
+pub fn ObservedReads.revoke(mut cache: ObservedReads) {
+    cache.entries = []
+    cache.revoked = true
+}
+
+pub fn ObservedReads.retained(cache: ObservedReads) -> u64 { cache.entries.len() }
+
+/// A point's presence is independent of its value, including JSON null.
+pub fn observed_point(snapshot: std.json.Value, key: str) -> Option<std.json.Value> {
+    if !snapshot.is_object() { return .None }
+    let o = std.json.object()
+    if (try snapshot.get(key)).ok() is .Some(v) {
+        o.push("kind", .Str("present"))
+        o.push("value", v)
+    } else { o.push("kind", .Str("absent")) }
+    .Some(o.finish())
+}
+
+priv fn ReadSnapshot.lookup(snapshot: ReadSnapshot, kind: ReadKind, selector: std.json.Value) -> Option<std.json.Value> {
+    let resolve = snapshot.resolve
+    let .Some(result) = resolve(snapshot.source, kind, selector) else { return .None }
+    if kind == .Point {
+        if wire_text(result, "kind") == "absent" {
+            if !wire_shape(result, ["kind"], []) { return .None }
+        } else if wire_text(result, "kind") != "present" || !wire_shape(result, ["kind", "value"], []) { return .None }
+    }
+    .Some(result.clone())
+}
+
+pub fn ReadView.observe(mut view: ReadView, kind: ReadKind, selector: std.json.Value) -> Option<std.json.Value> {
+    let .Some(value) = view.snapshot.lookup(kind, selector) else { view.failed = true; return .None }
+    let .Some(token) = (try canonical_json(value)).ok() else { view.failed = true; return .None }
+    view.dependencies.push(Dependency { kind, selector: selector.clone(), token: token.clone() })
+    .Some(value.clone())
+}
+
+priv fn RetainedRead.validate(entry: RetainedRead, snapshot: ReadSnapshot) -> str {
+    for d in entry.dependencies {
+        let .Some(current) = snapshot.lookup(d.kind, d.selector) else { return "unavailable" }
+        let .Some(token) = (try canonical_json(current)).ok() else { return "unavailable" }
+        if token != d.token { return "changed" }
+    }
+    "matching"
+}
+
+priv fn ReadIdentity.key(id: ReadIdentity) -> str fails { ReadError } {
+    if !valid_pins(id.pins) || id.pins.mode != "direct" || !valid_digest(id.installation_digest) { fail ReadError.InvalidIdentity }
+    let input = try { canonical_json(id.input)? } catch { _ => fail ReadError.InvalidIdentity }
+    let scope = try { canonical_json(id.visibility)? } catch { _ => fail ReadError.InvalidIdentity }
+    let fields: Vec<str> = [id.pins.binding_digest.clone(), id.pins.interaction_id.clone(), id.pins.installation_id.clone(),
+        id.installation_digest.clone(), id.pins.realization_id.clone(), id.pins.expected_contract_digest.clone(),
+        id.pins.actual_contract_digest.clone(), input, scope]
+    std.json.encode(fields)
+}
+
+/// Use only for a read-only interaction inside fresh Binding admission.
+/// This synchronous view cannot outlive the callback. Do not perform any
+/// unobserved reads in evaluate. Revoke this cache with its Installation.
+pub fn ObservedReads.read(mut cache: ObservedReads, id: ReadIdentity, move snapshot: ReadSnapshot,
+    authorize: || -> bool, evaluate: |mut ReadView| -> Option<std.json.Value>,
+    validate_output: |std.json.Value| -> bool) -> ObservedResult fails { ReadError } {
+    if cache.revoked { fail ReadError.Revoked }
+    if !authorize() { fail ReadError.Denied }
+    let key = id.key()?
+    let reason = if cache.capacity == 0 { "disabled" } else { "miss" }
+    for i in 0u64..cache.entries.len() {
+        if cache.entries[i].key != key { continue }
+        reason = cache.entries[i].validate(snapshot)
+        if reason == "matching" {
+            if validate_output(cache.entries[i].output) {
+                return ObservedResult { output: cache.entries[i].output.clone(), reused: true, reason }
+            }
+            reason = "invalid-output"
+        }
+        let _ = try { cache.entries.remove(i)? } catch { _ => fail ReadError.EvaluationFailed }
+        break
+    }
+    let view = ReadView { snapshot: move snapshot, dependencies: [], failed: false }
+    let .Some(output) = evaluate(mut view) else { fail ReadError.EvaluationFailed }
+    if !validate_output(output) || (try canonical_json(output)).ok() is .None { fail ReadError.InvalidOutput }
+    if cache.capacity > 0 && !view.failed {
+        if cache.entries.len() >= cache.capacity {
+            let _ = try { cache.entries.remove(0)? } catch { _ => fail ReadError.EvaluationFailed }
+        }
+        let ReadView { dependencies, .. } = move view
+        cache.entries.push(RetainedRead { key, dependencies: move dependencies, output: output.clone() })
+    }
+    ObservedResult { output: output.clone(), reused: false, reason }
+}

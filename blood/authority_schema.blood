@@ -1,0 +1,94 @@
+namespace boundary
+
+@derive(Copy)
+priv struct Bound { value: f64, exclusive: bool }
+
+priv fn bound(s: std.json.Value, key: str, exclusive: str, lower: bool) -> Option<Bound> {
+    let simple = schema_bound(s, key)
+    if exclusive != "" && schema_bound(s, exclusive) is .Some(x) {
+        let value = simple ?? x
+        if (lower && x >= value) || (!lower && x <= value) { return .Some(Bound { value: x, exclusive: true }) }
+    }
+    if simple is .Some(x) { return .Some(Bound { value: x, exclusive: false }) }
+    if lower && exclusive == "" { return .Some(Bound { value: 0.0, exclusive: false }) }
+    .None
+}
+
+priv fn tighter(a: std.json.Value, b: std.json.Value, key: str, exclusive: str, lower: bool) -> i64 {
+    let old = bound(a, key, exclusive, lower)
+    let next = bound(b, key, exclusive, lower)
+    if old is .Some(x) && next is .Some(y) {
+        if x.value != y.value { return if (y.value > x.value) == lower { 1 } else { -1 } }
+        if x.exclusive == y.exclusive { return 0 }
+        return if y.exclusive { 1 } else { -1 }
+    }
+    if old is .Some(_) { return -1 }
+    if next is .Some(_) { return 1 }
+    0
+}
+
+priv fn shifted(a: std.json.Value, b: std.json.Value) -> bool {
+    tighter(a, b, "minimum", "exclusiveMinimum", true) * tighter(a, b, "maximum", "exclusiveMaximum", false) < 0 ||
+    tighter(a, b, "minLength", "", true) * tighter(a, b, "maxLength", "", false) < 0 ||
+    tighter(a, b, "minItems", "", true) * tighter(a, b, "maxItems", "", false) < 0
+}
+
+priv fn inspect_children(a: std.json.Value, b: std.json.Value, input: bool, mut reasons: Vec<str>) -> bool {
+    if !a.is_object() || !b.is_object() || json_equal(a, b) { return false }
+    if covers_schema(a, b) { return false }
+    if covers_schema(b, a) { return true }
+    if wire_has(a, "pattern") && wire_has(b, "pattern") && wire_text(a, "pattern") != wire_text(b, "pattern") {
+        authority_reason(mut reasons, "pattern-changed")
+    }
+    if !json_equal(wire_value(a, "not"), wire_value(b, "not")) { authority_reason(mut reasons, "not-schema-changed") }
+    if shifted(a, b) { authority_reason(mut reasons, "range-shifted") }
+    for key in ["anyOf", "oneOf", "allOf"] {
+        if !json_equal(wire_value(a, key), wire_value(b, key)) { authority_reason(mut reasons, "combinator-changed") }
+    }
+    let pa = wire_value(a, "properties")
+    let pb = wire_value(b, "properties")
+    let closed = wire_value(a, "additionalProperties").as_bool() == .Some(false)
+    let open = wire_value(b, "additionalProperties").as_bool() != .Some(false)
+    let expanded = closed && open
+    if input {
+        let required = schema_names(wire_value(b, "required"))
+        for name in schema_names(wire_value(a, "required")) {
+            if !required.contains(name) && (open || wire_has(pb, name)) { expanded = true }
+        }
+    } else if closed && pb is .Object { keys, .. } {
+        for i in 0u64..keys.len() { if !wire_has(pa, keys[i]) { expanded = true } }
+    }
+    if pa is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            if inspect_children(values[i], wire_value(pb, keys[i]), input, mut reasons) { expanded = true }
+        }
+    }
+    for key in ["additionalProperties", "items", "propertyNames"] {
+        if inspect_children(wire_value(a, key), wire_value(b, key), input, mut reasons) && key != "propertyNames" { expanded = true }
+    }
+    let x = wire_value(a, "prefixItems")
+    let y = wire_value(b, "prefixItems")
+    for i in 0u64..x.len() {
+        if i >= y.len() { break }
+        if inspect_children(schema_slot(a, i), schema_slot(b, i), input, mut reasons) { expanded = true }
+    }
+    expanded
+}
+
+fn schema_verdict(a: std.json.Value, b: std.json.Value, input: bool, mut reasons: Vec<str>) -> str {
+    if json_equal(a, b) { return "unchanged" }
+    if a.is_null() { return "widened" }
+    if b.is_null() { return "narrowed" }
+    let down = covers_schema(a, b)
+    let up = covers_schema(b, a)
+    if down && up { return "unchanged" }
+    if up { return "widened" }
+    if down { return "narrowed" }
+    let local = Vec.new<str>()
+    let expanded = inspect_children(a, b, input, mut local)
+    for reason in local { authority_reason(mut reasons, reason) }
+    if expanded && !input { return "widened" }
+    if local.len() > 0 { return "indeterminate" }
+    if expanded { return "widened" }
+    "breaking"
+}

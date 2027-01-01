@@ -1,0 +1,110 @@
+namespace boundary
+
+/// A host-loaded TS StoredGrant and token verifier. Only use trusted storage.
+/// The presented token and clock come from the current request, never the record.
+pub struct GrantCheck {
+    pub stored: std.json.Value,
+    pub token_hash: str,
+    pub presented: str,
+    pub now: str,
+}
+
+pub fn grant_token_hash(token: str) -> str fails { GrantError } {
+    if !handoff_nonblank(token) { fail GrantError.AccessDenied }
+    try { artifact_digest("boundary.harness.grant-token/v1", host_str(token))? }
+    catch { _ => fail GrantError.AccessDenied }
+}
+
+// JS Array.sort compares UTF-16 code units. Six decimal digits per unit
+// preserve that ordering even with supplementary characters in resource IDs.
+// Blood 0.0.19 std/utf16_tests.blood:140-165 exercises the conversion.
+priv fn grant_order(s: str) -> str {
+    let key: str = ""
+    for unit in std.utf16.utf8_to_utf16(s) {
+        let n = 100000u64 + unit.to_u64()
+        key.push("${n}")
+    }
+    key
+}
+
+priv fn grant_names(obj: std.json.Value, key: str) -> std.json.Value fails { GrantError } {
+    if !wire_has(obj, key) { return .Null }
+    let .List { items } = wire_value(obj, key) else { fail GrantError.ScopeDenied }
+    let names = Vec.new<str>()
+    for i in 0u64..items.len() {
+        let .Some(name) = items[i].as_str() else { fail GrantError.ScopeDenied }
+        names.push(name.clone())
+    }
+    names.sort_by_key(|s: str| -> str { grant_order(s) })
+    artifact_strings(names)
+}
+
+pub fn grant_snapshot_digest(g: std.json.Value) -> str fails { GrantError } {
+    let scope = wire_value(g, "scope")
+    if !portable_json(g) || !wire_shape(scope, [], ["resources", "locations", "metadata"]) ||
+       (wire_has(scope, "metadata") && !wire_value(scope, "metadata").is_object()) ||
+       (wire_has(g, "preset") && !wire_value(g, "preset").is_str()) ||
+       !handoff_nonblank(wire_text(g, "label")) || !valid_digest(wire_text(g, "bindingDigest")) {
+        fail GrantError.ScopeDenied
+    }
+    let sorted = std.json.object()
+    for key in ["resources", "locations"] { sorted.push(key, grant_names(scope, key)?) }
+    sorted.push("metadata", wire_value(scope, "metadata"))
+    let body = std.json.object()
+    for key in ["label", "preset", "bindingDigest"] { body.push(key, wire_value(g, key)) }
+    for key in ["interactions", "modes"] { body.push(key, grant_names(g, key)?) }
+    body.push("scope", sorted.finish())
+    try { artifact_digest("boundary.harness.grant-snapshot/v1", body.finish())? }
+    catch { _ => fail GrantError.ScopeDenied }
+}
+
+// The registry's Date.toISOString format has a fixed width and UTC offset.
+priv fn grant_time(t: str) -> bool {
+    t.len == 24 && t.byte(19) == '.' && t.byte(23) == 'Z' && valid_draft_timestamp(t) && t.byte(17) != '6'
+}
+
+fn authenticate_grant(g: GrantCheck) -> str fails { GrantError } {
+    let s = g.stored
+    if !valid_digest(g.token_hash) || !std.crypto.ct_eq(std.bytes.of_str(g.token_hash).view_of(),
+        std.bytes.of_str(grant_token_hash(g.presented)?).view_of()) { fail GrantError.AccessDenied }
+    if !wire_shape(s, ["version", "grantId", "label", "bindingDigest", "interactions", "modes",
+        "scope", "snapshotDigest", "createdAt"], ["preset", "expiresAt"]) ||
+        wire_value(s, "version").as_u64() != .Some(1) || !grant_time(g.now) ||
+        !grant_time(wire_text(s, "createdAt")) || wire_text(s, "createdAt") > g.now ||
+        !handoff_nonblank(wire_text(s, "grantId")) { fail GrantError.AccessDenied }
+    let expires = wire_text(s, "expiresAt")
+    if wire_has(s, "expiresAt") && (!grant_time(expires) || g.now >= expires) { fail GrantError.AccessDenied }
+    if wire_text(s, "snapshotDigest") != grant_snapshot_digest(s)? { fail GrantError.AccessDenied }
+    try { artifact_digest("boundary.harness.stored-grant/v1", s)? }
+    catch { _ => fail GrantError.AccessDenied }
+}
+
+/// Load a fresh trusted row on discovery and before dispatch. The host applies
+/// resource and location policy in lookup and admission. Missing rows deny.
+pub fn restore_grant<C>(parent: HostBinding<C>, actor: C, owner_only: Vec<str>, confirm_first: Vec<str>,
+    lookup: fn(C) -> Option<GrantCheck>, admit: fn(Pins, std.json.Value, C) -> bool)
+    -> Harness<C> fails { GrantError, Unrealized, IdentityError } {
+    let .Some(g) = lookup(actor) else { fail GrantError.AccessDenied }
+    let principal = authenticate_grant(g)?
+    if wire_text(g.stored, "bindingDigest") != wire_text(parent.manifest, "bindingDigest") { fail GrantError.ScopeDenied }
+    let names = schema_names(wire_value(g.stored, "interactions"))
+    let modes = schema_names(wire_value(g.stored, "modes"))
+    for mode in modes { if mode != "direct" && mode != "request" { fail GrantError.ScopeDenied } }
+    let entries = Vec.new<Selection>()
+    for id in names {
+        if owner_only.contains(id) { fail GrantError.OwnerOnly }
+        if confirm_first.contains(id) && modes.contains("direct") { fail GrantError.ConfirmationRequired }
+        for item in parent.projection.selected {
+            if item.op.id != id { continue }
+            let direct = item.modes.includes(.Direct) && modes.contains("direct")
+            let request = item.modes.includes(.Request) && modes.contains("request")
+            if !direct && !request { fail GrantError.ScopeDenied }
+            let allowed = if direct && request { Modes.Both } else if direct { Modes.Direct } else { Modes.Request }
+            entries.push(Selection { alias: item.alias.clone(), id: id.clone(), modes: allowed })
+        }
+    }
+    if entries.len() == 0 || entries.len() != names.len() { fail GrantError.ScopeDenied }
+    let scope = project_interactions(parent.projection.program, entries)?
+    let binding = parent.restrict(scope, admit)?
+    Harness<C> { binding: move binding, principal, resolve: .Stored { lookup } }
+}

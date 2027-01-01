@@ -3,5 +3,5 @@ Package {
     src: "."
     entry: "model.main"
     caps: [.Stdio]
-    deps: [Dep { name: "verify", source: .Path { path: "../pkg/verify" } }]
+    deps: [Dep { name: "boundary", source: .Path { path: "../blood" } }, Dep { name: "verify", source: .Path { path: "../pkg/verify" } }]
 }

@@ -6,7 +6,7 @@ test "strict input rejects lone surrogates and preserves numeric spelling" {
     }
     assert parse_identity_json(r#""\ud800\udc00""#)?.as_str() == .Some("\u{10000}")
     let near = parse_identity_json("1.000000000000000000001")?
-    assert (try canonical_json(near)).ok() is .None
+    assert canonical_json(near)? == "1"
 }
 
 test "canonical JSON sorts UTF-8 keys, preserves array order and normalizes integers" {
@@ -20,7 +20,7 @@ test "ambiguous keys and unsupported numbers have no canonical identity" {
     let dup = std.json.Value.parse(r#"[{"x":1,"\u0078":2}]"#)?
     let duplicate = try { let _ = canonical_json(dup)?; false } catch { e => e is .DuplicateKey }
     assert duplicate
-    for raw in ["1.125", "9007199254740992", "-9007199254740992", "1e+20", "1e400"] {
+    for raw in ["1e400", "-1e400"] {
         let value = std.json.Value.parse(raw)?
         let rejected = try { let _ = canonical_json(value)?; false } catch { e => e is .UnsupportedNumber }
         assert rejected
@@ -70,4 +70,10 @@ test "contract envelopes must be normalized and free of descriptor fields" {
         let rejected = try { let _ = contract_digest(body)?; false } catch { e => e is .InvalidContract }
         assert rejected
     }
+}
+
+
+test "binary64 normalization uses ECMAScript decimal thresholds and exponent signs" {
+    let values = parse_identity_json("[1e-7,-1.2345e-6,1e-5,1e16,-1.25e20,1e21,9007199254740993,5e-324]")?
+    assert canonical_json(values)? == "[1e-7,-0.0000012345,0.00001,10000000000000000,-125000000000000000000,1e+21,9007199254740992,5e-324]"
 }

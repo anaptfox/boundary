@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
-import { executeHandoff, validateProjectionBindingManifest } from "@foxworth/boundary/handoff";
+import { createHandoffInvocation, executeHandoff, validateHandoffResponse, validateProjectionBindingManifest } from "@foxworth/boundary/handoff";
 import { normalizeJson } from "@foxworth/boundary/program";
 import { callBlood, CallerExit, withCaller, type Target } from "../../../../examples/concepts/blood/bridge.ts";
 import { generate } from "../../../../examples/concepts/blood/caller/generate.ts";
@@ -9,6 +9,7 @@ import scenario from "../../../typescript/cross-language/scenarios.v1.json";
 import { startRustTodo } from "../../../typescript/cross-language/transport.ts";
 import faults from "../../../conformance/v1/fault-legality.json";
 import { requestHost } from "./request.ts";
+import { rustList } from "./rust.ts";
 
 const { binding } = await nativeTodo();
 const ts = {
@@ -59,6 +60,13 @@ async function faultChecks(binary: string, target: Target, mode: "direct" | "req
       }
     }
   }
+}
+
+async function checkListCallers(target: Target) {
+  const request = await createHandoffInvocation(target.manifest, "todos.list", "direct", { filter: "all" });
+  const outcome = await validateHandoffResponse(target.manifest, request, await target.invoke(request));
+  assert.deepEqual(outcome.result, { kind: "returned", value: { items: [] } });
+  assert.deepEqual(await rustList(target), { items: [] });
 }
 
 async function scenarioAgainst(binary: string, target: Target) {
@@ -145,6 +153,9 @@ async function directChecks(binary: string) {
 
 const requests = requestHost();
 const member = requests.target(true);
+// A valid request-only manifest lacks the seven native direct handles.
+await assert.rejects(rustList(member), /Rust Todo manifest rejected: .*WrongBinding/);
+assert.deepEqual(requests.count, { proposals: 0, applied: 0 });
 const preview = generate(member.manifest);
 assert(!preview.includes("fn create("));
 assert(preview.includes("fn request_create("));
@@ -176,15 +187,29 @@ await withCaller(preview, async binary => {
 await withCaller(generated, async binary => {
   await faultChecks(binary, ts, "direct");
   await scenarioAgainst(binary, ts);
+  await checkListCallers(ts);
+  // An otherwise well-formed response with a different realization must
+  // fail in Rust even though the bridge forwards the bytes unchanged.
+  await assert.rejects(rustList({
+    manifest: ts.manifest,
+    async invoke({ input: _input, ...identity }) {
+      return { ...identity, realizationId: "fixture/stale", certainty: "completed",
+        result: { kind: "returned", value: { items: [] } } };
+    },
+  }), /Rust Todo response rejected: .*InvalidOutcome/);
   await directChecks(binary);
   const rust = startRustTodo();
   try {
     const manifest = validateProjectionBindingManifest(await rust.transport.inspect());
     assert.notEqual(manifest.bindingDigest, ts.manifest.bindingDigest);
     assert.equal(manifest.actualProgramDigest, ts.manifest.actualProgramDigest);
-    await scenarioAgainst(binary, { manifest, invoke: sent => rust.transport.invoke(sent) });
+    const peer: Target = { manifest, invoke: sent => rust.transport.invoke(sent) };
+    await scenarioAgainst(binary, peer);
+    await checkListCallers(peer);
+    console.log("Rust typed todos.list passed against TypeScript and Rust, wrong projection and stale reply refused");
     const stats = await rust.request({ kind: "stats" });
-    assert.partialDeepStrictEqual(stats, { calls: { "todos.create": 2 }, rows: 0 });
+    const lists = scenario.direct.steps.filter(step => step.interactionId === "todos.list").length;
+    assert.partialDeepStrictEqual(stats, { calls: { "todos.create": 2, "todos.list": lists + 2 }, rows: 0 });
   } finally {
     await rust.close();
   }

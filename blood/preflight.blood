@@ -1,0 +1,46 @@
+namespace boundary
+
+pub struct PlanIssue {
+    pub step_id: str, pub alias: str, pub interaction_id: str, pub reason: str,
+}
+
+pub struct PreflightReport {
+    pub plan_digest: str, pub binding_digest: str, pub issues: Vec<PlanIssue>,
+}
+
+pub fn PreflightReport.ready(r: PreflightReport) -> bool { r.issues.len() == 0 }
+
+fn PlanNode.issue(node: PlanNode, reason: str) -> PlanIssue {
+    PlanIssue { step_id: node.id.clone(), alias: node.alias.clone(), interaction_id: node.interaction.clone(), reason: reason.clone() }
+}
+
+/// Inspect every step against the same live binding without running admission
+/// or a handler. A subsequent invocation still performs the live checks.
+pub fn preflight_plan<C>(plan: Plan, binding: HostBinding<C>, expected: Program) -> PreflightReport {
+    let issues = Vec.new<PlanIssue>()
+    let revoked = binding.revoked()
+    for node in plan.nodes {
+        if revoked { issues.push(node.issue("binding-revoked")) }
+        let .Some(selected) = binding.projection.named(node.alias) else {
+            issues.push(node.issue("missing-interaction"))
+            continue
+        }
+        if selected.op.id != node.interaction {
+            issues.push(node.issue("alias-mismatch"))
+            continue
+        }
+        if !selected.modes.includes(node.mode) { issues.push(node.issue("mode-not-bound")) }
+        let .Some(required) = expected.find_operation(node.interaction) else {
+            issues.push(node.issue("contract-mismatch"))
+            continue
+        }
+        let .Some(actual) = binding.installation.program.find_operation(node.interaction) else {
+            issues.push(node.issue("contract-mismatch"))
+            continue
+        }
+        if required.arity != actual.arity || !compatible_contract(required.contract, actual.contract) {
+            issues.push(node.issue("contract-mismatch"))
+        }
+    }
+    PreflightReport { plan_digest: plan.digest(), binding_digest: wire_text(binding.manifest, "bindingDigest"), issues }
+}

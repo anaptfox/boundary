@@ -1,0 +1,490 @@
+namespace boundary_typed
+
+pub const MAX_SAFE_INTEGER: f64 = 9007199254740991.0
+pub const MIN_SAFE_INTEGER: f64 = -9007199254740991.0
+pub const MAX_SAFE_INTEGER_I64: i64 = 9007199254740991i64
+pub const MIN_SAFE_INTEGER_I64: i64 = -9007199254740991i64
+
+/// Exact `pattern` Zod 4 emits for `z.uuid()` (pinned in `rust-authoring.json`).
+pub const UUID_PATTERN: str = "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+
+/// Exact `pattern` Zod 4 emits for `z.email()` (pinned in `rust-authoring.json`).
+pub const EMAIL_PATTERN: str = "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+
+@derive(std.Eq, Copy)
+pub enum SchemaErrorKind {
+    InvalidJson,
+    InvalidSchema,
+    UnsupportedSchema,
+}
+
+pub struct SchemaError {
+    pub kind: SchemaErrorKind,
+    pub path: str,
+    pub message: str,
+}
+
+@derive(std.Eq, Copy)
+pub enum SchemaType {
+    Null,
+    Boolean,
+    Object,
+    Array,
+    Number,
+    Integer,
+    String,
+}
+
+/// Controls lowering from Blood `@derive(std.JsonSchema)` or Draft 2020-12 JSON Schema
+/// into Boundary's bounded Program v1 `PortableSchema`.
+@derive(std.Eq, Copy)
+pub struct LowerOptions {
+    /// When true, inserts `"additionalProperties": false` on object schemas that omit it
+    /// (preserving explicit map `additionalProperties` schemas). When false, open objects
+    /// are rejected, matching Rust `PortableSchema::for_type`.
+    pub close_objects: bool,
+    /// When true, intersects integer schemas (including unbounded `u64`/`i64` from Blood's
+    /// `std.JsonSchema`) with JSON's safe-integer domain `[-9007199254740991, 9007199254740991]`.
+    pub clamp_safe_integers: bool,
+    /// When true, strips both `"float"` and `"double"` format annotations on `number` schemas.
+    pub strip_float_format: bool,
+}
+
+pub fn LowerOptions.strict() -> LowerOptions {
+    LowerOptions { close_objects: false, clamp_safe_integers: false, strip_float_format: false }
+}
+
+pub fn LowerOptions.closed_wire() -> LowerOptions {
+    LowerOptions { close_objects: true, clamp_safe_integers: true, strip_float_format: true }
+}
+
+/// A validated, normalized Program v1 bounded JSON Schema with pre-compiled patterns.
+pub struct PortableSchema {
+    priv root: std.json.Value,
+}
+
+priv fn schema_err(kind: SchemaErrorKind, path: str, message: str) -> SchemaError {
+    SchemaError { kind, path: path.clone(), message: message.clone() }
+}
+
+priv fn is_portable_keyword(k: str) -> bool {
+    match k {
+        "type" | "properties" | "required" | "additionalProperties" | "items" |
+        "prefixItems" | "propertyNames" | "enum" | "const" | "anyOf" | "oneOf" |
+        "allOf" | "not" | "minimum" | "maximum" | "exclusiveMinimum" |
+        "exclusiveMaximum" | "minLength" | "maxLength" | "pattern" |
+        "minItems" | "maxItems" | "uniqueItems" => true,
+        _ => false,
+    }
+}
+
+priv fn is_annotation_keyword(k: str) -> bool {
+    match k {
+        "title" | "description" | "default" | "examples" | "deprecated" | "readOnly" | "writeOnly" => true,
+        _ => false,
+    }
+}
+
+priv fn is_integral_f64(x: f64) -> bool {
+    if !is_finite_f64(x) { return false }
+    if x == 0.0 { return true }
+    let bits = x.to_bits()
+    let exp = ((bits >> 52u64) & 0x7ffu64).to_i64() - 1023i64
+    if exp < 0i64 { return false }
+    if exp >= 52i64 { return true }
+    let frac_bits = 52u64 - exp.to_u64()
+    let mask = (1u64 << frac_bits) - 1u64
+    (bits & mask) == 0u64
+}
+
+priv fn parse_json_f64(v: std.json.Value) -> Option<f64> {
+    if v is .Number { value } {
+        let x = try { std.num.parse_f64(value.text)? } catch { std.Malformed { .. } => { return .None } }
+        if is_finite_f64(x) { return .Some(x) }
+    }
+    .None
+}
+
+priv fn f64_to_json_value(x: f64) -> std.json.Value fails { SchemaError } {
+    let text = try { canonical_json(std.json.Value.parse(std.json.encode(x))?)? } catch {
+        _ => fail schema_err(.InvalidSchema, "schema", "number must be finite")
+    }
+    try { std.json.Value.parse(text)? } catch {
+        _ => fail schema_err(.InvalidSchema, "schema", "failed to encode finite number")
+    }
+}
+
+pub fn json_object_field(v: std.json.Value, name: str) -> Option<std.json.Value> {
+    if v is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            if keys[i] == name { return .Some(values[i].clone()) }
+        }
+    }
+    .None
+}
+
+priv fn has_field(v: std.json.Value, name: str) -> bool {
+    json_object_field(v, name).is_some()
+}
+
+
+pub fn PortableSchema.from_value(value: std.json.Value) -> PortableSchema fails { SchemaError } {
+    let root = try { normalize_json_value(value)? } catch { _ => fail schema_err(.InvalidJson, "schema", "invalid JSON") }
+    if !boundary.valid_schema(root) { fail schema_err(.UnsupportedSchema, "schema", "unsupported portable schema") }
+    PortableSchema { root: move root }
+}
+
+/// Parses strict JSON (rejecting duplicate keys and lone surrogates) and compiles a `PortableSchema`.
+pub fn PortableSchema.from_json_str(source: str) -> PortableSchema fails { SchemaError } {
+    let value = try { parse_strict_json(source)? } catch {
+        _ => fail schema_err(.InvalidJson, "schema", "invalid or non-portable JSON")
+    }
+    PortableSchema.from_value(value)?
+}
+
+/// Schema accepting every portable JSON value (`{}`).
+pub fn PortableSchema.any() -> PortableSchema {
+    PortableSchema { root: std.json.object().finish() }
+}
+
+/// Schema constrained to one JSON value category.
+pub fn PortableSchema.of_type(t: SchemaType) -> PortableSchema {
+    let name = match t {
+        .Null => "null",
+        .Boolean => "boolean",
+        .Object => "object",
+        .Array => "array",
+        .Number => "number",
+        .Integer => "integer",
+        .String => "string",
+    }
+    let b = std.json.object()
+    b.push("type", std.json.Value.Str { value: name })
+    PortableSchema { root: b.finish() }
+}
+
+/// Canonical closed empty object schema for zero-input interactions:
+/// `{"additionalProperties":false,"properties":{},"required":[],"type":"object"}`.
+pub fn PortableSchema.empty_object() -> PortableSchema {
+    let b = std.json.object()
+    b.push("additionalProperties", std.json.Value.Bool { value: false })
+    b.push("properties", std.json.object().finish())
+    b.push("required", std.json.Value.List { items: Vec.new<std.json.Value>().items })
+    b.push("type", std.json.Value.Str { value: "object" })
+    PortableSchema { root: b.finish() }
+}
+
+pub fn PortableSchema.as_value(s: PortableSchema) -> std.json.Value { s.root.clone() }
+
+pub fn PortableSchema.canonical(s: PortableSchema) -> str {
+    try { canonical_json(s.root)? } catch {
+        IdentityError.InvalidObject | IdentityError.DuplicateKey | IdentityError.UnsupportedNumber |
+        IdentityError.TooDeep | IdentityError.InvalidContract | IdentityError.DuplicateInteraction |
+        IdentityError.InvalidJson | IdentityError.InvalidId | IdentityError.InvalidDigest => s.root.encode()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Schema lowering: Blood `@derive(std.JsonSchema)` & Draft 2020-12 -> PortableSchema
+// ---------------------------------------------------------------------------
+
+priv fn decode_json_pointer_segment(seg: str) -> str {
+    seg.replace("~1", "/").replace("~0", "~")
+}
+
+priv fn resolve_local_ref(root: std.json.Value, reference: str) -> Option<std.json.Value> {
+    if !reference.starts_with("#/$$defs/") { return .None }
+    let rest = reference[2u64..reference.len()].clone()
+    let parts = rest.split("/")
+    let cur = root.clone()
+    for i in 0u64..parts.len() {
+        let seg = decode_json_pointer_segment(parts[i])
+        let .Some(next) = json_object_field(cur, seg) else { return .None }
+        cur = move next
+    }
+    .Some(move cur)
+}
+
+priv fn type_includes(ty_val: Option<std.json.Value>, name: str) -> bool {
+    let .Some(v) = ty_val else { return false }
+    if v.as_str() is .Some(s) && s == name { return true }
+    if v is .List { items } {
+        for i in 0u64..items.len() {
+            if items[i].as_str() is .Some(s) && s == name { return true }
+        }
+    }
+    false
+}
+
+priv fn integer_format_range(fmt: str) -> Option<(f64, f64)> {
+    match fmt {
+        "uint8" => .Some((0.0, 255.0)),
+        "uint16" => .Some((0.0, 65535.0)),
+        "uint32" => .Some((0.0, 4294967295.0)),
+        "uint64" | "uint" => .Some((0.0, MAX_SAFE_INTEGER)),
+        "int8" => .Some((-128.0, 127.0)),
+        "int16" => .Some((-32768.0, 32767.0)),
+        "int32" => .Some((-2147483648.0, 2147483647.0)),
+        "int64" | "int" => .Some((MIN_SAFE_INTEGER, MAX_SAFE_INTEGER)),
+        _ => .None,
+    }
+}
+
+priv fn map_to_json(entries: Map<str, std.json.Value>) -> std.json.Value {
+    let b = std.json.object()
+    let keys = Vec.new<str>()
+    for k in entries.keys_view() { keys.push(k.clone()) }
+    keys.sort()
+    for i in 0u64..keys.len() {
+        let k = keys[i]
+        if entries.lookup(k) is .Some(val) {
+            b.push(k, val)
+        }
+    }
+    b.finish()
+}
+
+priv fn lower_node(
+    value: std.json.Value,
+    root: std.json.Value,
+    path: str,
+    opts: LowerOptions,
+    mut active: Set<str>,
+    depth: u64,
+) -> std.json.Value fails { SchemaError } {
+    if depth > std.json.MAX_DEPTH {
+        fail schema_err(.InvalidSchema, path, "schema nesting exceeds maximum depth")
+    }
+    let .Object { keys, values } = value else {
+        fail schema_err(.InvalidSchema, path, "schema node must be a JSON object")
+    }
+    if keys.len() != values.len() {
+        fail schema_err(.InvalidSchema, path, "malformed schema object")
+    }
+
+    // Handle `$ref` before inspecting other keywords.
+    if json_object_field(value, "$$ref") is .Some(ref_val) {
+        for i in 0u64..keys.len() {
+            if keys[i] != "$$ref" && !is_annotation_keyword(keys[i]) {
+                fail schema_err(.InvalidSchema, path, "$$ref must not have sibling validation keywords")
+            }
+        }
+        let .Some(reference) = ref_val.as_str() else {
+            fail schema_err(.InvalidSchema, path, "$$ref must be a string")
+        }
+        if !reference.starts_with("#/$$defs/") || !active.insert(reference.clone()) {
+            fail schema_err(.InvalidSchema, path, "external or recursive $$ref is not portable")
+        }
+        let .Some(target) = resolve_local_ref(root, reference) else {
+            let _ = active.remove(reference)
+            fail schema_err(.InvalidSchema, path, "$$ref does not resolve inside #/$$defs")
+        }
+        let lowered = lower_node(target, root, path, opts, mut active, depth + 1u64)?
+        let _ = active.remove(reference)
+        return lowered
+    }
+
+    let entries = Map.new<str, std.json.Value>()
+    for i in 0u64..keys.len() {
+        let key = keys[i]
+        let child = values[i]
+        if key == "$$schema" || key == "$$defs" || is_annotation_keyword(key) {
+            continue
+        }
+        let lowered_child = match key {
+            "properties" => {
+                let .Object { keys: pkeys, values: pvals } = child else {
+                    fail schema_err(.InvalidSchema, path, "properties must be an object")
+                }
+                let pb = std.json.object()
+                for j in 0u64..pkeys.len() {
+                    let lv = lower_node(pvals[j], root, "${path}.properties.${pkeys[j]}", opts, mut active, depth + 1u64)?
+                    pb.push(pkeys[j], lv)
+                }
+                pb.finish()
+            },
+            "not" | "propertyNames" => lower_node(child, root, "${path}.${key}", opts, mut active, depth + 1u64)?,
+            "items" | "additionalProperties" => {
+                if child.is_object() {
+                    lower_node(child, root, "${path}.${key}", opts, mut active, depth + 1u64)?
+                } else {
+                    child.clone()
+                }
+            },
+            "anyOf" | "oneOf" | "allOf" | "prefixItems" => {
+                let .List { items } = child else {
+                    fail schema_err(.InvalidSchema, path, "${key} must be an array")
+                }
+                let out = Vec.with_capacity<std.json.Value>(items.len())
+                for j in 0u64..items.len() {
+                    out.push(lower_node(items[j], root, "${path}.${key}[${j}]", opts, mut active, depth + 1u64)?)
+                }
+                std.json.Value.List { items: out.items }
+            },
+            _ => child.clone(),
+        }
+        entries.insert(key.clone(), move lowered_child)
+    }
+
+    // Close or enforce closed object schemas.
+    let ty_opt = entries.lookup("type")
+    let admits_object = type_includes(ty_opt, "object") || entries.contains("properties")
+    if admits_object && !entries.contains("additionalProperties") {
+        if opts.close_objects {
+            entries.insert("additionalProperties", std.json.Value.Bool { value: false })
+        } else {
+            fail schema_err(.InvalidSchema, path, "open object: add @std.Json(deny_unknown_fields) or use closed wire lowering")
+        }
+    }
+
+    // Lower `format` annotations (`uuid`, `email`, integer widths, float/double).
+    if entries.lookup("format") is .Some(fmt_val) {
+        if fmt_val.as_str() is .Some(fmt) {
+            if fmt == "uuid" || fmt == "email" {
+                if ty_opt is .Some(tv) && tv.as_str() != .Some("string") {
+                    fail schema_err(.InvalidSchema, path, "format ${fmt} requires a string type")
+                }
+                if entries.contains("pattern") {
+                    fail schema_err(.InvalidSchema, path, "format ${fmt} cannot be combined with another pattern")
+                }
+                let _ = entries.remove("format")
+                let pat = if fmt == "uuid" { UUID_PATTERN } else { EMAIL_PATTERN }
+                entries.insert("pattern", std.json.Value.Str { value: pat })
+            } else if integer_format_range(fmt) is .Some((lo, hi)) {
+                if !type_includes(ty_opt, "integer") {
+                    fail schema_err(.InvalidSchema, path, "integer format requires integer type")
+                }
+                let _ = entries.remove("format")
+                let eff_lo = if entries.lookup("minimum") is .Some(mv) {
+                    if parse_json_f64(mv) is .Some(existing) && existing > lo { existing } else { lo }
+                } else { lo }
+                let eff_hi = if entries.lookup("maximum") is .Some(mv) {
+                    if parse_json_f64(mv) is .Some(existing) && existing < hi { existing } else { hi }
+                } else { hi }
+                entries.insert("minimum", f64_to_json_value(eff_lo)?)
+                entries.insert("maximum", f64_to_json_value(eff_hi)?)
+            } else if (fmt == "double" || (opts.strip_float_format && fmt == "float")) &&
+                      type_includes(ty_opt, "number") {
+                let _ = entries.remove("format")
+            }
+        }
+    }
+
+    // Optionally intersect unbounded integer schemas (e.g. Blood `u64`/`i64`) with JSON safe integers.
+    if opts.clamp_safe_integers && type_includes(ty_opt, "integer") {
+        let cur_lo = if entries.lookup("minimum") is .Some(mv) {
+            if parse_json_f64(mv) is .Some(v) && v > MIN_SAFE_INTEGER { v } else { MIN_SAFE_INTEGER }
+        } else { MIN_SAFE_INTEGER }
+        let cur_hi = if entries.lookup("maximum") is .Some(mv) {
+            if parse_json_f64(mv) is .Some(v) && v < MAX_SAFE_INTEGER { v } else { MAX_SAFE_INTEGER }
+        } else { MAX_SAFE_INTEGER }
+        entries.insert("minimum", f64_to_json_value(cur_lo)?)
+        entries.insert("maximum", f64_to_json_value(cur_hi)?)
+    }
+
+    // Close exact tuples (`prefixItems` + `maxItems == len` -> `items: false`).
+    if entries.lookup("prefixItems") is .Some(pi) && !entries.contains("items") {
+        if pi is .List { items: prefix } {
+            if entries.lookup("maxItems") is .Some(mi) {
+                if parse_json_f64(mi) is .Some(max_n) && is_integral_f64(max_n) &&
+                   max_n >= 0.0 && max_n.to_u64() == prefix.len() {
+                    entries.insert("items", std.json.Value.Bool { value: false })
+                }
+            }
+        }
+    }
+
+    // Lower type unions (`type: ["string", "null"]` -> `anyOf: [{"type":"string"},{"type":"null"}]`).
+    if entries.lookup("type") is .Some(tv) {
+        if tv is .List { items: types } {
+            if types.len() == 0u64 {
+                fail schema_err(.InvalidSchema, path, "type union must not be empty")
+            }
+            let alts = Vec.with_capacity<std.json.Value>(types.len())
+            for j in 0u64..types.len() {
+                let .Some(tn) = types[j].as_str() else {
+                    fail schema_err(.InvalidSchema, path, "type union entries must be supported JSON types")
+                }
+                if parse_schema_type(tn).is_none() {
+                    fail schema_err(.InvalidSchema, path, "type union entries must be supported JSON types")
+                }
+                let alt = std.json.object()
+                alt.push("type", std.json.Value.Str { value: tn })
+                alts.push(alt.finish())
+            }
+            let _ = entries.remove("type")
+            let constraint_b = std.json.object()
+            constraint_b.push("anyOf", std.json.Value.List { items: alts.items })
+            let constraint = constraint_b.finish()
+            if entries.len() == 0u64 {
+                return constraint
+            }
+            let all_of_items = if entries.lookup("allOf") is .Some(existing) {
+                let .List { items: cur } = existing else {
+                    fail schema_err(.InvalidSchema, path, "allOf must be an array")
+                }
+                let copy = Vec.with_capacity<std.json.Value>(cur.len() + 1u64)
+                for j in 0u64..cur.len() { copy.push(cur[j].clone()) }
+                copy
+            } else {
+                Vec.new<std.json.Value>()
+            }
+            all_of_items.push(move constraint)
+            entries.insert("allOf", std.json.Value.List { items: all_of_items.items })
+        }
+    }
+
+    map_to_json(entries)
+}
+
+/// Lower a Draft 2020-12 / Blood `@derive(std.JsonSchema)` schema value into a validated `PortableSchema`.
+pub fn lower_schema_with(raw: std.json.Value, opts: LowerOptions) -> PortableSchema fails { SchemaError } {
+    let active = Set.new<str>()
+    let lowered = lower_node(raw, raw, "schema", opts, mut active, 0u64)?
+    PortableSchema.from_value(lowered)?
+}
+
+/// Lower a schema strictly (rejects open objects, matches Rust `PortableSchema::for_type`).
+pub fn lower_schema(raw: std.json.Value) -> PortableSchema fails { SchemaError } {
+    lower_schema_with(raw, LowerOptions.strict())?
+}
+
+/// Generate and strictly lower a Blood `@derive(std.JsonSchema)` type into a `PortableSchema`.
+pub fn PortableSchema.for_type<T: std.JsonSchema>() -> PortableSchema fails { SchemaError } {
+    lower_schema_with(T.json_schema(), LowerOptions.strict())?
+}
+
+/// Generate and lower a Blood `@derive(std.JsonSchema)` type with closed wire semantics
+/// (closes open objects with `additionalProperties: false`, intersects integers with JSON
+/// safe-integer bounds, and strips float format annotations).
+pub fn PortableSchema.for_closed_type<T: std.JsonSchema>() -> PortableSchema fails { SchemaError } {
+    lower_schema_with(T.json_schema(), LowerOptions.closed_wire())?
+}
+
+pub fn PortableSchema.accepts(s: PortableSchema, value: std.json.Value) -> bool {
+    boundary.accepts_value(s.root, value)
+}
+
+/// Parses raw JSON strictly (rejecting duplicate keys and lone surrogates) and checks
+/// it against this compiled `PortableSchema`, returning the normalized value on success.
+pub fn PortableSchema.validate_raw_json(s: PortableSchema, raw: str) -> std.json.Value fails { SchemaError } {
+    let normalized = try { parse_strict_json(raw)? } catch {
+        _ => fail schema_err(.InvalidJson, "$$", "invalid JSON, duplicate key, or lone surrogate")
+    }
+    if !s.accepts(normalized) {
+        fail schema_err(.InvalidSchema, "$$", "value does not satisfy the portable schema")
+    }
+    normalized
+}
+priv fn parse_schema_type(s: str) -> Option<SchemaType> {
+    match s {
+        "null" => .Some(.Null),
+        "boolean" => .Some(.Boolean),
+        "object" => .Some(.Object),
+        "array" => .Some(.Array),
+        "number" => .Some(.Number),
+        "integer" => .Some(.Integer),
+        "string" => .Some(.String),
+        _ => .None,
+    }
+}

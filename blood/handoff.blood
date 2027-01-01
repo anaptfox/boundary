@@ -156,7 +156,7 @@ pub struct Issue { pub path: str, pub message: str }
 
 // ECMAScript trim includes the BOM and excludes U+0085. Blood trim is ASCII only.
 // Blood v0.0.19 std/text/utf8_tests.blood:280-309, std/unicode.blood:749-764.
-fn handoff_nonblank(value: str) -> bool {
+pub fn handoff_nonblank(value: str) -> bool {
     for c: u32 in value.chars() {
         if c == 0x85u32 || (c != 0xfeffu32 && !std.text.is_whitespace(std.text.Char(c))) { return true }
     }

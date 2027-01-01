@@ -1,0 +1,176 @@
+namespace boundary_typed
+
+/// Number of logical interaction inputs at a dynamic boundary.
+@derive(std.Eq, Copy)
+pub enum InputArity {
+    /// No argument. The codec determines the wire representation.
+    Zero,
+    /// Represented by one portable JSON value.
+    One,
+}
+
+pub fn InputArity.as_u64(a: InputArity) -> u64 {
+    match a {
+        .Zero => 0u64,
+        .One => 1u64,
+    }
+}
+
+pub fn InputArity.as_str(a: InputArity) -> str {
+    match a {
+        .Zero => "zero",
+        .One => "one",
+    }
+}
+
+/// Effect class of an interaction.
+@derive(std.Eq, Copy)
+pub enum EffectClass {
+    ReadOnly,
+    ChangesState,
+}
+
+/// Complete read footprint for a read-only interaction.
+pub struct ReadFootprint {
+    pub reads: Vec<str>,
+}
+
+pub fn ReadFootprint.new(reads: Vec<str>) -> ReadFootprint {
+    ReadFootprint { reads: reads.clone() }
+}
+
+/// Complete read and state-change footprints for a mutating interaction.
+pub struct ChangeFootprint {
+    pub reads: Vec<str>,
+    pub changes: Vec<str>,
+}
+
+pub fn ChangeFootprint.new(reads: Vec<str>, changes: Vec<str>) -> ChangeFootprint {
+    ChangeFootprint { reads: reads.clone(), changes: changes.clone() }
+}
+
+/// Unified interaction footprint separating read-only from state-changing declarations.
+pub enum Footprint {
+    ReadOnly { reads: Vec<str> },
+    ChangesState { reads: Vec<str>, changes: Vec<str> },
+}
+
+pub fn Footprint.read_only(reads: Vec<str>) -> Footprint {
+    Footprint.ReadOnly { reads: reads.clone() }
+}
+
+pub fn Footprint.changes_state(reads: Vec<str>, changes: Vec<str>) -> Footprint {
+    Footprint.ChangesState { reads: reads.clone(), changes: changes.clone() }
+}
+
+pub fn Footprint.from_read(fp: ReadFootprint) -> Footprint {
+    Footprint.ReadOnly { reads: fp.reads.clone() }
+}
+
+pub fn Footprint.from_change(fp: ChangeFootprint) -> Footprint {
+    Footprint.ChangesState { reads: fp.reads.clone(), changes: fp.changes.clone() }
+}
+
+pub fn Footprint.effect_class(fp: Footprint) -> EffectClass {
+    match fp {
+        .ReadOnly { .. } => .ReadOnly,
+        .ChangesState { .. } => .ChangesState,
+    }
+}
+
+pub fn Footprint.reads(fp: Footprint) -> Vec<str> {
+    match fp {
+        .ReadOnly { reads } => reads.clone(),
+        .ChangesState { reads, .. } => reads.clone(),
+    }
+}
+
+pub fn Footprint.changes(fp: Footprint) -> Vec<str> {
+    match fp {
+        .ReadOnly { .. } => [],
+        .ChangesState { changes, .. } => changes.clone(),
+    }
+}
+
+@derive(std.Eq, Copy)
+pub enum ProgramErrorCode {
+    InvalidJson,
+    InvalidId,
+    InvalidSchema,
+    UnsupportedSchema,
+    InvalidFootprint,
+    InvalidFootprintPlaceholderSchema,
+    UnresolvedFootprintPlaceholder,
+    InvalidTrait,
+    InvalidMetadata,
+    DuplicateInteraction,
+    DigestMismatch,
+}
+
+pub struct ProgramError {
+    pub code: ProgramErrorCode,
+    pub path: str,
+    pub message: str,
+}
+
+pub fn program_err(code: ProgramErrorCode, path: str, message: str) -> ProgramError {
+    ProgramError { code, path: path.clone(), message: message.clone() }
+}
+/// Validates, deduplicates, and sorts footprint entries by UTF-8 byte order.
+pub fn normalize_footprints(values: Vec<str>, path: str) -> Vec<str> fails { ProgramError } {
+    let unique = Set.new<str>()
+    let out = Vec.new<str>()
+    for i in 0u64..values.len() {
+        let entry = values[i]
+        if !boundary.valid_footprint(entry) {
+            fail program_err(
+                .InvalidFootprint,
+                "${path}[${i}]",
+                "footprint must be non-empty, trimmed text with valid {input.<path>} placeholders",
+            )
+        }
+        if unique.insert(entry.clone()) {
+            out.push(entry.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Validates that every `{input.path}` placeholder in `templates` targets a required
+/// non-nullable scalar property in `input_schema`.
+pub fn validate_footprint_placeholders_at(
+    templates: Vec<str>,
+    input_schema: PortableSchema,
+    base_path: str,
+) fails { ProgramError } {
+    let root = input_schema.as_value()
+    for i in 0u64..templates.len() {
+        let tmpl = templates[i]
+        let entry_path = "${base_path}[${i}]"
+        if !boundary.valid_footprint(tmpl) {
+            fail program_err(
+                .InvalidFootprint,
+                entry_path,
+                "footprint must be non-empty, trimmed text with valid {input.<path>} placeholders",
+            )
+        }
+
+        if !boundary.schema_footprint(tmpl, root) {
+            fail program_err(.InvalidFootprintPlaceholderSchema, entry_path, "placeholder needs a required scalar")
+        }
+    }
+}
+
+pub fn validate_footprint_placeholders(
+    templates: Vec<str>,
+    input_schema: PortableSchema,
+) fails { ProgramError } {
+    validate_footprint_placeholders_at(templates, input_schema, "footprint")?
+}
+
+pub fn try_resolve_footprints(templates: Vec<str>, input: std.json.Value) -> Vec<str> fails { ProgramError } {
+    try { boundary.resolve_footprints(templates, input)? } catch {
+        _ => fail program_err(.UnresolvedFootprintPlaceholder, "footprint", "unresolved footprint")
+    }
+}

@@ -1,0 +1,119 @@
+namespace boundary
+
+/// One Registry per local user. The host assigns a distinct owner to each
+/// live connection and calls disconnect on EOF and every failure path.
+pub struct BusRegistry {
+    priv entries: Vec<BusEntry>,
+    priv bytes: u64,
+}
+
+priv struct BusEntry {
+    owner: u64,
+    digest: str,
+    record: std.json.Value,
+    size: u64,
+}
+
+pub fn bus_registry() -> BusRegistry {
+    BusRegistry { entries: Vec.new<BusEntry>(), bytes: 0 }
+}
+
+/// Validate a complete frame before following any transport. A partial
+/// final line on EOF is discarded by the socket adapter.
+pub fn bus_request(line: str) -> BusRequest fails { ReachError } {
+    let limits = default_limits()
+    limits.bytes = 65536
+    let body = try { checked_payload(line, limits)? } catch { _ => fail ReachError.InvalidFrame }
+    match wire_text(body, "op") {
+        "list" => {
+            if !wire_shape(body, ["op"], []) { fail ReachError.InvalidFrame }
+            .List
+        },
+        "register" => {
+            if !wire_shape(body, ["op", "record"], []) { fail ReachError.InvalidFrame }
+            .Register { record: checked_reach(wire_value(body, "record"))? }
+        },
+        "unregister" => {
+            let digest = wire_text(body, "binding_digest")
+            if !wire_shape(body, ["op", "binding_digest"], []) || !handoff_nonblank(digest) {
+                fail ReachError.InvalidFrame
+            }
+            .Unregister { digest }
+        },
+        _ => fail ReachError.InvalidFrame,
+    }
+}
+
+pub fn bus_error_line(code: str) -> str {
+    let obj = std.json.object()
+    obj.push("status", host_str("error"))
+    obj.push("code", host_str(code))
+    obj.push("message", host_str("bus request refused"))
+    obj.finish().encode().concat("\n")
+}
+
+pub fn BusRegistry.disconnect(mut bus: BusRegistry, owner: u64) {
+    let i = bus.entries.len()
+    while i > 0 {
+        i -= 1
+        if bus.entries[i].owner == owner {
+            bus.bytes -= bus.entries[i].size
+            let _ = (try bus.entries.remove(i)).ok()
+        }
+    }
+}
+
+priv fn BusRegistry.find(bus: BusRegistry, digest: str) -> Option<u64> {
+    for i in 0u64..bus.entries.len() {
+        if bus.entries[i].digest == digest { return .Some(i) }
+    }
+    .None
+}
+
+/// For a registration the host must fetch a fresh manifest from a transport
+/// on this record. Never take proof from the registering peer's request.
+/// Like the Rust bus, possession is checked against the binding digest.
+/// This is a reachability check, not principal authentication.
+pub fn BusRegistry.reply(mut bus: BusRegistry, owner: u64, request: BusRequest,
+    proof: Option<CheckedManifest>) -> str {
+    match request {
+        .List => {
+            let records = std.buf.new<std.json.Value>()
+            for entry in bus.entries { records.push(entry.record.clone()) }
+            let body = std.json.object()
+            body.push("status", host_str("ok"))
+            body.push("records", .List { items: records })
+            return body.finish().encode().concat("\n")
+        },
+        .Unregister { digest } => {
+            let .Some(i) = bus.find(digest) else { return bus_error_line("UNREGISTER_REFUSED") }
+            if bus.entries[i].owner != owner { return bus_error_line("UNREGISTER_REFUSED") }
+            bus.bytes -= bus.entries[i].size
+            let _ = (try bus.entries.remove(i)).ok()
+        },
+        .Register { record } => {
+            let .Some(checked) = (try checked_reach(record)).ok() else { return bus_error_line("REGISTER_REFUSED") }
+            let .Some(manifest) = proof else { return bus_error_line("NOT_POSSESSED") }
+            let digest = wire_text(checked, "bindingDigest")
+            if wire_text(manifest.source, "bindingDigest") != digest { return bus_error_line("NOT_POSSESSED") }
+            let old = bus.find(digest)
+            let prior = 0u64
+            if old is .Some(i) {
+                if bus.entries[i].owner != owner { return bus_error_line("REGISTER_REFUSED") }
+                prior = bus.entries[i].size
+            }
+            // Keep the list frame readable by a client with the 64 KiB cap.
+            let size = checked.encode().len + 1u64
+            let next = bus.bytes - prior + size
+            if next > 65536u64 - 32u64 { return bus_error_line("REGISTER_REFUSED") }
+            let entry = BusEntry { owner, digest, record: checked, size }
+            if old is .Some(i) { bus.entries[i] = entry }
+            else {
+                bus.entries.push(entry)
+                bus.entries.sort_by_key(|row: BusEntry| -> str { row.digest.clone() })
+            }
+            bus.bytes = next
+        },
+    }
+    "{\"status\":\"ok\"}\n"
+}

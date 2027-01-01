@@ -1,0 +1,215 @@
+namespace boundary
+
+@derive(std.Eq, Copy)
+pub enum DropPolicy { Oldest, Newest }
+
+/// Zero-payload facts for a single trusted projection cohort. The host
+/// supplies only sanitized codes and opaque session identifiers.
+pub struct TelemetryFact {
+    pub interaction_id: str,
+    pub session: str,
+    pub kind: str,
+    pub certainty: str,
+    pub code: str,
+}
+
+pub struct TelemetryTap {
+    priv slots: Vec<TelemetryFact>,
+    priv policy: DropPolicy,
+    priv capacity: u64,
+    priv first: u64,
+    priv count: u64,
+    priv seen: u64,
+    priv dropped: u64,
+    priv pending: u64,
+    priv drained: u64,
+}
+
+@derive(Copy)
+pub struct TapStats { pub observed: u64, pub buffered: u64, pub drained: u64, pub dropped: u64 }
+pub struct TelemetryBatch { pub facts: Vec<TelemetryFact>, pub dropped: u64 }
+
+pub fn telemetry_tap(capacity: u64, policy: DropPolicy) -> Option<TelemetryTap> {
+    if capacity == 0 { return .None }
+    .Some(TelemetryTap { slots: [], policy, capacity, first: 0, count: 0, seen: 0, dropped: 0, pending: 0, drained: 0 })
+}
+
+pub fn TelemetryTap.stats(t: TelemetryTap) -> TapStats {
+    TapStats { observed: t.seen, buffered: t.count, drained: t.drained, dropped: t.dropped }
+}
+
+pub fn TelemetryTap.push(mut t: TelemetryTap, move fact: TelemetryFact) {
+    t.seen += 1u64
+    if t.count == t.capacity {
+        t.dropped += 1u64
+        t.pending += 1u64
+        if t.policy == .Newest { return }
+        t.first = (t.first + 1u64) % t.capacity
+        t.count -= 1u64
+    }
+    let index = (t.first + t.count) % t.capacity
+    if index == t.slots.len() { t.slots.push(move fact) }
+    else { t.slots[index] = move fact }
+    t.count += 1u64
+}
+
+pub fn TelemetryTap.drain(mut t: TelemetryTap, limit: u64) -> TelemetryBatch {
+    let batch = TelemetryBatch { facts: [], dropped: t.pending }
+    t.pending = 0
+    while batch.facts.len() < limit && t.count > 0 {
+        batch.facts.push(t.slots[t.first].clone())
+        t.first = (t.first + 1u64) % t.capacity
+        t.drained += 1u64
+        t.count -= 1u64
+    }
+    batch
+}
+
+priv struct RetrySession { id: str, interaction: str, code: str, count: u64 }
+priv struct Signal { kind: str, interaction: str, code: str, count: u64 }
+
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct DebtGuardrails {
+    pub unknown_certainty_count: u64,
+    pub realization_fault_count: u64,
+    pub authority_widening_count: u64,
+    pub contract_churn_count: u64,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DebtCompleteness {
+    pub complete: bool,
+    pub observed: u64,
+    pub dropped: u64,
+    pub evicted: u64,
+    pub overflowed: u64,
+    pub included_trust_tiers: Vec<str>,
+    pub excluded_untrusted_count: u64,
+}
+
+@derive(std.Json)
+pub struct DebtReport {
+    pub version: u64,
+    pub completeness: DebtCompleteness,
+    pub guardrails: DebtGuardrails,
+    pub findings: Vec<std.json.Value>,
+}
+
+/// One instance per trusted tier and projection. Bound session recency and
+/// signal cardinality separately. Keep untrusted events out of this tap.
+pub struct Telemetry {
+    priv projection: str,
+    priv tier: str,
+    priv session_cap: u64,
+    priv signal_cap: u64,
+    priv sessions: Vec<RetrySession>,
+    priv signals: Vec<Signal>,
+    priv coverage: DebtCompleteness,
+    priv guardrails: DebtGuardrails,
+}
+
+pub fn telemetry(projection: str, tier: str, session_cap: u64, signal_cap: u64) -> Option<Telemetry> {
+    if tier == "" || tier == "untrusted-external" || !valid_digest(projection) || session_cap == 0 || signal_cap == 0 {
+        return .None
+    }
+    .Some(Telemetry {
+        projection: projection.clone(), tier: tier.clone(), session_cap, signal_cap, sessions: [], signals: [],
+        coverage: DebtCompleteness { complete: true, observed: 0, dropped: 0, evicted: 0, overflowed: 0,
+            included_trust_tiers: [tier.clone()], excluded_untrusted_count: 0 },
+        guardrails: DebtGuardrails { unknown_certainty_count: 0, realization_fault_count: 0,
+            authority_widening_count: 0, contract_churn_count: 0 },
+    })
+}
+
+pub fn Telemetry.exclude_untrusted(mut t: Telemetry, count: u64) { t.coverage.excluded_untrusted_count += count }
+
+pub fn Telemetry.authority_diff(mut t: Telemetry, verdict: str) {
+    if verdict != "unchanged" { t.guardrails.contract_churn_count += 1u64 }
+    if verdict == "widened" || verdict == "footprint-expanded" || verdict == "mode-escalated" {
+        t.guardrails.authority_widening_count += 1u64
+    }
+}
+
+priv fn Telemetry.count(mut t: Telemetry, kind: str, interaction: str, code: str) {
+    for i in 0u64..t.signals.len() {
+        if t.signals[i].kind == kind && t.signals[i].interaction == interaction && t.signals[i].code == code {
+            t.signals[i].count += 1u64
+            return
+        }
+    }
+    if t.signals.len() >= t.signal_cap { t.coverage.overflowed += 1u64; return }
+    t.signals.push(Signal { kind: kind.clone(), interaction: interaction.clone(), code: code.clone(), count: 1 })
+}
+
+priv fn Telemetry.retry(mut t: Telemetry, fact: TelemetryFact) {
+    if fact.session == "" { return }
+    let count = 1u64
+    for i in 0u64..t.sessions.len() {
+        if t.sessions[i].id != fact.session { continue }
+        if fact.kind == "declared-error" && fact.code != "" && t.sessions[i].interaction == fact.interaction_id &&
+           t.sessions[i].code == fact.code { count += t.sessions[i].count }
+        let _ = (try t.sessions.remove(i)).ok()
+        break
+    }
+    if t.sessions.len() == t.session_cap {
+        let _ = (try t.sessions.remove(0)).ok()
+        t.coverage.evicted += 1u64
+    }
+    if count == 3 { t.count("retry-thrash", fact.interaction_id, fact.code) }
+    t.sessions.push(RetrySession { id: fact.session.clone(), count, interaction: fact.interaction_id.clone(),
+        code: if fact.kind == "declared-error" { fact.code.clone() } else { "" } })
+}
+
+pub fn Telemetry.ingest(mut t: Telemetry, batch: TelemetryBatch) {
+    t.coverage.dropped += batch.dropped
+    if batch.dropped > 0 { t.sessions = [] }
+    for f in batch.facts {
+        t.coverage.observed += 1u64
+        if f.kind != "seam-miss" { t.count("observed", f.interaction_id, "") }
+        if f.certainty == "unknown" { t.guardrails.unknown_certainty_count += 1u64 }
+        if f.kind == "fault" && f.code == "realization-failed" { t.guardrails.realization_fault_count += 1u64 }
+        if f.kind == "fault" && f.code == "invalid-input" { t.count("schema-friction", f.interaction_id, f.code) }
+        else if f.kind == "fault" { t.count("reliability-debt", f.interaction_id, f.code) }
+        else if f.kind == "denied" || f.kind == "seam-miss" { t.count("unmet-demand", f.interaction_id, f.code) }
+        t.retry(f)
+    }
+}
+
+pub fn Telemetry.report(t: Telemetry, offered: Vec<str>) -> DebtReport {
+    let coverage = t.coverage.clone()
+    coverage.complete = coverage.dropped == 0 && coverage.evicted == 0 && coverage.overflowed == 0
+    let findings = Vec.new<std.json.Value>()
+    let unused = offered.clone()
+    for signal in t.signals {
+        if signal.kind == "observed" {
+            for i in 0u64..unused.len() {
+                if unused[i] == signal.interaction { let _ = (try unused.remove(i)).ok(); break }
+            }
+            continue
+        }
+        if signal.count < 3 && (signal.kind == "unmet-demand" || signal.kind == "schema-friction") { continue }
+        let o = std.json.object()
+        o.push("kind", .Str(signal.kind.clone()))
+        o.push("trustTier", .Str(t.tier.clone()))
+        o.push("projectionDigest", .Str(t.projection.clone()))
+        o.push("interactionId", .Str(signal.interaction.clone()))
+        o.push("code", .Str(signal.code.clone()))
+        if (try parse_identity_json(std.json.encode(signal.count))).ok() is .Some(n) { o.push("count", n) }
+        findings.push(o.finish())
+    }
+    if unused.len() > 0 && (coverage.observed > 0 || !coverage.complete) {
+        let o = std.json.object()
+        o.push("kind", .Str("overbroad-projection"))
+        o.push("trustTier", .Str(t.tier.clone()))
+        o.push("projectionDigest", .Str(t.projection.clone()))
+        if coverage.complete {
+            o.push("disposition", .Str("candidate-narrowing"))
+            unused.sort_by_key(|s: str| -> str { s.clone() })
+            if (try parse_identity_json(std.json.encode(unused))).ok() is .Some(v) { o.push("narrowingCandidates", v) }
+        } else { o.push("disposition", .Str("indeterminate-under-lag")) }
+        findings.push(o.finish())
+    }
+    DebtReport { version: 1, completeness: coverage, guardrails: t.guardrails, findings }
+}

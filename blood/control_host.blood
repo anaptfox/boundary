@@ -1,0 +1,112 @@
+namespace boundary
+
+/// Trusted host configuration. The executable digest is the packaged
+/// implementation identity. The request and execution IDs are distinct.
+pub struct ControlImplementation {
+    pub execution_id: str,
+    pub realization_digest: str,
+    pub state_schema: std.json.Value,
+    pub preview_schema: std.json.Value,
+}
+
+pub fn ControlImplementation.digest(h: ControlImplementation, id: str, contract: str) -> str fails { ControlError } {
+    if !valid_opaque_id(h.execution_id) || !valid_schema(h.state_schema) || !valid_schema(h.preview_schema) {
+        fail ControlError.InvalidTarget
+    }
+    control_realization_digest(id, contract, h.realization_digest, h.state_schema, h.preview_schema)?
+}
+
+/// A request-only frame. The host supplies authenticated context separately
+/// from the checked envelope. Only the admitted request handler should create
+/// a proposal. No approval, execution, or journal capability is added here.
+pub struct ControlContext<C> {
+    pub actor: view C,
+    priv target: ControlTarget,
+    priv implementation: ControlImplementation,
+    priv path: Option<str>,
+    priv metadata: Option<std.json.Value>,
+    priv failure: std.cell.Cell<Option<ControlError>>,
+}
+
+pub fn ControlContext.request<C>(frame: ControlContext<C>, input: std.json.Value,
+    requested_by: str, root: Option<str>) -> ControlRequest fails { ControlError } {
+    let explicit: Option<str> = .None
+    let preconditions: Option<std.json.Value> = .None
+    if frame.metadata is .Some(meta) {
+        explicit = wire_value(meta, "idempotencyKey").as_str()
+        if wire_has(meta, "preconditions") { preconditions = .Some(wire_value(meta, "preconditions")) }
+    }
+    let request = ControlRequest {
+        target: frame.target.clone(), requested_by: requested_by.clone(), input: input.clone(),
+        idempotency_key: control_key(input, frame.path, explicit)?, revocation_key: root.clone(), preconditions,
+    }
+    request.validate()?
+    request
+}
+
+/// Validate private plan state and public preview before journal insertion.
+pub fn ControlContext.validate_plan<C>(frame: ControlContext<C>, plan: ControlPlan) fails { ControlError } {
+    if !accepts_value(frame.implementation.state_schema, plan.state) ||
+       !accepts_value(frame.implementation.preview_schema, plan.preview) { fail ControlError.InvalidRecord }
+}
+
+/// Translate only the typed, public request faults. Keep other host errors private.
+pub fn ControlContext.reject<C>(frame: ControlContext<C>, error: ControlError) -> Execution {
+    frame.failure.set(.Some(error))
+    .Failed
+}
+
+/// Check the live deployment when starting or reconciling a durable attempt.
+/// Revoking the originating Binding does not revoke persisted authority.
+pub fn Installation.check_control<C>(installation: Installation<C>, target: ControlTarget,
+    h: ControlImplementation) fails { ControlError } {
+    if installation.revoked() { fail ControlError.Revoked }
+    let .Some(op) = installation.program.find_operation(target.interaction_id) else { fail ControlError.InvalidTarget }
+    let .Some(handler) = installation.lookup(target.interaction_id, .Request) else { fail ControlError.InvalidTarget }
+    if handler.realization_id == h.execution_id || installation.id != target.installation_id ||
+       installation.digest != target.installation_digest ||
+       installation.program.digest != target.program_digest || op.digest != target.contract_digest ||
+       handler.realization_id != target.request_realization_id || h.execution_id != target.execution_realization_id ||
+       h.realization_digest != target.control_realization_digest || handler.control_digest != target.control_digest ||
+       h.digest(op.id, op.digest)? != target.control_digest { fail ControlError.InvalidTarget }
+}
+
+/// Use the normal live HostBinding invocation path, including all ancestor
+/// admission rules and request output validation. Pin the full installation
+/// program independently of the selected actual and expected programs.
+pub fn HostBinding.invoke_control<C>(b: HostBinding<ControlContext<C>>, req: CheckedInvocation,
+    actor: view C, h: ControlImplementation) -> Reply<std.json.Value> fails { ProtocolError, ControlError } {
+    if req.mode() != "request" { fail ProtocolError.ModeNotExposed }
+    let id = req.interaction_id()
+    let .Some(op) = b.installation.program.find_operation(id) else { fail ControlError.InvalidTarget }
+    let .Some(handler) = b.installation.lookup(id, .Request) else { fail ControlError.InvalidTarget }
+    let .Some(expected) = b.projection.program.find_operation(id) else { fail ControlError.InvalidTarget }
+    let target = ControlTarget {
+        binding_digest: wire_text(b.manifest, "bindingDigest"), projection_digest: b.projection.digest(),
+        installation_id: b.installation.id(), installation_digest: b.installation.digest(),
+        expected_program_digest: wire_text(b.manifest, "expectedProgramDigest"),
+        actual_program_digest: wire_text(b.manifest, "actualProgramDigest"),
+        program_digest: b.installation.program.digest(), interaction_id: id,
+        expected_contract_digest: expected.digest.clone(),
+        contract_digest: op.digest.clone(), request_realization_id: handler.realization_id.clone(),
+        execution_realization_id: h.execution_id.clone(), control_realization_digest: h.realization_digest.clone(),
+        control_digest: handler.control_digest.clone(),
+    }
+    b.installation.check_control(target, h)?
+    let frame = ControlContext<C> {
+        actor, target, implementation: h.clone(), path: wire_value(op.contract, "idempotencyKey").as_str(),
+        metadata: req.request_meta(), failure: std.cell.Cell.new<Option<ControlError>>(.None),
+    }
+    let response = b.invoke(req, frame)?
+    if wire_text(response.result, "cause") == "request-failed" && frame.failure.get() is .Some(error) {
+        let cause = match error {
+            .IdempotencyConflict => "idempotency-conflict",
+            .IdempotencyFenced => "idempotency-fenced",
+            .PreconditionFailed => "precondition-failed",
+            .Revoked => "revoked",
+            _ => "request-failed",
+        }
+        response.result = artifact_field(response.result, "cause", host_str(cause))
+    }
+    response
+}

@@ -11,11 +11,16 @@ import { execFileSync } from "node:child_process";
 import { canonicalJson, digestInteractionContract } from "@foxworth/boundary/program";
 import restrictions from "../../../conformance/v1/binding-restriction.json" with { type: "json" };
 import compatibility from "../../../conformance/v1/contract-compatibility.json" with { type: "json" };
+import traits from "../../../conformance/v1/contract-traits.json" with { type: "json" };
+import collections from "../../../conformance/v1/portable-collections.json" with { type: "json" };
+import paths from "../../../conformance/v1/schema-path-sanitization.json" with { type: "json" };
+import values from "../../../conformance/v1/schema-values.json" with { type: "json" };
+import footprints from "../../../conformance/v1/scoped-footprints.json" with { type: "json" };
 import faults from "../../../conformance/v1/fault-legality.json" with { type: "json" };
 import lifecycle from "../../../conformance/v1/host-lifecycle.json" with { type: "json" };
 import identity from "../../../conformance/v1/program.json" with { type: "json" };
 import { nativeTodo } from "../../../typescript/cross-language/native.ts";
-import { compareWithTypeScript } from "./differential.ts";
+import { checkPatternValues, compareWithTypeScript } from "./differential.ts";
 
 function send(input: string) {
   return execFileSync(process.argv[2], [], { encoding: "utf8", timeout: 5000, input });
@@ -32,8 +37,12 @@ function checkIdentity() {
   }
   // JSON.stringify would normalize these spellings before Blood sees them.
   assert.equal(send('{"op":"canon","value":{"b":[2,1.0],"a":-0.0}}'), '{"a":0,"b":[2,1]}');
-  assert.equal(run("canon", 1.125), "unsupported");
-  assert.equal(run("canon", Number.MAX_SAFE_INTEGER + 1), "unsupported");
+  const samples = [
+    1.125, 1e-6, 1e-7, 1e16, -1e20, Number("1.1234567890123457e17"), Number.MIN_VALUE,
+    Number.MAX_VALUE, Number.MAX_SAFE_INTEGER + 1, -0, -2.2250738585072014e-308,
+  ];
+  assert.equal(run("canon", samples), canonicalJson(samples));
+  assert.equal(send('{"op":"canon","value":1e400}'), "unsupported");
   assert.equal(send('{"op":"canon","value":{"a":1,"a":2}}'), "unsupported");
   assert.equal(run("canon", "\ud800"), "unsupported");
 
@@ -112,11 +121,69 @@ function checkCompatibility() {
     const reply = run("compat", { expected: contract, offered: contract });
     assert.equal(reply, "unsupported", JSON.stringify(outputSchema));
   }
+  for (const outputSchema of [
+    { minItems: 0.5 }, { maxLength: -1 }, { pattern: "a{4,2}" }, { pattern: "a{,3}" },
+    { not: { type: "unknown" } }, { anyOf: [{}, { items: true }] },
+    { properties: { id: { multipleOf: 2 } } }, { propertyNames: { pattern: "(?=x)" } },
+  ]) {
+    const invalid = { ...defaults, outputSchema };
+    for (const [expected, offered] of [[invalid, invalid], [defaults, invalid], [invalid, defaults]]) {
+      assert.equal(run("checked-compat", { expected, offered }), "false", JSON.stringify(outputSchema));
+    }
+  }
   const scoped = { ...defaults, reads: ["{input.title}"] };
   assert.equal(run("compat", { expected: defaults, offered: scoped }), "unsupported");
   console.log(
     "Blood matched", cases.length, "compatibility cases and rejected", unsupported.length, "unsupported schemas",
   );
+}
+
+function checkPortableCore() {
+  for (const { schema, input, expected, name } of paths.cases) {
+    assert.deepEqual(JSON.parse(run("issue", { schema, input })), expected, name);
+  }
+  assert.deepEqual(JSON.parse(run("issue", {
+    schema: { propertyNames: { pattern: "^[a-z]+$" } }, input: { SECRET_BAD_KEY: 1 },
+  })), { schemaPath: "$.<additional>", rule: "propertyNames" });
+  assert.equal(run("issue", { schema: { type: "integer" }, input: 1 }), "null");
+  for (const row of values.cases) {
+    // Preserve each original number token, including negative zero and exponents.
+    const request = `{"op":"value","value":{"schema":${row.schemaJson},"value":${row.valueJson}}}`;
+    assert.equal(send(request), String(row.accepted), row.name);
+  }
+  for (const row of values.refusedSchemas) {
+    assert.equal(send(`{"op":"schema","value":${row.schemaJson}}`), "false", row.name);
+  }
+  for (const { schema, values, name } of collections.cases) {
+    assert.equal(run("schema", schema), "true", name);
+    for (const { value, valid } of values) assert.equal(run("value", { schema, value }), String(valid), name);
+  }
+  for (const schema of collections.invalid) assert.equal(run("schema", schema), "false");
+  for (const { contract, canonical, digest } of traits.digests) {
+    assert.deepEqual(run("identity", contract).split("\n").slice(0, 2), [canonical, digest]);
+  }
+  const { defaults } = compatibility;
+  for (const row of [...compatibility.cases, ...traits.compatibility]) {
+    const expected = { ...defaults, ...row.expected };
+    const offered = { ...defaults, ...row.offered };
+    assert.equal(run("checked-compat", { expected, offered }), String(row.compatible), row.name);
+  }
+  for (const template of footprints.valid) assert.equal(run("footprint", template), "true", template);
+  for (const template of footprints.invalid) assert.equal(run("footprint", template), "false", template);
+  for (const { expected, offered, subsumes } of footprints.subsumption) {
+    assert.equal(run("subsumes", { expected, offered }), String(subsumes));
+  }
+  for (const { templates, input, expectedResolved } of footprints.resolution) {
+    assert.deepEqual(JSON.parse(run("resolve", { templates, input })), expectedResolved);
+  }
+  for (const { name, templates, input } of footprints.resolutionErrors) {
+    assert.equal(run("resolve", { templates, input }), "unsupported", name);
+  }
+  for (const { name, templates, inputSchema, valid } of footprints.compilePlaceholderChecks) {
+    const reply = run("identity", { ...defaults, inputSchema, reads: templates });
+    assert.equal(reply !== "unsupported", valid, name);
+  }
+  console.log("Blood's production API matched schema values, redacted paths, collections, compatibility, traits and scoped footprints");
 }
 
 function checkLifecycle() {
@@ -200,11 +267,14 @@ function checkFaults() {
   console.log("Blood matched the reviewed lifecycle and restriction cases and all 80 fault decisions");
 }
 
-for (const vector of [identity, lifecycle, restrictions, compatibility, faults]) assert.equal(vector.version, 1);
+for (const vector of [identity, lifecycle, restrictions, compatibility, faults, collections, values, traits, footprints, paths]) assert.equal(vector.version, 1);
 checkIdentity();
 await checkProgram();
 checkCompatibility();
+checkPortableCore();
 checkLifecycle();
 checkRestrictions();
 checkFaults();
-compareWithTypeScript((expected, offered) => run("compat", { expected, offered }));
+compareWithTypeScript("compat", run);
+compareWithTypeScript("checked-compat", run);
+checkPatternValues(run);

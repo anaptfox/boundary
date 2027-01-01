@@ -1,0 +1,120 @@
+namespace boundary
+
+/// Hash the canonical body with the domain separator used by Boundary v1.
+pub fn artifact_digest(domain: str, value: std.json.Value) -> str fails { IdentityError } {
+    let bytes = std.bytes.Bytes.with_capacity(128)
+    bytes.push_str(domain)
+    bytes.push_byte(0)
+    bytes.push_str(canonical_json(value)?)
+    let hex = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    "sha256:${hex}"
+}
+
+fn wire_value(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { std.NotFound {} => .Null }
+}
+
+fn wire_text(v: std.json.Value, key: str) -> str {
+    wire_value(v, key).as_str() ?? ""
+}
+
+fn wire_has(v: std.json.Value, key: str) -> bool {
+    v.get_view(key) is .Some(_)
+}
+
+fn wire_shape(v: std.json.Value, required: Vec<str>, optional: Vec<str>) -> bool {
+    let .Object { keys, .. } = v else { return false }
+    for key in required { if !wire_has(v, key) { return false } }
+    for i in 0u64..keys.len() { let key = keys[i].clone(); if !required.contains(key) && !optional.contains(key) { return false } }
+    true
+}
+
+fn wire_without(v: std.json.Value, key: str) -> std.json.Value {
+    let obj = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            if keys[i] != key { obj.push(keys[i], values[i].clone()) }
+        }
+    }
+    obj.finish()
+}
+
+@derive(std.Eq, Copy)
+pub enum ProtocolError {
+    InvalidJson, UnsupportedVersion, InvalidLimits, PayloadTooLarge, TooDeep, TooManyEntries, TooManyNodes,
+    StringTooLong, InvalidManifest, InvalidProgram, InvalidCatalog, InvalidProjection,
+    InvalidInvocation, StaleBinding, StaleInstallation, InteractionNotExposed, ModeNotExposed,
+    StaleContract, StaleRealization, InvalidInput, InvalidOutcome,
+}
+
+@derive(Copy)
+pub struct HandoffLimits {
+    pub bytes: u64, pub depth: u64, pub entries: u64, pub string_length: u64, pub nodes: u64,
+}
+
+pub fn default_limits() -> HandoffLimits {
+    HandoffLimits { bytes: 262144, depth: 32, entries: 1000, string_length: 65536, nodes: 10000 }
+}
+
+// The portable wire law counts UTF-16 units, including object keys.
+fn wire_length(text: str) -> u64 {
+    let n = 0u64
+    for c: u32 in text.chars() { n += if c > 65535u32 { 2u64 } else { 1u64 } }
+    n
+}
+
+fn check_tree(v: std.json.Value, limits: HandoffLimits, depth: u64, remaining: u64) -> u64 fails { ProtocolError } {
+    if remaining == 0 { fail ProtocolError.TooManyNodes }
+    let left = remaining - 1u64
+    if v.is_array() || v.is_object() {
+        if depth >= limits.depth { fail ProtocolError.TooDeep }
+        if v.len() > limits.entries { fail ProtocolError.TooManyEntries }
+    }
+    if v is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            if wire_length(keys[i]) > limits.string_length { fail ProtocolError.StringTooLong }
+            left = check_tree(values[i], limits, depth + 1u64, left)?
+        }
+    }
+    if v is .List { items } {
+        for i in 0u64..items.len() { left = check_tree(items[i], limits, depth + 1u64, left)? }
+    }
+    if v is .Str { value } {
+        if wire_length(value) > limits.string_length { fail ProtocolError.StringTooLong }
+    }
+    left
+}
+
+/// Reject overlong frames before parsing. Check duplicate keys and nonfinite numbers
+/// before decoding optional fields or dispatching a handler.
+pub fn checked_payload(text: str, limits: HandoffLimits) -> std.json.Value fails { ProtocolError } {
+    if limits.bytes == 0 || limits.depth == 0 || limits.entries == 0 || limits.string_length == 0 || limits.nodes == 0 {
+        fail ProtocolError.InvalidLimits
+    }
+    if text.len > limits.bytes { fail ProtocolError.PayloadTooLarge }
+    // Blood v0.0.19 std/json/map_tests.blood:723-732 and parse.blood:699.
+    // The iterative parser enforces the depth limit before allocating a recursive Value.
+    let v = try {
+        let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { max_depth: limits.depth, surrogates: .Reject })?
+        doc.decode<std.json.Value>()?
+    } catch {
+        std.json.Bad { expected, .. } => {
+            if expected.ends_with("levels of nesting") { fail ProtocolError.TooDeep }
+            fail ProtocolError.InvalidJson
+        }
+    }
+    let _ = check_tree(v, limits, 0, limits.nodes)?
+    let body = try { canonical_json(v)? } catch { _ => fail ProtocolError.InvalidJson }
+    if body.len > limits.bytes { fail ProtocolError.PayloadTooLarge }
+    v
+}
+
+pub fn valid_request_meta(meta: std.json.Value) -> bool {
+    if !wire_shape(meta, [], ["idempotencyKey", "preconditions"]) { return false }
+    if wire_has(meta, "idempotencyKey") {
+        let key = wire_text(meta, "idempotencyKey")
+        if key.len == 0 || key.len > 256 { return false }
+        for i in 0u64..key.len { if key.byte(i) < 33 || key.byte(i) > 126 { return false } }
+    }
+    !wire_has(meta, "preconditions") || !wire_value(meta, "preconditions").is_null()
+}

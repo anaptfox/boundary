@@ -1,0 +1,67 @@
+namespace boundary
+
+/// Explicit arity distinguishes an omitted argument from a required nullable one.
+pub struct Definition {
+    pub contract: std.json.Value,
+    pub arity: u64 = 1u64,
+}
+
+struct Operation {
+    id: str,
+    digest: str,
+    contract: std.json.Value,
+    arity: u64,
+}
+
+pub struct Program {
+    priv operations: Vec<Operation>,
+    priv digest: str,
+}
+
+pub fn Program.digest(p: Program) -> str { p.digest.clone() }
+
+fn Program.find_operation(p: Program, id: str) -> Option<Operation> {
+    for op in p.operations { if op.id == id { return .Some(op.clone()) } }
+    .None
+}
+
+fn host_field(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { std.NotFound {} => std.json.Value.Null }
+}
+
+fn host_str(s: str) -> std.json.Value { .Str { value: s.clone() } }
+fn host_num(n: u64) -> std.json.Value { .Number { value: std.json.Number { text: "${n}" } } }
+
+/// Compile the entire closed collection before allocating any live authority.
+pub fn compile_interactions(definitions: Vec<Definition>) -> Program fails { IdentityError } {
+    let bodies = Vec.new<std.json.Value>()
+    let operations = Vec.new<Operation>()
+    for d in definitions {
+        let id = contract_identity(d.contract)?
+        if d.arity > 1 || (d.arity == 0 && !accepts_value(host_field(d.contract, "inputSchema"), .Null)) {
+            fail IdentityError.InvalidContract
+        }
+        bodies.push(d.contract.clone())
+        operations.push(Operation { id: id.interaction_id, digest: id.contract_digest, contract: d.contract.clone(), arity: d.arity })
+    }
+    operations.sort_by_key(|op: Operation| -> str { op.id.clone() })
+    Program { operations, digest: program_identity(bodies)?.program_digest }
+}
+
+pub fn Program.manifest(p: Program) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for op in p.operations {
+        let row = std.json.object()
+        row.push("version", host_num(1))
+        row.push("contract", op.contract)
+        row.push("contractDigest", host_str(op.digest))
+        row.push("docs", std.json.object().finish())
+        row.push("annotations", std.json.object().finish())
+        items.push(row.finish())
+    }
+    let o = std.json.object()
+    o.push("version", host_num(1))
+    o.push("programDigest", host_str(p.digest))
+    o.push("interactions", .List { items })
+    o.finish()
+}

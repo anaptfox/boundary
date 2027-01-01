@@ -27,20 +27,28 @@ pub fn parse_identity_json(text: str) -> std.json.Value fails { std.json.Bad } {
     doc.decode<std.json.Value>()?
 }
 
-// Blood v0.0.19 std/json/dom.blood:121-132 preserves number text and duplicate keys.
-priv fn canonical_number(raw: str) -> str fails { IdentityError } {
-    if raw == "-0" || raw == "-0.0" { return "0" }
-    let b = std.bytes.of_str(raw)
-    if b.len() == 5 && b[0] >= '1' && b[0] <= '9' && b[1] == 'e' && b[2] == '+' &&
-       b[3] >= '2' && b[3] <= '9' && b[4] >= '0' && b[4] <= '9' && (b[3] > '2' || b[4] > '0') {
-        return raw.clone()
+// Blood v0.0.19 std/json/value_tests.blood:10-72 and std/text/float_tests.blood:80-105.
+// Keep shortest round-trip digits, but use ECMAScript's decimal cutoffs and exponent sign.
+priv fn canonical_number(v: std.json.Value) -> str fails { IdentityError } {
+    let .Some(n) = v.as_f64() else { fail IdentityError.UnsupportedNumber }
+    if n == 0.0 { return "0" }
+    let raw: str = ""
+    raw.push_f64_shortest_compact(n)
+    let parts = raw.split("e")
+    if parts.len() == 1 { return raw }
+    let exp = try { std.json.decode<i64>(parts[1])? } catch { _ => { fail IdentityError.UnsupportedNumber } }
+    if exp < -6 { return raw }
+    if exp >= 21 { return parts[0].concat("e+").concat(parts[1]) }
+    let digits = parts[0].replace(".", "").replace("-", "")
+    let sign = if n < 0.0 { "-" } else { "" }
+    if exp < 0 {
+        let zeros = std.text.repeat("0", (-exp - 1).to_u64())
+        return "${sign}0.${zeros}${digits}"
     }
-    let integral = try { raw.strip_suffix(".0")? } catch { std.NotFound {} => raw.clone() }
-    let n = try { std.json.decode<i64>(integral)? } catch { _ => { fail IdentityError.UnsupportedNumber } }
-    if n < -9007199254740991 || n > 9007199254740991 || std.json.encode(n) != integral {
-        fail IdentityError.UnsupportedNumber
-    }
-    integral
+    // Blood switches to scientific notation at 1e16, where all binary64s are integral.
+    if digits.len > exp.to_u64() + 1u64 { fail IdentityError.UnsupportedNumber }
+    let zeros = std.text.repeat("0", exp.to_u64() + 1u64 - digits.len)
+    "${sign}${digits}${zeros}"
 }
 
 priv fn canonical(v: std.json.Value, depth: u64) -> str fails { IdentityError } {
@@ -67,30 +75,29 @@ priv fn canonical(v: std.json.Value, depth: u64) -> str fails { IdentityError } 
         let body = std.text.join(parts, ",")
         return "[${body}]"
     }
-    if v is .Number { value } { return canonical_number(value.text)? }
+    if v.is_number() { return canonical_number(v)? }
     v.encode()
 }
 
 /// Canonicalize parsed JSON, sorting object keys by UTF-8 bytes.
 /// Use parse_identity_json when starting from external text.
-/// Accept safe integers (also with a .0 suffix) and one-digit positive
-/// mantissas in normalized scientific notation with exponents +21 to +99.
+/// Numbers use finite binary64 semantics, including rounding and negative zero.
 pub fn canonical_json(value: std.json.Value) -> str fails { IdentityError } {
     canonical(value, 0u64)?
 }
 
-priv fn normalized_effects(v: std.json.Value) -> bool {
+priv fn valid_effects(v: std.json.Value, schema: std.json.Value, ordered: bool) -> bool {
     let .List { items } = v else { return false }
     let previous: str = ""
     for i in 0u64..items.len() {
         let .Some(name) = items[i].as_str() else { return false }
-        if name <= previous || std.text.trim(name) != name { return false }
+        if (ordered && name <= previous) || !schema_footprint(name, schema) { return false }
         previous = name.clone()
     }
     true
 }
 
-priv fn valid_key_path(path: str) -> bool {
+pub fn valid_key_path(path: str) -> bool {
     let in_segment = false
     for i in 0u64..path.len {
         let c = path.byte(i)
@@ -101,7 +108,7 @@ priv fn valid_key_path(path: str) -> bool {
     in_segment
 }
 
-priv fn contract_id(v: std.json.Value) -> str fails { IdentityError } {
+fn contract_id(v: std.json.Value, ordered: bool) -> str fails { IdentityError } {
     let .Object { keys, values } = v else { fail IdentityError.InvalidContract }
     if keys.len() != values.len() { fail IdentityError.InvalidObject }
     let id = try { v.get("id")?.as_str() ?? "" } catch { std.NotFound {} => { fail IdentityError.InvalidContract } }
@@ -110,10 +117,10 @@ priv fn contract_id(v: std.json.Value) -> str fails { IdentityError } {
     for i in 0u64..keys.len() {
         let ok = match keys[i] {
             "id" => true,
-            "version" => { required += 1; values[i].as_i64() == .Some(1) },
-            "inputSchema" | "outputSchema" => { required += 1; values[i].is_object() },
-            "reads" | "changes" => { required += 1; normalized_effects(values[i]) },
-            "errorSchema" => values[i].is_object(),
+            "version" => { required += 1; values[i].as_f64() == .Some(1.0) },
+            "inputSchema" | "outputSchema" => { required += 1; schema_tree(values[i]) },
+            "reads" | "changes" => { required += 1; valid_effects(values[i], schema_member(v, "inputSchema"), ordered) },
+            "errorSchema" => schema_tree(values[i]),
             "compensates" => {
                 let target = values[i].as_str() ?? ""
                 valid_interaction_id(target) && target != id
@@ -140,12 +147,16 @@ priv fn identity_digest(domain: str, body: str) -> str {
 priv struct ContractBody { id: str, body: str }
 
 priv fn normalized_body(contract: std.json.Value) -> ContractBody fails { IdentityError } {
-    ContractBody { id: contract_id(contract)?, body: canonical_json(contract)? }
+    let body = canonical_json(contract)?
+    ContractBody { id: contract_id(contract, true)?, body }
 }
 
-/// Identify a normalized Boundary v1 contract body. The caller must validate
-/// schemas, footprint placeholders and traits before computing identity.
-/// This checks the envelope and requires sorted, distinct reads and changes.
+/// Validate a normalized v1 body, including nested schemas, footprints and traits.
+pub fn valid_contract(contract: std.json.Value) -> bool {
+    (try normalized_body(contract)).ok() is .Some(_)
+}
+
+/// Identify a validated v1 contract with sorted, distinct reads and changes.
 pub fn contract_identity(contract: std.json.Value) -> InteractionIdentity fails { IdentityError } {
     let normalized = normalized_body(contract)?
     normalized.identity()

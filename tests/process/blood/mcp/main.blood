@@ -1,0 +1,37 @@
+namespace deploy
+
+priv fn principal(_actor: Session) -> Option<str> { .Some("agent") }
+
+// Blood v0.0.19 (2d107f1), std/io_tests.blood:139-151,408-419 and std/io.blood:418-426.
+// Blood v0.0.28 (43475fb3), std/io_tests.blood:349-360 and std/io/lib.blood:413-421.
+// Each response is written immediately. Stop on oversized lines instead of
+// treating a suffix of that line as a fresh request.
+pub fn main() needs { std.sys.Stdio } fails {
+    std.sys.IoError, std.io.TooLong, std.Malformed, std.json.Bad, boundary.IdentityError,
+    boundary.Unrealized, boundary.GrantError, boundary.ProtocolError, boundary.McpError,
+} {
+    let program = release_program()?
+    let handlers = release_handlers()?
+    let installation = boundary.install_interactions<Session>(program, "deploy:local", handlers)?
+    defer installation.close()
+    let projection = release_projection(program)?
+    let binding = boundary.bind_projection<Session>(projection, installation, admit)?
+    defer binding.close()
+    let policy = boundary.GrantPolicy { principal: "agent", owner_only: [], confirm_first: [] }
+    let h = boundary.grant_session<Session>(binding, projection, policy, principal, admit)?
+    defer h.close()
+    let actor = Session { owner: false, writes: std.cell.Cell.new<u64>(0u64) }
+    let server = boundary.mcp_server<Session>(h, actor, "boundary-deploy", "1", [
+        boundary.McpTool { name: "live", alias: "live", mode: .Direct, title: "Current version" },
+        boundary.McpTool { name: "preview", alias: "promote", mode: .Request, description: "Propose a release" },
+        boundary.McpTool { name: "promote", alias: "promote", mode: .Direct },
+    ])?
+    let reader = std.io.StdinLineReader.new(std.io.Options.bounded(boundary.default_limits().bytes))
+    loop {
+        let .Some(line) = reader.next_line()? else { break }
+        if line == "" { continue }
+        if server.handle(h, actor, line) is .Some(response) {
+            std.sys.Stdio.write_out("${response.encode()}\n")?
+        }
+    }
+}

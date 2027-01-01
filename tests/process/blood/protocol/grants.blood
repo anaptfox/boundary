@@ -1,0 +1,51 @@
+namespace deploy
+
+// This test process receives the host's stored row and request independently.
+// In a long-lived host, lookup reads the current row from its registry.
+struct Visit {
+    job: view std.json.Value,
+    checks: std.cell.Cell<u64>,
+}
+
+priv fn lookup_grant(v: Visit) -> Option<boundary.GrantCheck> {
+    v.checks.set(v.checks.get() + 1u64)
+    if v.checks.get() == number(v.job, "removedOn") { return .None }
+    let .Some(stored) = (try v.job.get("stored")).ok() else { return .None }
+    let .Some(scope) = (try stored.get("scope")).ok() else { return .None }
+    let .Some(.List { items }) = (try scope.get("locations")).ok() else { return .None }
+    let matched = false
+    for i in 0u64..items.len() {
+        if items[i].as_str() == .Some(arg(v.job, "location")) { matched = true }
+    }
+    if !matched { return .None }
+    .Some(boundary.GrantCheck { stored: stored.clone(), token_hash: arg(v.job, "hash"),
+        presented: arg(v.job, "token"), now: arg(v.job, "now") })
+}
+
+priv fn permit_visit(_p: boundary.Pins, _input: std.json.Value, _v: Visit) -> bool { true }
+priv fn display(_input: std.json.Value, _v: Visit) -> boundary.Execution {
+    .Value { value: .Str { value: "v1" } }
+}
+
+fn grant_job(job: std.json.Value) -> str fails { boundary.GrantError, boundary.IdentityError,
+    boundary.Unrealized, std.json.Bad } {
+    let program = release_program()?
+    let p = boundary.project_interactions(program, [
+        boundary.Selection { alias: "live", id: "app.live", modes: .Direct },
+    ])?
+    let handlers: Vec<boundary.Realization<Visit>> = [
+        boundary.Realization<Visit> { id: "app.live", mode: .Direct, realization_id: "live:1", run: display },
+    ]
+    let i = boundary.install_interactions<Visit>(program, "deploy:registry", handlers)?
+    defer i.close()
+    let b = boundary.bind_projection<Visit>(p, i, permit_visit)?
+    defer b.close()
+    if arg(job, "action") == "inspect" { return b.manifest().encode() }
+    let actor = Visit { job, checks: std.cell.Cell.new<u64>(0u64) }
+    let session = boundary.restore_grant<Visit>(b, actor, [], [], lookup_grant, permit_visit)?
+    defer session.close()
+    let _ = session.discover(actor)?
+    let result = session.invoke("live", .Direct, .Null, actor)?
+    if result is .Returned { value } { return value.encode() }
+    "rejected"
+}

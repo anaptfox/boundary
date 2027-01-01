@@ -1,0 +1,24 @@
+namespace boundary
+
+/// Compose independent declaration sets by interaction identity. Repeated IDs
+/// are rejected even if both declarations have byte-identical contracts.
+pub fn compose_programs(programs: Vec<Program>) -> Program fails { IdentityError } {
+    let defs = Vec.new<Definition>()
+    for p in programs {
+        for op in p.operations { defs.push(Definition { contract: op.contract.clone(), arity: op.arity }) }
+    }
+    compile_interactions(defs)?
+}
+
+/// Preserve only selected modes. Projection construction checks alias collisions.
+pub fn compose_projections(modules: Vec<Projection>) -> Projection fails { IdentityError } {
+    let defs = Vec.new<Definition>()
+    let selections = Vec.new<Selection>()
+    for p in modules {
+        for s in p.selected {
+            defs.push(Definition { contract: s.op.contract.clone(), arity: s.op.arity })
+            selections.push(Selection { alias: s.alias.clone(), id: s.op.id.clone(), modes: s.modes })
+        }
+    }
+    project_interactions(compile_interactions(defs)?, selections)?
+}

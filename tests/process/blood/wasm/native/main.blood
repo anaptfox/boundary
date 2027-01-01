@@ -1,0 +1,27 @@
+namespace measure
+
+struct Sample {
+    expected: std.json.Value,
+    offered: std.json.Value,
+}
+
+// Blood 0.0.19 std/compress/gzip_tests.blood:510-521 uses the native timer
+// around the batch. Keep process launch, JSON decoding and stdio outside it.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    let bytes = std.sys.Stdio.read_all_bytes(1048576u64)?
+    let input = boundary.parse_identity_json(std.bytes.to_str(bytes.view_of())?)?
+    let .List { items } = input else { return }
+    let cases = Vec.new<Sample>()
+    for i in 0u64..items.len() {
+        cases.push(Sample { expected: items[i].get("expected")?, offered: items[i].get("offered")? })
+    }
+    for _round in 0u64..21u64 {
+        let accepted = 0u64
+        let start = std.perf.now_ns()
+        for sample in cases {
+            if boundary.compatible_contract(sample.expected, sample.offered) { accepted += 1 }
+        }
+        let elapsed = std.perf.now_ns() - start
+        std.sys.Stdio.write_out("${elapsed} ${accepted}\n")?
+    }
+}

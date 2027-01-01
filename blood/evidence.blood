@@ -1,0 +1,60 @@
+namespace boundary
+
+priv struct EvidenceIdentity { issuer: str, id: str, kind: str, linked: bool }
+
+priv fn remember_evidence(mut seen: Vec<EvidenceIdentity>, reference: std.json.Value, expected: str) -> bool {
+    if !wire_shape(reference, ["kind", "namespace", "id"], []) { return false }
+    let kind = wire_text(reference, "kind")
+    let issuer = wire_text(reference, "namespace")
+    let id = wire_text(reference, "id")
+    let linked = expected == ""
+    if !valid_opaque_id(issuer) || !valid_opaque_id(id) || (!linked && kind != expected) { return false }
+    if kind != "invocation" && kind != "evidence" && kind != "subject" && kind != "receipt" && kind != "attempt" { return false }
+    for item in seen {
+        if item.issuer != issuer || item.id != id { continue }
+        if item.kind != kind || item.linked || kind == "invocation" || kind == "evidence" { return false }
+    }
+    seen.push(EvidenceIdentity { issuer, id, kind, linked })
+    true
+}
+
+/// Explicit public links only. A completed observation can describe an
+/// uncertain subject. Neither implies an ordering or authority.
+pub fn valid_execution_evidence(v: std.json.Value) -> bool {
+    if (try canonical_json(v)).ok() is .None || !wire_shape(v, ["version", "reference", "invocation"],
+        ["subject", "parents", "children", "attempt", "receipt"]) || wire_value(v, "version").as_i64() != .Some(1) {
+        return false
+    }
+    let seen = Vec.new<EvidenceIdentity>()
+    let invoked = wire_value(v, "invocation")
+    if !wire_shape(invoked, ["reference", "observation"], []) ||
+       !valid_observation(wire_value(invoked, "observation")) ||
+       !remember_evidence(mut seen, wire_value(v, "reference"), "evidence") ||
+       !remember_evidence(mut seen, wire_value(invoked, "reference"), "invocation") { return false }
+    if wire_has(v, "subject") {
+        let subject = wire_value(v, "subject")
+        if !wire_shape(subject, ["reference", "state"], []) ||
+           !remember_evidence(mut seen, wire_value(subject, "reference"), "subject") { return false }
+        let state = wire_text(subject, "state")
+        if state != "pending" && state != "completed" && state != "not-started" &&
+           state != "not-completed" && state != "uncertain" { return false }
+    }
+    for key in ["attempt", "receipt"] {
+        if wire_has(v, key) && !remember_evidence(mut seen, wire_value(v, key), key) { return false }
+    }
+    for key in ["parents", "children"] {
+        if !wire_has(v, key) { continue }
+        let .List { items } = wire_value(v, key) else { return false }
+        if items.len() > 128 { return false }
+        for i in 0u64..items.len() { if !remember_evidence(mut seen, items[i], "") { return false } }
+    }
+    true
+}
+
+@derive(std.Eq, Copy)
+pub enum EvidenceDelivery { Invalid, Published, DeliveryFailed }
+
+pub fn publish_execution_evidence(event: std.json.Value, publish: |std.json.Value| -> bool) -> EvidenceDelivery {
+    if !valid_execution_evidence(event) { return .Invalid }
+    if publish(event) { .Published } else { .DeliveryFailed }
+}

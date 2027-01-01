@@ -1,0 +1,378 @@
+namespace boundary_typed
+
+// ---------------------------------------------------------------------------
+// SurfaceBinding, BindingController, BoundSurface, BindResult
+// ---------------------------------------------------------------------------
+
+linear struct AdmissionStage<C> {
+    admit: fn(C, AdmissionRequest) -> AdmissionDecision,
+    revoked: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+/// Complete live binding pinning one `Projection` against one `Installation`.
+/// Never owns caller context; context is supplied per invocation.
+pub linear struct SurfaceBinding<C> {
+    priv manifest: BindingManifest,
+    priv projection_manifest: ProjectionManifest,
+    priv inst_revoked: std.sync.Shared<std.sync.Atomic<bool>>,
+    priv stages: Vec<AdmissionStage<C>>,
+}
+
+/// Host-held lifecycle authority for one `SurfaceBinding`.
+pub linear struct BindingController {
+    priv revoked: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+/// Bound projection plus its host-only revocation controller.
+pub linear struct BoundSurface<C> {
+    pub binding: SurfaceBinding<C>,
+    pub controller: BindingController,
+}
+
+/// Atomic binding result: either every selected alias/mode is bound, or nothing is callable.
+pub linear enum BindResult<C> {
+    Bound { bound: BoundSurface<C> },
+    Unrealized { report: UnrealizedReport },
+}
+
+/// Unwrap a `BindResult<C>` into a `BoundSurface<C>`, failing with `UnrealizedReport` if unrealized.
+pub fn BindResult.into_bound<C>(move res: BindResult<C>) -> BoundSurface<C> fails { UnrealizedReport } {
+    match move res {
+        .Bound { bound } => bound,
+        .Unrealized { report } => fail report,
+    }
+}
+
+pub fn BindingController.revoked(ctrl: BindingController) -> bool {
+    ctrl.revoked.with { flag: std.sync.Atomic<bool> => flag.load(.Acquire) }
+}
+
+pub fn BindingController.revoke(ctrl: BindingController) -> bool {
+    !ctrl.revoked.with { flag: std.sync.Atomic<bool> => flag.swap(true, .AcqRel) }
+}
+
+pub fn BindingController.close(move ctrl: BindingController) {
+    let BindingController { revoked } = move ctrl
+    std.sync.Shared.release_atomic<bool>(move revoked)
+}
+
+pub fn SurfaceBinding.manifest<C>(b: SurfaceBinding<C>) -> BindingManifest { b.manifest.clone() }
+
+pub fn SurfaceBinding.projection_manifest<C>(b: SurfaceBinding<C>) -> ProjectionManifest {
+    b.projection_manifest.clone()
+}
+
+pub fn SurfaceBinding.revoked<C>(b: SurfaceBinding<C>) -> bool {
+    if b.inst_revoked.with({ flag: std.sync.Atomic<bool> => flag.load(.Acquire) }) { return true }
+    for stage in b.stages {
+        if stage.revoked.with({ flag: std.sync.Atomic<bool> => flag.load(.Acquire) }) { return true }
+    }
+    false
+}
+
+pub fn SurfaceBinding.close<C>(move b: SurfaceBinding<C>) {
+    let SurfaceBinding { inst_revoked, stages, .. } = move b
+    std.sync.Shared.release_atomic<bool>(move inst_revoked)
+    for stage in move stages {
+        let AdmissionStage { revoked, .. } = move stage
+        std.sync.Shared.release_atomic<bool>(move revoked)
+    }
+}
+
+pub fn BoundSurface.close<C>(move bound: BoundSurface<C>) {
+    let BoundSurface { binding, controller } = move bound
+    binding.close()
+    controller.close()
+}
+
+/// Restrict an existing `SurfaceBinding` with an additional child admission policy.
+/// Parent policies always run first; revoking a parent revokes every child.
+pub fn SurfaceBinding.restrict<C>(
+    b: SurfaceBinding<C>,
+    additional: fn(C, AdmissionRequest) -> AdmissionDecision,
+) -> BoundSurface<C> fails { boundary.BindError } {
+    if b.revoked() { fail boundary.BindError.Revoked }
+    let stages = Vec.new<AdmissionStage<C>>()
+    for stage in b.stages {
+        stages.push(AdmissionStage<C> { admit: stage.admit, revoked: stage.revoked.share() })
+    }
+    let child_flag = std.sync.Shared.new_atomic<bool>(false)
+    let ctrl_flag = child_flag.share()
+    stages.push(AdmissionStage<C> { admit: additional, revoked: move child_flag })
+    BoundSurface<C> {
+        binding: SurfaceBinding<C> {
+            manifest: b.manifest.clone(),
+            projection_manifest: b.projection_manifest.clone(),
+            inst_revoked: b.inst_revoked.share(),
+            stages: move stages,
+        },
+        controller: BindingController { revoked: move ctrl_flag },
+    }
+}
+
+priv fn build_actual_program(descs: Vec<InteractionDescriptor>) -> Program fails { ProgramError } {
+    let pb = Program.builder()
+    for i in 0u64..descs.len() {
+        pb = pb.add(descs[i])?
+    }
+    pb.finish()?
+}
+priv fn find_installed_entry(entries: Vec<InstalledEntry>, id: str) -> Option<InstalledEntry> {
+    for i in 0u64..entries.len() {
+        if entries[i].interaction.interaction_id_str() == id {
+            return .Some(entries[i].clone())
+        }
+    }
+    .None
+}
+
+/// Atomically bind a `Projection` against an `Installation` with a typed admission policy.
+/// Returns `BindResult.Unrealized` if any selected interaction or mode cannot be realized.
+pub fn bind_projection<C>(
+    projection: Projection,
+    installation: Installation,
+    admit: fn(C, AdmissionRequest) -> AdmissionDecision,
+) -> BindResult<C> {
+    let proj_manifest = projection.manifest()
+    let inst_manifest = installation.manifest()
+    let proj_entries = proj_manifest.interactions()
+
+    if installation.revoked() {
+        let issues = Vec.with_capacity<UnrealizedIssue>(proj_entries.len())
+        for i in 0u64..proj_entries.len() {
+            issues.push(UnrealizedIssue {
+                alias: proj_entries[i].alias.clone(),
+                interaction_id: proj_entries[i].interaction_id.clone(),
+                mode: .None,
+                reason: .InstallationRevoked,
+                message: "the Installation was revoked before binding",
+            })
+        }
+        return .Unrealized {
+            report: UnrealizedReport {
+                projection: proj_manifest,
+                installation_id: inst_manifest.installation_id.clone(),
+                issues: move issues,
+            },
+        }
+    }
+
+    let bound_list = Vec.new<BoundInteraction>()
+    let issues = Vec.new<UnrealizedIssue>()
+    let actual_descs = Vec.new<InteractionDescriptor>()
+    let actual_avail = Vec.new<InstallationAvailability>()
+
+    for i in 0u64..proj_entries.len() {
+        let sel = proj_entries[i]
+        let id_str = sel.interaction_id.as_str()
+        let .Some(inst_entry) = find_installed_entry(installation.entries, id_str) else {
+            issues.push(UnrealizedIssue {
+                alias: sel.alias.clone(),
+                interaction_id: sel.interaction_id.clone(),
+                mode: .None,
+                reason: .MissingInteraction,
+                message: "the Installation does not realize this interaction",
+            })
+            continue
+        }
+        if inst_entry.interaction.contract_digest() != sel.expected_contract_digest {
+            issues.push(UnrealizedIssue {
+                alias: sel.alias.clone(),
+                interaction_id: sel.interaction_id.clone(),
+                mode: .None,
+                reason: .IncompatibleContract,
+                message: "installed contract digest differs from expected projection contract",
+            })
+            continue
+        }
+        if inst_entry.interaction.input_arity() != sel.input_arity {
+            issues.push(UnrealizedIssue {
+                alias: sel.alias.clone(),
+                interaction_id: sel.interaction_id.clone(),
+                mode: .None,
+                reason: .IncompatibleArity,
+                message: "expected and actual input arities differ",
+            })
+            continue
+        }
+
+        let bound_direct: Option<RealizationId> = .None
+        let bound_req: Option<InstallationRequestAvailability> = .None
+        let mode_ok = true
+
+        if sel.modes.contains(.Direct) {
+            if inst_entry.direct is .Some(rid) {
+                bound_direct = .Some(rid.clone())
+                bound_list.push(BoundInteraction {
+                    alias: sel.alias.clone(),
+                    interaction_id: sel.interaction_id.clone(),
+                    expected_contract_digest: sel.expected_contract_digest.clone(),
+                    actual_contract_digest: inst_entry.interaction.contract_digest(),
+                    input_arity: sel.input_arity,
+                    mode: .Direct,
+                    realization_id: rid.clone(),
+                    request: .None,
+                })
+            } else {
+                mode_ok = false
+                issues.push(UnrealizedIssue {
+                    alias: sel.alias.clone(),
+                    interaction_id: sel.interaction_id.clone(),
+                    mode: .Some(.Direct),
+                    reason: .MissingDirect,
+                    message: "the Installation does not realize direct mode",
+                })
+            }
+        }
+
+        if sel.modes.contains(.Request) {
+            if inst_entry.request is .Some(req_av) {
+                bound_req = .Some(req_av.clone())
+                bound_list.push(BoundInteraction {
+                    alias: sel.alias.clone(),
+                    interaction_id: sel.interaction_id.clone(),
+                    expected_contract_digest: sel.expected_contract_digest.clone(),
+                    actual_contract_digest: inst_entry.interaction.contract_digest(),
+                    input_arity: sel.input_arity,
+                    mode: .Request,
+                    realization_id: req_av.realization_id.clone(),
+                    request: .Some(BoundRequest {
+                        control_digest: req_av.control_digest.clone(),
+                        preview_schema: req_av.preview_schema.clone(),
+                    }),
+                })
+            } else {
+                mode_ok = false
+                issues.push(UnrealizedIssue {
+                    alias: sel.alias.clone(),
+                    interaction_id: sel.interaction_id.clone(),
+                    mode: .Some(.Request),
+                    reason: .MissingRequest,
+                    message: "the Installation does not realize request mode",
+                })
+            }
+        }
+
+        if mode_ok {
+            actual_descs.push(inst_entry.interaction.descriptor())
+            actual_avail.push(InstallationAvailability {
+                interaction_id: sel.interaction_id.clone(),
+                direct: move bound_direct,
+                request: move bound_req,
+            })
+        }
+    }
+
+    if issues.len() > 0u64 {
+        return .Unrealized {
+            report: UnrealizedReport {
+                projection: proj_manifest,
+                installation_id: inst_manifest.installation_id.clone(),
+                issues: move issues,
+            },
+        }
+    }
+
+    // Build actual_program and actual_catalog (sorted by interaction ID).
+    actual_avail.sort_by_key { a: InstallationAvailability => a.interaction_id.as_str() }
+    let actual_prog_res: Result<Program, str> = try { Result.Ok(build_actual_program(actual_descs)?) } catch { e => Result.Err(e.message) }
+    let actual_program = match actual_prog_res {
+        .Ok(prog) => prog,
+        .Err(msg) => {
+            let fallback_issues = Vec.new<UnrealizedIssue>()
+            if proj_entries.len() > 0u64 {
+                fallback_issues.push(UnrealizedIssue {
+                    alias: proj_entries[0].alias.clone(),
+                    interaction_id: proj_entries[0].interaction_id.clone(),
+                    mode: .None,
+                    reason: .InvalidLifecycleArtifact,
+                    message: move msg,
+                })
+            }
+            return .Unrealized {
+                report: UnrealizedReport {
+                    projection: proj_manifest,
+                    installation_id: inst_manifest.installation_id.clone(),
+                    issues: move fallback_issues,
+                },
+            }
+        },
+    }
+
+    let actual_catalog = InstallationCatalog {
+        program_digest: actual_program.digest(),
+        interactions: move actual_avail,
+    }
+    let expected_program = proj_manifest.program()
+    let id_val = binding_identity_value(
+        proj_manifest.projection_digest(),
+        inst_manifest.installation_id,
+        inst_manifest.installation_digest,
+        expected_program,
+        actual_program,
+        actual_catalog,
+        bound_list,
+    )
+    let digest_res: Result<BindingDigest, IdentityError> = try {
+        let raw = hash_json_digest(BINDING_DOMAIN, id_val)?
+        BindingDigest.parse(raw)?
+    }
+    let .Ok(binding_digest) = digest_res else {
+        return .Unrealized {
+            report: UnrealizedReport {
+                projection: proj_manifest,
+                installation_id: inst_manifest.installation_id.clone(),
+                issues: [],
+            },
+        }
+    }
+
+    if installation.revoked() {
+        let rev_issues = Vec.with_capacity<UnrealizedIssue>(proj_entries.len())
+        for i in 0u64..proj_entries.len() {
+            rev_issues.push(UnrealizedIssue {
+                alias: proj_entries[i].alias.clone(),
+                interaction_id: proj_entries[i].interaction_id.clone(),
+                mode: .None,
+                reason: .InstallationRevoked,
+                message: "the Installation was revoked before binding completed",
+            })
+        }
+        return .Unrealized {
+            report: UnrealizedReport {
+                projection: proj_manifest,
+                installation_id: inst_manifest.installation_id.clone(),
+                issues: move rev_issues,
+            },
+        }
+    }
+
+    let manifest = BindingManifest {
+        binding_digest: move binding_digest,
+        projection_digest: proj_manifest.projection_digest(),
+        installation_id: inst_manifest.installation_id.clone(),
+        installation_digest: inst_manifest.installation_digest.clone(),
+        expected_program_digest: expected_program.digest(),
+        actual_program_digest: actual_program.digest(),
+        expected_program: move expected_program,
+        actual_program: move actual_program,
+        actual_catalog: move actual_catalog,
+        interactions: move bound_list,
+    }
+    let stage_flag = std.sync.Shared.new_atomic<bool>(false)
+    let ctrl_flag = stage_flag.share()
+    let stages = Vec.new<AdmissionStage<C>>()
+    stages.push(AdmissionStage<C> { admit, revoked: move stage_flag })
+
+    .Bound {
+        bound: BoundSurface<C> {
+            binding: SurfaceBinding<C> {
+                manifest: move manifest,
+                projection_manifest: move proj_manifest,
+                inst_revoked: installation.revoked.share(),
+                stages: move stages,
+            },
+            controller: BindingController { revoked: move ctrl_flag },
+        },
+    }
+}

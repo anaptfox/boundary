@@ -1,0 +1,52 @@
+namespace boundary
+
+test "pattern compiler validates syntax and matches portable schema regexes" {
+    for bad in ["[", "(abc", "a\\", "*abc", "a{5,2}"] {
+        assert (try CompiledPattern.compile(bad)).ok() is .None
+    }
+    let token = CompiledPattern.compile("^[A-Za-z0-9_-]+$")?
+    assert token.is_match("evt-1_ok")
+    assert !token.is_match("bad id")
+    assert !token.is_match("")
+
+    let uuid = CompiledPattern.compile("^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$")?
+    assert uuid.is_match("550e8400-e29b-41d4-a716-446655440000")
+    assert uuid.is_match("00000000-0000-0000-0000-000000000000")
+    assert !uuid.is_match("not-a-uuid")
+    assert !uuid.is_match("550e8400-e29b-91d4-a716-446655440000")
+
+    let email = CompiledPattern.compile("^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$")?
+    assert email.is_match("alice.smith+dev@example.com")
+    assert !email.is_match("not-an-email")
+    assert !email.is_match("a@b.c")
+
+    let unanchored = CompiledPattern.compile("foo[0-9]{2}")?
+    assert unanchored.is_match("xxfoo42yy")
+    assert !unanchored.is_match("foo4")
+}
+
+test "invalid syntax and unsupported assertions do not degrade to literal matches" {
+    for pattern in ["(?=ok)", "(?<!a)", "\\bword", "(a)\\1", "\\q", "\\x0", "\\uD800", "\\p{L}",
+                    "[\\d-a]", "[a-\\s]", "[z-a]", "^*", "$+", "{3}", "a{2,3}{2}", "[", "]"] {
+        assert (try CompiledPattern.compile(pattern)).ok() is .None
+        assert !schema_pattern(pattern, "", true)
+    }
+    assert !schema_pattern("((a){1000000000})", "", true)
+    assert !schema_pattern("((()){10000})", "", true)
+    assert schema_pattern("^a{1000000000}$", "", true)
+    assert !schema_pattern("^a{1000000000}$", "a", false)
+}
+
+test "nullable alternatives and nested groups converge without input-sized recursion" {
+    let text = ""
+    for _i in 0u64..10000u64 { text.push("a") }
+    let p = CompiledPattern.compile("^(?:(a|aa|)*)+b$")?
+    assert !p.is_match(text)
+    text.push("b")
+    assert p.is_match(text)
+    assert schema_pattern("^(?:🌱|é){2,3}$", "🌱é🌱", false)
+    assert schema_pattern("^(?:\\w|\\d|\\s)+$", "0_ \u{feff}", false)
+    assert !schema_pattern("^(?:\\w|\\d|\\s)+$", "0_ \u{85}", false)
+    assert !schema_pattern("^(a|.)$", "\u{2029}", false)
+    assert schema_pattern("^[^]$", "\u{2029}", false)
+}

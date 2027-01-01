@@ -1,0 +1,261 @@
+namespace boundary
+
+priv fn permit(_pins: Pins, _input: std.json.Value, actor: bool) -> bool { actor }
+priv fn return_input(input: std.json.Value, _actor: bool) -> Execution { .Value { value: input.clone() } }
+
+// Immutable pins from tests/conformance/v1/host-lifecycle.json, independently
+// computed by the native compile -> project -> install -> bind path.
+test "native host matches the reviewed projection, installation and binding" {
+    let contract = std.json.Value.parse(r#"{
+        "version":1,"id":"todos.create",
+        "inputSchema":{"type":"object","properties":{"title":{"type":"string","minLength":1}},"required":["title"],"additionalProperties":false},
+        "outputSchema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}},"required":["id","title"],"additionalProperties":false},
+        "reads":["todos"],"changes":["todos"]
+    }"#)?
+    let preview = std.json.Value.parse(r#"{"type":"object","properties":{"kind":{"const":"todo-create"},"title":{"type":"string"}},"required":["kind","title"],"additionalProperties":false}"#)?
+    let program = compile_interactions([Definition { contract }])?
+    let p = project_interactions(program, [Selection { alias: "create", id: "todos.create", modes: .Both }])?
+    assert p.digest() == "sha256:92a600b9966f72cb754c062eaac8de988ab65060943d8ec216bf72da72bce26f"
+    let handlers: Vec<Realization<bool>> = [
+        Realization<bool> { id: "todos.create", mode: .Direct, realization_id: "realization:todos.create:direct:v1", run: return_input },
+        Realization<bool> {
+            id: "todos.create", mode: .Request, realization_id: "realization:todos.create:request:v1", run: return_input,
+            preview_schema: preview, control_digest: "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        },
+    ]
+    let i = install_interactions<bool>(program, "installation:todos:v1", handlers)?
+    defer i.close()
+    assert i.digest() == "sha256:aa7110ec07a7fec6c9d7700e27b32ceec2ce51c4ffb37e33f672f65f68636a4c"
+    let b = bind_projection<bool>(p, i, permit)?
+    defer b.close()
+    let digest = "sha256:698b2df0b86f4b3cac75288cce494a8feed4a64a757102682b50939a967101d8"
+    assert b.manifest().get("bindingDigest")?.as_str() == .Some(digest.clone())
+    let checked = checked_manifest(b.manifest().encode())?
+    let expected = "sha256:d37c59dc376922352109edc2b1d06c153e8060d31c302d40f553255cec62fe8b"
+    assert manifest_pins(checked, "todos.create", "direct", expected, "")?.binding_digest == digest
+    assert b.pins("create", .Direct) is .Some(pins) && pins.binding_digest == digest
+    let input = std.json.Value.parse(r#"{"title":"Native parity"}"#)?
+    assert b.call("create", input, false) is .Denied
+    assert b.call("create", input, true).certainty() == "unknown"
+    assert b.request("create", input, true).certainty() == "not-started"
+}
+
+priv fn allow_host(_pins: Pins, _input: std.json.Value, _actor: bool) -> bool { true }
+
+test "atomic refusal, alias restriction, independent lineages and successful-only replacement" {
+    let body = std.json.Value.parse(r#"{"version":1,"id":"host.echo","inputSchema":{"type":"string"},"outputSchema":{"type":"string"},"reads":[],"changes":[]}"#)?
+    let program = compile_interactions([Definition { contract: body }])?
+    let both = project_interactions(program, [Selection { alias: "echo", id: "host.echo", modes: .Both }])?
+    let direct = project_interactions(program, [Selection { alias: "renamed", id: "host.echo", modes: .Direct }])?
+    let empty = project_interactions(program, [])?
+    let handlers: Vec<Realization<bool>> = [
+        Realization<bool> { id: "host.echo", mode: .Direct, realization_id: "echo:direct", run: return_input },
+    ]
+    let unavailable = Vec.new<Realization<bool>>()
+    let first = install_interactions<bool>(program, "host:first", handlers)?
+    defer first.close()
+    let missing = install_interactions<bool>(program, "host:missing", unavailable)?
+    defer missing.close()
+    let next = install_interactions<bool>(program, "host:next", handlers)?
+    defer next.close()
+    assert try {
+        let bad = bind_projection<bool>(both, missing, permit)?
+        bad.close()
+        false
+    } catch {
+        Unrealized { installation_id, issues, .. } => installation_id == "host:missing" &&
+            issues.len() == 2 && issues[0].reason == "missing-direct" && issues[1].reason == "missing-request",
+        _ => ?,
+    }
+    let root = bind_projection<bool>(direct, first, permit)?
+    defer root.close()
+    let other = bind_projection<bool>(direct, first, allow_host)?
+    defer other.close()
+    let alias = project_interactions(program, [Selection { alias: "reply", id: "host.echo", modes: .Direct }])?
+    let child = root.restrict(alias, allow_host)?
+    defer child.close()
+    let sibling = root.restrict(direct, allow_host)?
+    defer sibling.close()
+    assert sibling.manifest() == root.manifest()
+    assert child.manifest() != root.manifest()
+    assert child.call("reply", host_str("test"), false) is .Denied
+    assert child.call("reply", host_str("test"), true) is .Returned
+    assert try {
+        let bad = child.restrict(both, allow_host)?
+        bad.close()
+        false
+    } catch { Unrealized { issues, .. } => issues.len() == 1 && issues[0].reason == "mode-not-selected", _ => ? }
+    assert child.revoke() && !child.revoke() && !root.revoked() && !sibling.revoked()
+    assert try {
+        let bad = child.restrict(empty, allow_host)?
+        bad.close()
+        false
+    } catch { Unrealized { revoked, issues, .. } => revoked && issues.len() == 0, _ => ? }
+    assert try {
+        let bad = rebind_projection<bool>(root, missing, permit)?
+        bad.close()
+        false
+    } catch { Unrealized { .. } => true, _ => ? }
+    assert root.call("renamed", host_str("test"), true) is .Returned
+    let replacement = rebind_projection<bool>(root, next, permit)?
+    defer replacement.close()
+    assert root.revoked() && sibling.revoked() && !other.revoked()
+    assert replacement.pins("renamed", .Direct) is .Some(pins) && pins.installation_id == "host:next"
+    assert first.revoke() && other.revoked() && !replacement.revoked()
+    assert try {
+        let bad = bind_projection<bool>(empty, first, permit)?
+        bad.close()
+        false
+    } catch { Unrealized { revoked, .. } => revoked, _ => ? }
+}
+
+test "compatible installation preserves expected input, actual pins and exact child contract" {
+    let expected = std.json.Value.parse(r#"{"version":1,"id":"host.echo","inputSchema":{"type":"string","minLength":2},"outputSchema":{"type":"string"},"reads":[],"changes":[]}"#)?
+    let offered = std.json.Value.parse(r#"{"version":1,"id":"host.echo","inputSchema":{"type":"string"},"outputSchema":{"type":"string"},"reads":[],"changes":[]}"#)?
+    let old = compile_interactions([Definition { contract: expected.clone() }])?
+    let new = compile_interactions([Definition { contract: offered.clone() }])?
+    let selections: Vec<Selection> = [Selection { alias: "echo", id: "host.echo", modes: .Direct }]
+    let projection = project_interactions(old, selections)?
+    let widened = project_interactions(new, selections)?
+    let implementations: Vec<Implementation<bool>> = [
+        Implementation<bool> { id: "host.echo", realization_id: "echo:next", run: return_input },
+    ]
+    let handlers = implement_interactions<bool>(new, implementations)?
+    let i = install_interactions<bool>(new, "host:next", handlers)?
+    defer i.close()
+    let b = bind_projection<bool>(projection, i, permit)?
+    defer b.close()
+    let checked = checked_manifest(b.manifest().encode())?
+    let pins = manifest_pins(checked, "host.echo", "direct", contract_digest(expected)?, "")?
+    assert pins.actual_contract_digest == contract_digest(offered)?
+    assert pins.actual_contract_digest != pins.expected_contract_digest
+    assert b.call("echo", host_str("a"), true) is .Fault { cause, .. } && cause == "invalid-input"
+    assert b.call("echo", host_str("ab"), true) is .Returned
+    assert try {
+        let bad = b.restrict(widened, permit)?
+        bad.close()
+        false
+    } catch { Unrealized { issues, .. } => issues.len() == 1 && issues[0].reason == "contract-not-selected", _ => ? }
+}
+
+test "projection algebra recomputes portable subset identities and refuses ambiguous IDs" {
+    let a = std.json.Value.parse(r#"{"version":1,"id":"app.a","inputSchema":{"type":"null"},"outputSchema":{"type":"string"},"reads":[],"changes":[]}"#)?
+    let b = std.json.Value.parse(r#"{"version":1,"id":"app.b","inputSchema":{"type":"null"},"outputSchema":{"type":"string"},"reads":[],"changes":[]}"#)?
+    let p = compile_interactions([Definition { contract: a, arity: 0 }, Definition { contract: b, arity: 0 }])?
+    let all = project_interactions(p, [
+        Selection { id: "app.b", alias: "second", modes: .Request },
+        Selection { id: "app.a", alias: "first", modes: .Both },
+    ])?
+    let first = all.pick(["first"])?
+    let second = all.omit(["app.a"])?
+    assert first.union(second)?.manifest() == all.manifest()
+    let direct = project_interactions(p, [Selection { id: "app.a", alias: "first", modes: .Direct }])?
+    assert all.intersect(direct)?.digest() == direct.digest()
+    assert second.intersect(direct)?.digest() == all.pick([])?.digest()
+    assert try { let _ = all.pick(["app.a", "first"])?; false } catch { e => e == IdentityError.InvalidContract }
+}
+
+@derive(Copy)
+priv struct AdmissionProbe {
+    installation: view std.sync.Shared<std.sync.Atomic<bool>>,
+    steps: view std.cell.Cell<u64>,
+    events: view std.cell.Cell<u64>,
+    digest: view str,
+}
+
+priv fn first_admission(_pins: Pins, _input: std.json.Value, probe: AdmissionProbe) -> bool {
+    probe.steps.set(probe.steps.get() * 10u64 + 1u64)
+    true
+}
+
+priv fn revoke_in_admission(_pins: Pins, _input: std.json.Value, probe: AdmissionProbe) -> bool {
+    probe.steps.set(probe.steps.get() * 10u64 + 2u64)
+    probe.installation.with(|flag: std.sync.Atomic<bool>| { flag.store(true, .Release) })
+    true
+}
+
+priv fn record_dispatch(_input: std.json.Value, probe: AdmissionProbe) -> Execution {
+    probe.steps.set(probe.steps.get() * 10u64 + 3u64)
+    .Value { value: host_str("called") }
+}
+
+priv fn observe_child(event: std.json.Value, probe: AdmissionProbe) {
+    if valid_observation(event) && wire_text(event, "bindingDigest") == probe.digest &&
+       wire_text(event, "resultKind") == "fault" && wire_text(event, "certainty") == "not-started" {
+        probe.events.set(probe.events.get() + 1u64)
+    }
+}
+
+test "host checks installation liveness again after parent and child admission" {
+    let contract = std.json.Value.parse(r#"{"version":1,"id":"host.echo","inputSchema":{"type":"string"},"outputSchema":{"type":"string"},"reads":[],"changes":[]}"#)?
+    let program = compile_interactions([Definition { contract }])?
+    let p = project_interactions(program, [Selection { alias: "echo", id: "host.echo", modes: .Direct }])?
+    let handlers: Vec<Realization<AdmissionProbe>> = [
+        Realization<AdmissionProbe> { id: "host.echo", mode: .Direct, realization_id: "echo:direct", run: record_dispatch },
+    ]
+    let i = install_interactions<AdmissionProbe>(program, "host:first", handlers)?
+    defer i.close()
+    let root = bind_observed<AdmissionProbe>(p, i, first_admission, observe_child)?
+    defer root.close()
+    let renamed = project_interactions(program, [Selection { alias: "childEcho", id: "host.echo", modes: .Direct }])?
+    let child = root.restrict(renamed, revoke_in_admission)?
+    defer child.close()
+    let steps = std.cell.Cell.new<u64>(0u64)
+    let events = std.cell.Cell.new<u64>(0u64)
+    let digest = wire_text(child.manifest(), "bindingDigest")
+    let actor = AdmissionProbe { installation: i.revoked, steps, events, digest }
+    assert child.call("childEcho", host_str("input"), actor) is .Fault { cause, .. } && cause == "revoked"
+    assert actor.events.get() == 1
+    assert actor.steps.get() == 12 && i.revoked() && root.revoked() && child.revoked()
+}
+
+priv fn track_scope(event: std.json.Value, probe: AdmissionProbe) {
+    if !valid_observation(event) { return }
+    if wire_text(event, "resultKind") == "returned" &&
+       json_equal(wire_value(event, "scopedChanges"), artifact_strings(["specs:org:west"])) &&
+       json_equal(wire_value(event, "scopedReads"), artifact_strings(["specs:one"])) {
+        probe.events.set(probe.events.get() + 1u64)
+    }
+    if wire_text(event, "resultKind") == "fault" &&
+       !wire_has(event, "scopedChanges") && !wire_has(event, "scopedReads") {
+        probe.events.set(probe.events.get() + 10u64)
+    }
+}
+
+test "observations resolve footprints only after input validation" {
+    let contract = std.json.Value.parse(r#"{"version":1,"id":"specs.sync","inputSchema":{"type":"object","properties":{"orgId":{"type":"string"},"specId":{"type":"string"}},"required":["orgId","specId"],"additionalProperties":false},"outputSchema":{"type":"string"},"reads":["specs:{input.specId}"],"changes":["specs:org:{input.orgId}"]}"#)?
+    let program = compile_interactions([Definition { contract }])?
+    let p = project_interactions(program, [Selection { alias: "sync", id: "specs.sync", modes: .Direct }])?
+    let handlers: Vec<Realization<AdmissionProbe>> = [
+        Realization<AdmissionProbe> { id: "specs.sync", mode: .Direct, realization_id: "sync:direct", run: record_dispatch },
+    ]
+    let i = install_interactions<AdmissionProbe>(program, "specs:host", handlers)?
+    defer i.close()
+    let b = bind_observed<AdmissionProbe>(p, i, first_admission, track_scope)?
+    defer b.close()
+    let steps = std.cell.Cell.new<u64>(0u64)
+    let events = std.cell.Cell.new<u64>(0u64)
+    let actor = AdmissionProbe { installation: i.revoked, steps, events, digest: "" }
+    assert b.call("sync", std.json.Value.parse(r#"{"orgId":"west","specId":"one"}"#)?, actor) is .Returned
+    assert actor.events.get() == 1
+    assert b.call("sync", std.json.Value.parse(r#"{"orgId":"west"}"#)?, actor) is .Fault
+    assert actor.events.get() == 11
+}
+
+priv fn malformed_error(_input: std.json.Value, _actor: bool) -> Execution {
+    .Declared { error: host_str("missing code and details") }
+}
+
+test "even a permissive schema cannot bypass the declared error envelope" {
+    let contract = std.json.Value.parse(r#"{"version":1,"id":"host.echo","inputSchema":{"type":"string"},"outputSchema":{"type":"string"},"errorSchema":{},"reads":[],"changes":[]}"#)?
+    let program = compile_interactions([Definition { contract }])?
+    let p = project_interactions(program, [Selection { alias: "echo", id: "host.echo", modes: .Direct }])?
+    let handlers: Vec<Realization<bool>> = [
+        Realization<bool> { id: "host.echo", mode: .Direct, realization_id: "echo:direct", run: malformed_error },
+    ]
+    let i = install_interactions<bool>(program, "host:first", handlers)?
+    defer i.close()
+    let b = bind_projection<bool>(p, i, permit)?
+    defer b.close()
+    assert b.call("echo", host_str("a"), true) is .Fault { cause, .. } && cause == "invalid-realization-outcome"
+}

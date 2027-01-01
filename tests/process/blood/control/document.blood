@@ -1,0 +1,106 @@
+namespace document
+
+// Private host IPC, never a remote API. The trusted launcher chooses the
+// operation, actor, clock, live document and exact effect-ledger observation.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Command {
+    action: str,
+    row: Option<boundary.ControlEntry>,
+    now: u64,
+    fence: u64,
+    owner: str,
+    body: str,
+    evidence: Option<str>,
+}
+
+@derive(std.Json)
+struct Result {
+    row: boundary.ControlEntry,
+    status: str,
+    permit: bool,
+    preview: std.json.Value,
+    receipt: std.json.Value,
+}
+
+const PIN: str = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+fn target() -> boundary.ControlTarget {
+    boundary.ControlTarget {
+        binding_digest: PIN, projection_digest: PIN, installation_id: "document",
+        installation_digest: PIN, expected_program_digest: PIN, actual_program_digest: PIN,
+        program_digest: PIN, control_digest: PIN, interaction_id: "doc.update",
+        expected_contract_digest: PIN, contract_digest: PIN, request_realization_id: "plan",
+        execution_realization_id: "apply", control_realization_digest: PIN,
+    }
+}
+
+fn auth(actor: str) -> boundary.ControlAuthority {
+    boundary.ControlAuthority { actor: actor.clone(), active_root: true, allowed: true }
+}
+
+fn plan(body: str) -> boundary.ControlEntry fails { boundary.ControlError } {
+    let request = boundary.ControlRequest {
+        target: target(), requested_by: "requester", input: .Str("after"),
+        revocation_key: .Some("root"), idempotency_key: .Some("once"), preconditions: .Some(.Str("before")),
+    }
+    let ok = request.matches(.Str(body.clone()))?
+    let proposal = boundary.ControlProposal {
+        version: 1, id: "p", created_at: 90, request: move request,
+        plan: boundary.ControlPlan {
+            subject: boundary.ControlSubject { kind: "doc", id: "1" }, baseline_summary: "v1",
+            effects: [boundary.ControlEffect { kind: "doc", action: "update", resource: "1" }],
+            preview: .Str("v2"), state: .Str("secret"), baseline: .Str(body.clone()),
+        },
+    }
+    boundary.propose_control(move proposal, auth("requester"), ok)?
+}
+
+fn reply(move row: boundary.ControlEntry, permit: bool) -> Result fails { boundary.ControlError } {
+    let status = row.status()?
+    let preview = row.public_proposal()?
+    let receipt = if status == "completed" { row.receipt()? } else { std.json.Value.Null }
+    Result { row: move row, status, permit, preview, receipt }
+}
+
+fn step(move command: Command) -> Result fails { boundary.ControlError } {
+    let Command { action, row: stored, now, fence, owner, body, evidence } = move command
+    let .Some(row) = move stored else {
+        if action != "plan" { fail boundary.ControlError.OutOfOrder }
+        return reply(plan(body)?, false)?
+    }
+    let digest = row.proposal_digest.clone()
+    let lease = boundary.ControlLease { owner: owner.clone(), now, until: now + 50u64 }
+    let permit = false
+    match action {
+        "approve" => row.approve(digest, auth("reviewer"))?,
+        "grant" => row.grant(digest, auth("owner"), "g", 150)?,
+        "start" => {
+            let ok = row.attempt_id != "" || row.proposal.request.matches(.Str(body.clone()))?
+            let checks = boundary.ControlPreflight { precondition_ok: ok, policy_ok: true }
+            permit = row.start(target(), "g", auth("executor"), checks, "attempt", lease)?
+        },
+        "apply" => { permit = row.before_apply(owner, fence, now, true)? },
+        "claim" => { permit = row.claim(target(), "attempt", auth("reconciler"), lease)? },
+        "settle" => {
+            if evidence is .Some(value) {
+                let checks = boundary.ControlVerification {
+                    valid_output: value != "", verified: row.proposal.request.input == .Str(value.clone()),
+                }
+                let _ = row.complete(owner, fence, now, "receipt", .Str(value.clone()), checks)?
+            } else { row.not_applied(owner, fence, now, "absent from effect ledger")? }
+        },
+        _ => { fail boundary.ControlError.OutOfOrder },
+    }
+    reply(move row, permit)?
+}
+
+// Blood v0.0.19 (2d107f1) std/sys_host_tests.blood:2144–2170 checks
+// bounded reads. std/json/map_tests.blood:540–580 checks derived records.
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, boundary.ControlError } {
+    let bytes = std.sys.Stdio.read_all_bytes(65536u64)?
+    let command = std.json.decode<Command>(std.bytes.to_str(bytes.view_of())?)?
+    let result = step(move command)?
+    std.sys.Stdio.write_out(std.json.encode(result))?
+}

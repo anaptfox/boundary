@@ -1,0 +1,569 @@
+namespace boundary_typed
+
+pub const CONTRACT_DOMAIN: str = "boundary.interaction-contract/v1"
+pub const PROGRAM_DOMAIN: str = "boundary.program/v1"
+
+/// Handler-free portable meaning of one Boundary v1 interaction.
+pub struct InteractionContract {
+    priv id: InteractionId,
+    priv input_schema: PortableSchema,
+    priv output_schema: PortableSchema,
+    priv error_schema: Option<PortableSchema>,
+    priv reads: Vec<str>,
+    priv changes: Vec<str>,
+    priv idempotency_key: Option<str>,
+    priv compensates: Option<InteractionId>,
+    priv digest: ContractDigest,
+}
+
+/// Builder that validates and normalizes one `InteractionContract`.
+pub struct InteractionContractBuilder {
+    priv raw_id: str,
+    priv input_schema: PortableSchema,
+    priv output_schema: PortableSchema,
+    priv error_schema: Option<PortableSchema>,
+    priv reads: Vec<str>,
+    priv changes: Vec<str>,
+    priv idempotency_key: Option<str>,
+    priv compensates: Option<str>,
+}
+
+pub fn InteractionContract.builder(
+    id: str,
+    input_schema: PortableSchema,
+    output_schema: PortableSchema,
+) -> InteractionContractBuilder {
+    InteractionContractBuilder {
+        raw_id: id.clone(),
+        input_schema: input_schema.clone(),
+        output_schema: output_schema.clone(),
+        error_schema: .None,
+        reads: [],
+        changes: [],
+        idempotency_key: .None,
+        compensates: .None,
+    }
+}
+
+pub fn InteractionContractBuilder.with_error_schema(
+    move b: InteractionContractBuilder,
+    schema: PortableSchema,
+) -> InteractionContractBuilder {
+    let out = move b
+    out.error_schema = .Some(schema.clone())
+    out
+}
+
+pub fn InteractionContractBuilder.with_reads(
+    move b: InteractionContractBuilder,
+    reads: Vec<str>,
+) -> InteractionContractBuilder {
+    let out = move b
+    out.reads = reads.clone()
+    out
+}
+
+pub fn InteractionContractBuilder.with_changes(
+    move b: InteractionContractBuilder,
+    changes: Vec<str>,
+) -> InteractionContractBuilder {
+    let out = move b
+    out.changes = changes.clone()
+    out
+}
+
+pub fn InteractionContractBuilder.with_footprint(
+    move b: InteractionContractBuilder,
+    fp: Footprint,
+) -> InteractionContractBuilder {
+    let out = move b
+    out.reads = fp.reads()
+    out.changes = fp.changes()
+    out
+}
+
+pub fn InteractionContractBuilder.with_idempotency_key(
+    move b: InteractionContractBuilder,
+    path: str,
+) -> InteractionContractBuilder {
+    let out = move b
+    out.idempotency_key = .Some(path.clone())
+    out
+}
+
+pub fn InteractionContractBuilder.with_compensates(
+    move b: InteractionContractBuilder,
+    target_id: str,
+) -> InteractionContractBuilder {
+    let out = move b
+    out.compensates = .Some(target_id.clone())
+    out
+}
+
+priv fn strings_to_json_array(items: Vec<str>) -> std.json.Value {
+    let vals = Vec.with_capacity<std.json.Value>(items.len())
+    for i in 0u64..items.len() {
+        vals.push(std.json.Value.Str { value: items[i].clone() })
+    }
+    std.json.Value.List { items: vals.items }
+}
+
+priv fn build_contract_identity_value(
+    id: str,
+    input_schema: PortableSchema,
+    output_schema: PortableSchema,
+    error_schema: Option<PortableSchema>,
+    reads: Vec<str>,
+    changes: Vec<str>,
+    idempotency_key: Option<str>,
+    compensates: Option<InteractionId>,
+) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("version", std.json.Value.from_u64(1u64))
+    obj.push("id", std.json.Value.Str { value: id.clone() })
+    obj.push("inputSchema", input_schema.as_value())
+    obj.push("outputSchema", output_schema.as_value())
+    if error_schema is .Some(es) {
+        obj.push("errorSchema", es.as_value())
+    }
+    obj.push("reads", strings_to_json_array(reads))
+    obj.push("changes", strings_to_json_array(changes))
+    if idempotency_key is .Some(ik) {
+        obj.push("idempotencyKey", std.json.Value.Str { value: ik.clone() })
+    }
+    if compensates is .Some(comp) {
+        obj.push("compensates", std.json.Value.Str { value: comp.as_str() })
+    }
+    obj.finish()
+}
+
+pub fn InteractionContractBuilder.finish(
+    b: InteractionContractBuilder,
+) -> InteractionContract fails { ProgramError } {
+    let id = try { InteractionId.parse(b.raw_id)? } catch {
+        _ => fail program_err(.InvalidId, "contract.id", "invalid interaction identifier `${b.raw_id}`")
+    }
+    if b.idempotency_key is .Some(key) {
+        if !boundary.valid_key_path(key) {
+            fail program_err(
+                .InvalidTrait,
+                "contract.idempotencyKey",
+                "idempotency key must be dot-separated [A-Za-z0-9_-] segments",
+            )
+        }
+    }
+    let comp: Option<InteractionId> = match b.compensates {
+        .None => .None,
+        .Some(raw) => {
+            let parsed = try { InteractionId.parse(raw)? } catch {
+                _ => fail program_err(.InvalidId, "contract.compensates", "invalid compensates interaction id")
+            }
+            if parsed.as_str() == id.as_str() {
+                fail program_err(.InvalidTrait, "contract.compensates", "an interaction cannot compensate itself")
+            }
+            .Some(move parsed)
+        },
+    }
+
+    let reads = normalize_footprints(b.reads, "contract.reads")?
+    let changes = normalize_footprints(b.changes, "contract.changes")?
+    validate_footprint_placeholders_at(reads, b.input_schema, "contract.reads")?
+    validate_footprint_placeholders_at(changes, b.input_schema, "contract.changes")?
+
+    let identity_val = build_contract_identity_value(
+        id.as_str(),
+        b.input_schema,
+        b.output_schema,
+        b.error_schema,
+        reads,
+        changes,
+        b.idempotency_key,
+        comp,
+    )
+    let raw_digest = try { boundary.contract_digest(identity_val)? } catch {
+        _ => fail program_err(.InvalidJson, "contract", "failed to canonicalize contract identity")
+    }
+    let digest = try { ContractDigest.parse(raw_digest)? } catch {
+        _ => fail program_err(.DigestMismatch, "contract", "invalid contract digest")
+    }
+
+    InteractionContract {
+        id: move id,
+        input_schema: b.input_schema.clone(),
+        output_schema: b.output_schema.clone(),
+        error_schema: b.error_schema.clone(),
+        reads: move reads,
+        changes: move changes,
+        idempotency_key: b.idempotency_key.clone(),
+        compensates: move comp,
+        digest: move digest,
+    }
+}
+
+pub fn InteractionContract.id(c: InteractionContract) -> InteractionId { c.id.clone() }
+pub fn InteractionContract.id_str(c: InteractionContract) -> str { c.id.as_str() }
+pub fn InteractionContract.input_schema(c: InteractionContract) -> PortableSchema { c.input_schema.clone() }
+pub fn InteractionContract.output_schema(c: InteractionContract) -> PortableSchema { c.output_schema.clone() }
+pub fn InteractionContract.error_schema(c: InteractionContract) -> Option<PortableSchema> { c.error_schema.clone() }
+pub fn InteractionContract.reads(c: InteractionContract) -> Vec<str> { c.reads.clone() }
+pub fn InteractionContract.changes(c: InteractionContract) -> Vec<str> { c.changes.clone() }
+pub fn InteractionContract.idempotency_key(c: InteractionContract) -> Option<str> { c.idempotency_key.clone() }
+pub fn InteractionContract.compensates(c: InteractionContract) -> Option<InteractionId> { c.compensates.clone() }
+pub fn InteractionContract.digest(c: InteractionContract) -> ContractDigest { c.digest.clone() }
+pub fn InteractionContract.digest_str(c: InteractionContract) -> str { c.digest.as_str() }
+pub fn InteractionContract.is_read_only(c: InteractionContract) -> bool { c.changes.len() == 0u64 }
+
+/// Returns the canonical JSON value representing this contract's identity body.
+pub fn InteractionContract.to_json(c: InteractionContract) -> std.json.Value {
+    build_contract_identity_value(
+        c.id.as_str(),
+        c.input_schema,
+        c.output_schema,
+        c.error_schema,
+        c.reads,
+        c.changes,
+        c.idempotency_key,
+        c.compensates,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// InteractionDocumentation & InteractionDescriptor (non-identity metadata)
+// ---------------------------------------------------------------------------
+
+/// Human-facing interaction documentation excluded from contract and program identity.
+pub struct InteractionDocumentation {
+    pub summary: Option<str>,
+    pub description: Option<str>,
+}
+
+pub fn InteractionDocumentation.empty() -> InteractionDocumentation {
+    InteractionDocumentation { summary: .None, description: .None }
+}
+
+pub fn InteractionDocumentation.with_summary(
+    move d: InteractionDocumentation,
+    summary: str,
+) -> InteractionDocumentation {
+    let out = move d
+    out.summary = .Some(summary.clone())
+    out
+}
+
+pub fn InteractionDocumentation.with_description(
+    move d: InteractionDocumentation,
+    description: str,
+) -> InteractionDocumentation {
+    let out = move d
+    out.description = .Some(description.clone())
+    out
+}
+
+pub fn InteractionDocumentation.to_json(d: InteractionDocumentation) -> std.json.Value {
+    let b = std.json.object()
+    if d.summary is .Some(s) { b.push("summary", std.json.Value.Str { value: s.clone() }) }
+    if d.description is .Some(desc) { b.push("description", std.json.Value.Str { value: desc.clone() }) }
+    b.finish()
+}
+
+/// One validated contract plus its exact digest and non-identity metadata.
+pub struct InteractionDescriptor {
+    priv contract: InteractionContract,
+    priv docs: InteractionDocumentation,
+    priv annotations: std.json.Value,
+}
+
+pub fn InteractionDescriptor.new(contract: InteractionContract) -> InteractionDescriptor {
+    InteractionDescriptor {
+        contract: contract.clone(),
+        docs: InteractionDocumentation.empty(),
+        annotations: std.json.object().finish(),
+    }
+}
+
+pub fn InteractionDescriptor.with_docs(
+    move d: InteractionDescriptor,
+    docs: InteractionDocumentation,
+) -> InteractionDescriptor {
+    let out = move d
+    out.docs = docs.clone()
+    out
+}
+
+pub fn InteractionDescriptor.with_annotations(
+    move d: InteractionDescriptor,
+    annotations: std.json.Value,
+) -> InteractionDescriptor fails { ProgramError } {
+    let normalized = try { normalize_json_value(annotations)? } catch {
+        _ => fail program_err(.InvalidJson, "descriptor.annotations", "annotations must be portable JSON")
+    }
+    if !normalized.is_object() {
+        fail program_err(.InvalidMetadata, "descriptor.annotations", "annotations must be a JSON object")
+    }
+    let out = move d
+    out.annotations = move normalized
+    out
+}
+
+pub fn InteractionDescriptor.contract(d: InteractionDescriptor) -> InteractionContract { d.contract.clone() }
+pub fn InteractionDescriptor.contract_digest(d: InteractionDescriptor) -> ContractDigest { d.contract.digest() }
+pub fn InteractionDescriptor.docs(d: InteractionDescriptor) -> InteractionDocumentation { d.docs.clone() }
+pub fn InteractionDescriptor.annotations(d: InteractionDescriptor) -> std.json.Value { d.annotations.clone() }
+
+/// Serializes to exact Program v1 `InteractionDescriptor` JSON wire format.
+pub fn InteractionDescriptor.to_json(d: InteractionDescriptor) -> std.json.Value {
+    let b = std.json.object()
+    b.push("version", std.json.Value.from_u64(1u64))
+    b.push("contract", d.contract.to_json())
+    b.push("contractDigest", std.json.Value.Str { value: d.contract.digest_str() })
+    b.push("docs", d.docs.to_json())
+    b.push("annotations", d.annotations)
+    b.finish()
+}
+
+// ---------------------------------------------------------------------------
+// Program & ProgramBuilder
+// ---------------------------------------------------------------------------
+
+/// A deterministic, handler-free set of interaction descriptors in UTF-8 ID order.
+pub struct Program {
+    priv interactions: Vec<InteractionDescriptor>,
+    priv digest: ProgramDigest,
+}
+
+pub struct ProgramBuilder {
+    priv descriptors: Vec<InteractionDescriptor>,
+}
+
+pub fn Program.builder() -> ProgramBuilder {
+    ProgramBuilder { descriptors: [] }
+}
+
+pub fn ProgramBuilder.add(
+    move pb: ProgramBuilder,
+    descriptor: InteractionDescriptor,
+) -> ProgramBuilder fails { ProgramError } {
+    let out = move pb
+    let id = descriptor.contract.id_str()
+    for i in 0u64..out.descriptors.len() {
+        if out.descriptors[i].contract.id_str() == id {
+            fail program_err(
+                .DuplicateInteraction,
+                "program.interactions.${id}",
+                "duplicate interaction id `${id}`",
+            )
+        }
+    }
+    out.descriptors.push(descriptor.clone())
+    out
+}
+
+pub fn ProgramBuilder.finish(pb: ProgramBuilder) -> Program fails { ProgramError } {
+    let sorted = Vec.with_capacity<InteractionDescriptor>(pb.descriptors.len())
+    for i in 0u64..pb.descriptors.len() { sorted.push(pb.descriptors[i].clone()) }
+    sorted.sort_by_key { d: InteractionDescriptor => d.contract.id_str() }
+    for i in 1u64..sorted.len() {
+        let id = sorted[i].contract.id_str()
+        if id == sorted[i - 1u64].contract.id_str() {
+            fail program_err(.DuplicateInteraction, "program.interactions.${id}", "duplicate interaction id `${id}`")
+        }
+    }
+
+    let body_items = Vec.with_capacity<std.json.Value>(sorted.len())
+    for i in 0u64..sorted.len() {
+        body_items.push(sorted[i].contract.to_json())
+    }
+    let identity_array = std.json.Value.List { items: body_items.items }
+    let raw_digest = try { hash_json_digest(PROGRAM_DOMAIN, identity_array)? } catch {
+        _ => fail program_err(.InvalidJson, "program", "failed to hash Program identity")
+    }
+    let digest = try { ProgramDigest.parse(raw_digest)? } catch {
+        _ => fail program_err(.DigestMismatch, "program", "invalid program digest")
+    }
+    Program { interactions: move sorted, digest: move digest }
+}
+
+pub fn Program.interactions(p: Program) -> Vec<InteractionDescriptor> { p.interactions.clone() }
+pub fn Program.digest(p: Program) -> ProgramDigest { p.digest.clone() }
+pub fn Program.digest_str(p: Program) -> str { p.digest.as_str() }
+
+pub fn Program.interaction(p: Program, id: str) -> Option<InteractionDescriptor> {
+    for i in 0u64..p.interactions.len() {
+        if p.interactions[i].contract.id_str() == id {
+            return .Some(p.interactions[i].clone())
+        }
+    }
+    .None
+}
+
+/// Serializes to exact Program v1 JSON wire format (`version`, `interactions`, `programDigest`).
+pub fn Program.to_json(p: Program) -> std.json.Value {
+    let items = Vec.with_capacity<std.json.Value>(p.interactions.len())
+    for i in 0u64..p.interactions.len() {
+        items.push(p.interactions[i].to_json())
+    }
+    let b = std.json.object()
+    b.push("version", std.json.Value.from_u64(1u64))
+    b.push("interactions", std.json.Value.List { items: items.items })
+    b.push("programDigest", std.json.Value.Str { value: p.digest.as_str() })
+    b.finish()
+}
+
+// ---------------------------------------------------------------------------
+// CompiledInteraction & compile_interaction authoring helpers
+// ---------------------------------------------------------------------------
+
+/// Owned, handler-free compiled interaction ready for `select` / `project` and `install`.
+pub struct CompiledInteraction {
+    priv descriptor: InteractionDescriptor,
+    priv input_arity: InputArity,
+}
+
+pub fn CompiledInteraction.descriptor(c: CompiledInteraction) -> InteractionDescriptor { c.descriptor.clone() }
+pub fn CompiledInteraction.contract(c: CompiledInteraction) -> InteractionContract { c.descriptor.contract() }
+pub fn CompiledInteraction.interaction_id(c: CompiledInteraction) -> InteractionId { c.descriptor.contract.id() }
+pub fn CompiledInteraction.interaction_id_str(c: CompiledInteraction) -> str { c.descriptor.contract.id_str() }
+pub fn CompiledInteraction.contract_digest(c: CompiledInteraction) -> ContractDigest { c.descriptor.contract_digest() }
+pub fn CompiledInteraction.contract_digest_str(c: CompiledInteraction) -> str { c.descriptor.contract.digest_str() }
+pub fn CompiledInteraction.input_arity(c: CompiledInteraction) -> InputArity { c.input_arity }
+pub fn CompiledInteraction.input_schema(c: CompiledInteraction) -> PortableSchema { c.descriptor.contract.input_schema() }
+pub fn CompiledInteraction.output_schema(c: CompiledInteraction) -> PortableSchema { c.descriptor.contract.output_schema() }
+pub fn CompiledInteraction.error_schema(c: CompiledInteraction) -> Option<PortableSchema> { c.descriptor.contract.error_schema() }
+
+/// Authoring specification for `compile_interaction`.
+pub struct InteractionSpec {
+    pub id: str,
+    pub input_arity: InputArity,
+    pub input_schema: PortableSchema,
+    pub output_schema: PortableSchema,
+    pub error_schema: Option<PortableSchema>,
+    pub footprint: Footprint,
+    pub idempotency_key: Option<str>,
+    pub compensates: Option<str>,
+    pub docs: InteractionDocumentation,
+    pub annotations: Option<std.json.Value>,
+}
+
+/// Compile one handler-free interaction from an `InteractionSpec`.
+pub fn compile_interaction(spec: InteractionSpec) -> CompiledInteraction fails { ProgramError } {
+    let builder = InteractionContract.builder(spec.id, spec.input_schema, spec.output_schema)
+        .with_footprint(spec.footprint)
+    if spec.error_schema is .Some(es) {
+        builder = builder.with_error_schema(es)
+    }
+    if spec.idempotency_key is .Some(ik) {
+        builder = builder.with_idempotency_key(ik)
+    }
+    if spec.compensates is .Some(comp) {
+        builder = builder.with_compensates(comp)
+    }
+    let contract = builder.finish()?
+    let desc = InteractionDescriptor.new(contract).with_docs(spec.docs)
+    if spec.annotations is .Some(ann) {
+        desc = desc.with_annotations(ann)?
+    }
+    CompiledInteraction { descriptor: move desc, input_arity: spec.input_arity }
+}
+
+/// Compile a unary (`InputArity.One`) interaction directly from Blood `@derive(std.JsonSchema)`
+/// input/output types using closed wire lowering (Living Sand `SandWire` semantics).
+pub fn compile_typed_interaction<I: std.JsonSchema, O: std.JsonSchema>(
+    id: str,
+    footprint: Footprint,
+    error_schema: Option<PortableSchema>,
+    docs: InteractionDocumentation,
+) -> CompiledInteraction fails { ProgramError } {
+    let input_schema = try { PortableSchema.for_closed_type<I>()? } catch {
+        e => fail program_err(.InvalidSchema, "inputSchema", e.message)
+    }
+    let output_schema = try { PortableSchema.for_closed_type<O>()? } catch {
+        e => fail program_err(.InvalidSchema, "outputSchema", e.message)
+    }
+    compile_interaction(InteractionSpec {
+        id: id.clone(),
+        input_arity: .One,
+        input_schema: move input_schema,
+        output_schema: move output_schema,
+        error_schema: error_schema.clone(),
+        footprint: footprint.clone(),
+        idempotency_key: .None,
+        compensates: .None,
+        docs: docs.clone(),
+        annotations: .None,
+    })?
+}
+
+/// Compile a zero-input (`InputArity.Zero`, `EmptyObjectCodec`) interaction directly from
+/// a Blood `@derive(std.JsonSchema)` output type using closed wire lowering.
+pub fn compile_zero_input_interaction<O: std.JsonSchema>(
+    id: str,
+    footprint: Footprint,
+    error_schema: Option<PortableSchema>,
+    docs: InteractionDocumentation,
+) -> CompiledInteraction fails { ProgramError } {
+    let output_schema = try { PortableSchema.for_closed_type<O>()? } catch {
+        e => fail program_err(.InvalidSchema, "outputSchema", e.message)
+    }
+    compile_interaction(InteractionSpec {
+        id: id.clone(),
+        input_arity: .Zero,
+        input_schema: empty_object_schema(),
+        output_schema: move output_schema,
+        error_schema: error_schema.clone(),
+        footprint: footprint.clone(),
+        idempotency_key: .None,
+        compensates: .None,
+        docs: docs.clone(),
+        annotations: .None,
+    })?
+}
+
+/// Handoff v1 encodes absent arguments as null. Living Sand's local
+/// EmptyObjectCodec remains a separate convention for native tool calls.
+pub fn compile_handoff_zero<O: std.JsonSchema>(
+    id: str, footprint: Footprint, error_schema: Option<PortableSchema>, docs: InteractionDocumentation,
+) -> CompiledInteraction fails { ProgramError } {
+    let output = try { PortableSchema.for_closed_type<O>()? } catch {
+        e => fail program_err(.InvalidSchema, "outputSchema", e.message)
+    }
+    compile_interaction(InteractionSpec {
+        id: id.clone(), input_arity: .Zero, input_schema: PortableSchema.of_type(.Null),
+        output_schema: move output, error_schema: error_schema.clone(), footprint: footprint.clone(),
+        idempotency_key: .None, compensates: .None, docs: docs.clone(), annotations: .None,
+    })?
+}
+
+/// Use derived declarations with the core HostBinding, grants, MCP and Handoff.
+pub fn CompiledInteraction.definition(c: CompiledInteraction) -> boundary.Definition fails { ProgramError } {
+    if c.input_arity == .Zero && !c.input_schema().accepts(.Null) {
+        fail program_err(.InvalidSchema, "inputSchema", "Handoff zero-input declarations must accept null")
+    }
+    boundary.Definition { contract: c.contract().to_json(), arity: c.input_arity.as_u64() }
+}
+
+/// Compile a unary interaction with strict schema lowering (matches Rust `JsonCodec` + `PortableSchema::for_type`).
+pub fn compile_strict_interaction<I: std.JsonSchema, O: std.JsonSchema>(
+    id: str,
+    footprint: Footprint,
+    error_schema: Option<PortableSchema>,
+    docs: InteractionDocumentation,
+) -> CompiledInteraction fails { ProgramError } {
+    let input_schema = try { PortableSchema.for_type<I>()? } catch {
+        e => fail program_err(.InvalidSchema, "inputSchema", e.message)
+    }
+    let output_schema = try { PortableSchema.for_type<O>()? } catch {
+        e => fail program_err(.InvalidSchema, "outputSchema", e.message)
+    }
+    compile_interaction(InteractionSpec {
+        id: id.clone(),
+        input_arity: .One,
+        input_schema: move input_schema,
+        output_schema: move output_schema,
+        error_schema: error_schema.clone(),
+        footprint: footprint.clone(),
+        idempotency_key: .None,
+        compensates: .None,
+        docs: docs.clone(),
+        annotations: .None,
+    })?
+}

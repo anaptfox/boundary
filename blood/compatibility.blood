@@ -1,0 +1,115 @@
+namespace boundary
+
+/// Compare validated contracts. Effect lists are sets here, so comparison
+/// permits unordered declarations. Digests still require normalized ordering.
+pub fn compatible_contract(expected: std.json.Value, offered: std.json.Value) -> bool {
+    if !portable_json(expected) || !portable_json(offered) { return false }
+    let .Some(a) = (try contract_id(expected, false)).ok() else { return false }
+    let .Some(b) = (try contract_id(offered, false)).ok() else { return false }
+    if a != b { return false }
+    for key in ["compensates", "idempotencyKey"] {
+        if schema_has(expected, key) && schema_text(expected, key) != schema_text(offered, key) { return false }
+    }
+    for key in ["reads", "changes"] {
+        let allowed = schema_names(schema_member(expected, key))
+        for effect in schema_names(schema_member(offered, key)) {
+            let found = false
+            for scope in allowed {
+                if footprint_subsumes(scope, effect) { found = true; break }
+            }
+            if !found { return false }
+        }
+    }
+    if schema_has(offered, "errorSchema") && (!schema_has(expected, "errorSchema") ||
+        !covers_schema(schema_member(expected, "errorSchema"), schema_member(offered, "errorSchema"))) { return false }
+    covers_schema(schema_member(offered, "inputSchema"), schema_member(expected, "inputSchema")) &&
+        covers_schema(schema_member(expected, "outputSchema"), schema_member(offered, "outputSchema"))
+}
+
+priv fn subtype(narrow: str, wide: str) -> bool {
+    narrow == wide || (narrow == "integer" && wide == "number")
+}
+
+priv fn covers_literals(w: std.json.Value, n: std.json.Value) -> bool {
+    // Compare the two literal domains separately. Entries filtered out by
+    // sibling constraints need not satisfy every assertion in the wider side.
+    let w_const = schema_has(w, "const")
+    let n_const = schema_has(n, "const")
+    let fixed = schema_member(n, "const")
+    let choices = schema_member(n, "enum")
+    if w_const {
+        let target = schema_member(w, "const")
+        if n_const {
+            if !json_equal(target, fixed) { return false }
+        } else {
+            let .List { items } = choices else { return false }
+            for i in 0u64..items.len() { if !json_equal(items[i], target) { return false } }
+        }
+    } else if n_const && !schema_matches(w, fixed) { return false }
+    if schema_has(w, "enum") {
+        let allowed = schema_member(w, "enum")
+        if choices is .List { items } {
+            for i in 0u64..items.len() { if !enum_accepts(allowed, items[i]) { return false } }
+        } else if !n_const || !enum_accepts(allowed, fixed) { return false }
+    } else if choices is .List { items } {
+        for i in 0u64..items.len() { if !schema_matches(w, items[i]) { return false } }
+    }
+    true
+}
+
+// Only called for checked schemas. A successful comparison proves structural
+// coverage, with the same conservative branch and bound rules as the TS SDK.
+fn covers_schema(w: std.json.Value, n: std.json.Value) -> bool {
+    if w.len() == 0 || json_equal(w, n) { return true }
+    if n.len() == 0 { return false }
+    let t = schema_text(w, "type")
+    if t != "" && !subtype(schema_text(n, "type"), t) { return false }
+    if !covers_literals(w, n) { return false }
+    for key in ["minimum", "exclusiveMinimum", "minLength", "minItems"] {
+        if schema_bound(w, key) is .Some(low) {
+            let .Some(actual) = schema_bound(n, key) else { return false }
+            if actual < low { return false }
+        }
+    }
+    for key in ["maximum", "exclusiveMaximum", "maxLength"] {
+        if schema_bound(w, key) is .Some(high) {
+            let .Some(actual) = schema_bound(n, key) else { return false }
+            if actual > high { return false }
+        }
+    }
+    if schema_has(w, "pattern") && !json_equal(schema_member(w, "pattern"), schema_member(n, "pattern")) { return false }
+    if !json_equal(schema_member(w, "not"), schema_member(n, "not")) { return false }
+    covers_positions(w, n) && covers_members(w, n) && covers_alternatives(w, n)
+}
+
+priv fn covers_alternatives(w: std.json.Value, n: std.json.Value) -> bool {
+    for key in ["anyOf", "oneOf", "allOf"] {
+        if key == "allOf" && schema_has(w, key) { continue }
+        if schema_member(n, key) is .List { items } {
+            for i in 0u64..items.len() { if !covers_schema(w, items[i]) { return false } }
+        }
+    }
+    if !schema_has(n, "anyOf") && !schema_has(n, "oneOf") && schema_member(w, "anyOf") is .List { items } {
+        let found = false
+        for i in 0u64..items.len() {
+            if covers_schema(items[i], n) { found = true; break }
+        }
+        if !found { return false }
+    }
+    if schema_member(w, "allOf") is .List { items } {
+        for i in 0u64..items.len() { if !covers_schema(items[i], n) { return false } }
+    }
+    if schema_member(w, "oneOf") is .List { items } {
+        // A partial match is enough to violate exclusivity. Require proof
+        // that every non-covering arm is disjoint by declared type.
+        let offered = schema_text(n, "type")
+        let count = 0u64
+        for i in 0u64..items.len() {
+            if covers_schema(items[i], n) { count += 1; continue }
+            let t = schema_text(items[i], "type")
+            if t == "" || offered == "" || subtype(t, offered) || subtype(offered, t) { return false }
+        }
+        if count != 1 { return false }
+    }
+    true
+}

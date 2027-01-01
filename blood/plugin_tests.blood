@@ -1,0 +1,37 @@
+namespace boundary
+
+test "over-budget replies cannot be returned, and repeated calls cannot reset the budget" {
+    let budget = guest_copy_budget(5)
+    let calls = 0u64
+    let ok = budget.invoke("é", |_request: str| -> GuestReply {
+        calls += 1
+        .Returned { text: "ok" }
+    })
+    assert ok is .Returned { .. }
+    let over = budget.invoke("a", |_request: str| -> GuestReply {
+        calls += 1
+        .DeclaredError { text: "x" }
+    })
+    assert over is .Unknown && calls == 2
+    assert budget.invoke("", |_request: str| -> GuestReply { calls += 1; .Returned { text: "" } }) is .Unknown
+    assert calls == 2
+}
+
+test "import checks use exact interface names, sorted grants and refuse colliding sources" {
+    let offer = check_guest_imports("api@1", ["storage", "cache", "cache"], ["api@1#cache"])?
+    let same = check_guest_imports("api@1", ["cache", "storage"], ["api@1#cache", "api@1#cache"])?
+    assert json_equal(offer, same) && wire_text(offer, "status") == "satisfied"
+    assert wire_text(check_guest_imports("api@1", ["cache"], ["cache"])?, "status") == "refused"
+    assert (try check_guest_imports("api@1", ["readFile", "read-file"], [])).ok() is .None
+}
+
+test "WIT identifiers split camel case and separators, reject invalid segments" {
+    assert wit_identifier("images.V2~makeHTTP") == .Some("images-v2-make-http")
+    assert wit_identifier("type") is .None
+    assert wit_identifier("x.2x") is .None
+    assert wit_identifier("scoped:{input.id}") is .None
+    let empty = compile_interactions([])?
+    let output = project_wit(empty, WitOptions {})?
+    assert wire_text(output, "status") == "projected"
+    assert (try project_wit(empty, WitOptions { world: "fake\nworld" })).ok() is .None
+}

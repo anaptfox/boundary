@@ -31,6 +31,14 @@ function overlay(partial: Overlay): InteractionContract {
 }
 
 describe("shared contractCompatibility vectors", () => {
+  it("reports one-sided negation as incompatible in both directions", () => {
+    const a = overlay({ outputSchema: { type: "string" } });
+    const b = overlay({ outputSchema: { type: "string", not: { const: "x" } } });
+    for (const result of [contractCompatibility(a, b), contractCompatibility(b, a)]) {
+      expect(result).toMatchObject({ compatible: false, path: "outputSchema.not" });
+    }
+  });
+
   it("pins version 1", () => {
     expect(vectors.version).toBe(1);
     expect(vectors.cases.length).toBeGreaterThan(0);

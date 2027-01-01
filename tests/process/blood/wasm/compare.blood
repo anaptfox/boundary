@@ -1,0 +1,12 @@
+namespace checker
+
+// Blood v0.0.19 compiler/emit/cdylib_header_tests.blood:805-832.
+// The guest has no imports or authority. Invalid JSON is a distinct result.
+@export("boundary_compatible")
+pub fn compare(data: [u8]) -> i32 {
+    let .Some(text) = (try std.bytes.to_str(data)).ok() else { return -1 }
+    let .Some(v) = (try boundary.checked_payload(text, boundary.default_limits())).ok() else { return -1 }
+    let .Some(expected) = (try v.get("expected")).ok() else { return -1 }
+    let .Some(offered) = (try v.get("offered")).ok() else { return -1 }
+    if boundary.compatible_contract(expected, offered) { 1 } else { 0 }
+}

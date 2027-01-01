@@ -1,0 +1,163 @@
+namespace boundary_typed
+
+@derive(std.Eq, Copy)
+pub enum IdentityError {
+    InvalidObject,
+    DuplicateKey,
+    UnsupportedNumber,
+    TooDeep,
+    InvalidContract,
+    DuplicateInteraction,
+    InvalidJson,
+    InvalidId,
+    InvalidDigest,
+}
+
+@derive(std.Eq)
+pub struct InteractionId {
+    priv value: str,
+}
+
+pub fn InteractionId.parse(raw: str) -> InteractionId fails { IdentityError } {
+    if !boundary.valid_interaction_id(raw) { fail IdentityError.InvalidId }
+    InteractionId { value: raw.clone() }
+}
+
+pub fn interaction_id(raw: str) -> InteractionId fails { IdentityError } {
+    InteractionId.parse(raw)?
+}
+
+pub fn InteractionId.as_str(id: InteractionId) -> str { id.value.clone() }
+
+@derive(std.Eq)
+pub struct InstallationId {
+    priv value: str,
+}
+
+pub fn InstallationId.parse(raw: str) -> InstallationId fails { IdentityError } {
+    if !boundary.valid_opaque_id(raw) { fail IdentityError.InvalidId }
+    InstallationId { value: raw.clone() }
+}
+
+pub fn InstallationId.as_str(id: InstallationId) -> str { id.value.clone() }
+
+@derive(std.Eq)
+pub struct RealizationId {
+    priv value: str,
+}
+
+pub fn RealizationId.parse(raw: str) -> RealizationId fails { IdentityError } {
+    if !boundary.valid_opaque_id(raw) { fail IdentityError.InvalidId }
+    RealizationId { value: raw.clone() }
+}
+
+pub fn RealizationId.as_str(id: RealizationId) -> str { id.value.clone() }
+
+@derive(std.Eq)
+pub struct ContractDigest {
+    priv value: str,
+}
+
+pub fn ContractDigest.parse(raw: str) -> ContractDigest fails { IdentityError } {
+    if !boundary.valid_digest(raw) { fail IdentityError.InvalidDigest }
+    ContractDigest { value: raw.clone() }
+}
+
+pub fn ContractDigest.as_str(d: ContractDigest) -> str { d.value.clone() }
+
+@derive(std.Eq)
+pub struct ProgramDigest {
+    priv value: str,
+}
+
+pub fn ProgramDigest.parse(raw: str) -> ProgramDigest fails { IdentityError } {
+    if !boundary.valid_digest(raw) { fail IdentityError.InvalidDigest }
+    ProgramDigest { value: raw.clone() }
+}
+
+pub fn ProgramDigest.as_str(d: ProgramDigest) -> str { d.value.clone() }
+
+@derive(std.Eq)
+pub struct ProjectionDigest {
+    priv value: str,
+}
+
+pub fn ProjectionDigest.parse(raw: str) -> ProjectionDigest fails { IdentityError } {
+    if !boundary.valid_digest(raw) { fail IdentityError.InvalidDigest }
+    ProjectionDigest { value: raw.clone() }
+}
+
+pub fn ProjectionDigest.as_str(d: ProjectionDigest) -> str { d.value.clone() }
+
+@derive(std.Eq)
+pub struct InstallationDigest {
+    priv value: str,
+}
+
+pub fn InstallationDigest.parse(raw: str) -> InstallationDigest fails { IdentityError } {
+    if !boundary.valid_digest(raw) { fail IdentityError.InvalidDigest }
+    InstallationDigest { value: raw.clone() }
+}
+
+pub fn InstallationDigest.as_str(d: InstallationDigest) -> str { d.value.clone() }
+
+@derive(std.Eq)
+pub struct BindingDigest {
+    priv value: str,
+}
+
+pub fn BindingDigest.parse(raw: str) -> BindingDigest fails { IdentityError } {
+    if !boundary.valid_digest(raw) { fail IdentityError.InvalidDigest }
+    BindingDigest { value: raw.clone() }
+}
+
+pub fn BindingDigest.as_str(d: BindingDigest) -> str { d.value.clone() }
+
+@derive(std.Eq)
+pub struct RequestControlDigest {
+    priv value: str,
+}
+
+pub fn RequestControlDigest.parse(raw: str) -> RequestControlDigest fails { IdentityError } {
+    if !boundary.valid_digest(raw) { fail IdentityError.InvalidDigest }
+    RequestControlDigest { value: raw.clone() }
+}
+
+pub fn RequestControlDigest.as_str(d: RequestControlDigest) -> str { d.value.clone() }
+
+/// Returns true iff `x` is a finite IEEE-754 binary64 number.
+pub fn is_finite_f64(x: f64) -> bool {
+    let bits = x.to_bits()
+    ((bits >> 52u64) & 0x7ffu64) != 0x7ffu64
+}
+
+
+pub fn canonical_json(value: std.json.Value) -> str fails { IdentityError } {
+    try { boundary.canonical_json(value)? } catch {
+        boundary.IdentityError.InvalidObject => fail IdentityError.InvalidObject,
+        boundary.IdentityError.DuplicateKey => fail IdentityError.DuplicateKey,
+        boundary.IdentityError.UnsupportedNumber => fail IdentityError.UnsupportedNumber,
+        boundary.IdentityError.TooDeep => fail IdentityError.TooDeep,
+        _ => fail IdentityError.InvalidJson,
+    }
+}
+
+pub fn normalize_json_value(value: std.json.Value) -> std.json.Value fails { IdentityError } {
+    try { boundary.parse_identity_json(canonical_json(value)?)? } catch {
+        std.json.Bad => fail IdentityError.InvalidJson,
+        _ => ?,
+    }
+}
+
+pub fn hash_json_digest(domain: str, value: std.json.Value) -> str fails { IdentityError } {
+    try { boundary.artifact_digest(domain, value)? } catch { _ => fail IdentityError.InvalidJson }
+}
+
+/// Parse strict portable JSON: rejects malformed syntax, unpaired UTF-16 surrogates,
+/// duplicate object keys, and non-finite numbers.
+pub fn parse_strict_json(text: str) -> std.json.Value fails { IdentityError } {
+    let raw = try { boundary.parse_identity_json(text)? } catch {
+        _ => { fail IdentityError.InvalidJson }
+    }
+    normalize_json_value(raw)?
+}

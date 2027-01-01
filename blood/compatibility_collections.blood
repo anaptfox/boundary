@@ -1,0 +1,77 @@
+namespace boundary
+
+fn covers_positions(w: std.json.Value, n: std.json.Value) -> bool {
+    let a = schema_member(w, "prefixItems").len()
+    let b = schema_member(n, "prefixItems").len()
+    let end = if a > b { a } else { b }
+    let limit = schema_bound(n, "maxItems")
+    if schema_member(n, "items").as_bool() == .Some(false) && (limit ?? b.to_f64()) >= b.to_f64() {
+        limit = .Some(b.to_f64())
+    }
+    if schema_bound(w, "maxItems") is .Some(high) {
+        let .Some(actual) = limit else { return false }
+        if actual > high { return false }
+    }
+    if schema_member(w, "uniqueItems").as_bool() == .Some(true) &&
+        schema_member(n, "uniqueItems").as_bool() != .Some(true) { return false }
+    // Past both prefixes the tail schema is constant.
+    for i in 0u64..(end + 1u64) {
+        if limit is .Some(stop) && i.to_f64() >= stop { break }
+        let target = schema_slot(w, i)
+        if target.is_null() { continue }
+        let source = schema_slot(n, i)
+        if !target.is_object() || !source.is_object() || !covers_schema(target, source) { return false }
+    }
+    true
+}
+
+priv fn string_domain(s: std.json.Value) -> std.json.Value {
+    if schema_has(s, "type") { return s.clone() }
+    let obj = std.json.object()
+    obj.push("type", .Str { value: "string" })
+    if s is .Object { keys, values } {
+        for i in 0u64..keys.len() { obj.push(keys[i].clone(), values[i].clone()) }
+    }
+    obj.finish()
+}
+
+priv fn admits_name(names: std.json.Value, name: str) -> bool {
+    names.is_null() || schema_matches(names, .Str { value: name.clone() })
+}
+
+fn covers_members(w: std.json.Value, n: std.json.Value) -> bool {
+    let required = schema_names(schema_member(w, "required"))
+    let guaranteed = schema_names(schema_member(n, "required"))
+    for name in required { if !guaranteed.contains(name) { return false } }
+    let targets = schema_member(w, "properties")
+    let sources = schema_member(n, "properties")
+    let wide_keys = schema_member(w, "propertyNames")
+    let narrow_keys = schema_member(n, "propertyNames")
+    let target_extra = schema_member(w, "additionalProperties")
+    let source_extra = schema_member(n, "additionalProperties")
+    let closed = source_extra.as_bool() == .Some(false)
+    let rest = if source_extra.is_object() { source_extra.clone() } else { std.json.object().finish() }
+    if targets is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            if schema_has(sources, keys[i]) {
+                if !covers_schema(values[i], schema_member(sources, keys[i])) { return false }
+            } else {
+                if required.contains(keys[i]) { return false }
+                // An open record can still supply an optional named property.
+                if !closed && admits_name(narrow_keys, keys[i]) && !covers_schema(values[i], rest) { return false }
+            }
+        }
+    }
+    if sources is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            if admits_name(narrow_keys, keys[i]) && !admits_name(wide_keys, keys[i]) { return false }
+            if schema_has(targets, keys[i]) { continue }
+            if target_extra.as_bool() == .Some(false) { return false }
+            if target_extra.is_object() && !covers_schema(target_extra, values[i]) { return false }
+        }
+    }
+    if closed { return true }
+    if wide_keys.is_object() && !covers_schema(wide_keys, string_domain(narrow_keys)) { return false }
+    if target_extra.as_bool() == .Some(false) { return false }
+    !target_extra.is_object() || covers_schema(target_extra, rest)
+}

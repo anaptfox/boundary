@@ -1,0 +1,305 @@
+namespace boundary_typed
+
+// ---------------------------------------------------------------------------
+// BindingManifest, UnrealizedReport, Admission, and Native Dispatch
+// ---------------------------------------------------------------------------
+
+pub struct BoundRequest {
+    pub control_digest: RequestControlDigest,
+    pub preview_schema: PortableSchema,
+}
+
+pub struct BoundInteraction {
+    pub alias: str,
+    pub interaction_id: InteractionId,
+    pub expected_contract_digest: ContractDigest,
+    pub actual_contract_digest: ContractDigest,
+    pub input_arity: InputArity,
+    pub mode: boundary.Mode,
+    pub realization_id: RealizationId,
+    pub request: Option<BoundRequest>,
+}
+
+pub fn BoundInteraction.to_json(bi: BoundInteraction) -> std.json.Value {
+    let b = std.json.object()
+    b.push("alias", std.json.Value.Str { value: bi.alias.clone() })
+    b.push("interactionId", std.json.Value.Str { value: bi.interaction_id.as_str() })
+    b.push("expectedContractDigest", std.json.Value.Str { value: bi.expected_contract_digest.as_str() })
+    b.push("actualContractDigest", std.json.Value.Str { value: bi.actual_contract_digest.as_str() })
+    b.push("inputArity", std.json.Value.from_u64(bi.input_arity.as_u64()))
+    b.push("mode", std.json.Value.Str { value: if bi.mode == .Direct { "direct" } else { "request" } })
+    b.push("realizationId", std.json.Value.Str { value: bi.realization_id.as_str() })
+    if bi.request is .Some(req) {
+        let rb = std.json.object()
+        rb.push("controlDigest", std.json.Value.Str { value: req.control_digest.as_str() })
+        rb.push("previewSchema", req.preview_schema.as_value())
+        b.push("request", rb.finish())
+    }
+    b.finish()
+}
+
+pub struct BindingManifest {
+    pub binding_digest: BindingDigest,
+    pub projection_digest: ProjectionDigest,
+    pub installation_id: InstallationId,
+    pub installation_digest: InstallationDigest,
+    pub expected_program_digest: ProgramDigest,
+    pub actual_program_digest: ProgramDigest,
+    pub expected_program: Program,
+    pub actual_program: Program,
+    pub actual_catalog: InstallationCatalog,
+    pub interactions: Vec<BoundInteraction>,
+}
+
+fn binding_identity_value(
+    projection_digest: ProjectionDigest,
+    installation_id: InstallationId,
+    installation_digest: InstallationDigest,
+    expected_program: Program,
+    actual_program: Program,
+    actual_catalog: InstallationCatalog,
+    interactions: Vec<BoundInteraction>,
+) -> std.json.Value {
+    let rows = Vec.with_capacity<std.json.Value>(interactions.len())
+    for i in 0u64..interactions.len() { rows.push(interactions[i].to_json()) }
+    let b = std.json.object()
+    b.push("version", std.json.Value.from_u64(1u64))
+    b.push("projectionDigest", std.json.Value.Str { value: projection_digest.as_str() })
+    b.push("installationId", std.json.Value.Str { value: installation_id.as_str() })
+    b.push("installationDigest", std.json.Value.Str { value: installation_digest.as_str() })
+    b.push("expectedProgramDigest", std.json.Value.Str { value: expected_program.digest_str() })
+    b.push("actualProgramDigest", std.json.Value.Str { value: actual_program.digest_str() })
+    b.push("expectedProgram", expected_program.to_json())
+    b.push("actualProgram", actual_program.to_json())
+    b.push("actualCatalog", actual_catalog.to_json())
+    b.push("interactions", std.json.Value.List { items: rows.items })
+    b.finish()
+}
+
+pub fn BindingManifest.to_json(m: BindingManifest) -> std.json.Value {
+    let rows = Vec.with_capacity<std.json.Value>(m.interactions.len())
+    for i in 0u64..m.interactions.len() { rows.push(m.interactions[i].to_json()) }
+    let b = std.json.object()
+    b.push("version", std.json.Value.from_u64(1u64))
+    b.push("bindingDigest", std.json.Value.Str { value: m.binding_digest.as_str() })
+    b.push("projectionDigest", std.json.Value.Str { value: m.projection_digest.as_str() })
+    b.push("installationId", std.json.Value.Str { value: m.installation_id.as_str() })
+    b.push("installationDigest", std.json.Value.Str { value: m.installation_digest.as_str() })
+    b.push("expectedProgramDigest", std.json.Value.Str { value: m.expected_program_digest.as_str() })
+    b.push("actualProgramDigest", std.json.Value.Str { value: m.actual_program_digest.as_str() })
+    b.push("expectedProgram", m.expected_program.to_json())
+    b.push("actualProgram", m.actual_program.to_json())
+    b.push("actualCatalog", m.actual_catalog.to_json())
+    b.push("interactions", std.json.Value.List { items: rows.items })
+    b.finish()
+}
+
+pub fn BindingManifest.interaction(m: BindingManifest, alias: str, mode: boundary.Mode) -> Option<BoundInteraction> {
+    for i in 0u64..m.interactions.len() {
+        if m.interactions[i].alias == alias && m.interactions[i].mode == mode {
+            return .Some(m.interactions[i].clone())
+        }
+    }
+    .None
+}
+
+@derive(std.Eq, Copy)
+pub enum UnrealizedReason {
+    InstallationRevoked,
+    MissingInteraction,
+    IncompatibleContract,
+    IncompatibleArity,
+    MissingDirect,
+    MissingRequest,
+    MismatchedRequestIdentity,
+    InvalidLifecycleArtifact,
+}
+
+pub struct UnrealizedIssue {
+    pub alias: str,
+    pub interaction_id: InteractionId,
+    pub mode: Option<boundary.Mode>,
+    pub reason: UnrealizedReason,
+    pub message: str,
+}
+
+pub struct UnrealizedReport {
+    pub projection: ProjectionManifest,
+    pub installation_id: InstallationId,
+    pub issues: Vec<UnrealizedIssue>,
+}
+
+/// Per-invocation admission decision.
+pub enum AdmissionDecision {
+    Admit,
+    Deny { code: str },
+}
+
+/// Admission context passed alongside caller context `C` for each invocation.
+pub struct AdmissionRequest {
+    pub interaction: BoundInteraction,
+    pub mode: boundary.Mode,
+    pub input: std.json.Value,
+}
+
+/// Explicit policy that admits every invocation.
+pub fn admit_all<C>(_context: C, _req: AdmissionRequest) -> AdmissionDecision {
+    AdmissionDecision.Admit
+}
+
+/// One normalized native-dispatch invocation carrying its exact descriptor and input.
+pub struct NativeDispatchRequest {
+    pub interaction: InteractionDescriptor,
+    pub bound: BoundInteraction,
+    pub input: std.json.Value,
+}
+
+/// Portable result produced by a host-native dispatcher.
+pub enum NativeDispatchOutcome {
+    /// Successful declared output value.
+    Returned { value: std.json.Value },
+    /// Declared interaction error as explicit `code` + `details`.
+    Declared { code: str, details: std.json.Value },
+    /// Declared interaction error already encoded as `{ "code": ..., "details": ... }`.
+    DeclaredEnvelope { value: std.json.Value },
+    /// Host policy denied before the interaction effect began.
+    Denied { code: str },
+}
+
+/// Sanitized failure produced by a host-native dispatcher.
+@derive(std.Eq, Copy)
+pub enum NativeDispatchFault {
+    /// The dispatcher proved that the interaction effect did not start.
+    NotStarted,
+    /// The dispatcher proved that the interaction started but did not complete.
+    NotCompleted,
+    /// The interaction may have started and completion cannot be proved.
+    Unknown,
+}
+
+/// Return type for synchronous Blood native dispatcher callbacks (never retried automatically).
+pub enum NativeDispatchResult {
+    Ok { outcome: NativeDispatchOutcome },
+    Err { fault: NativeDispatchFault },
+}
+
+pub fn NativeDispatchResult.returned(value: std.json.Value) -> NativeDispatchResult {
+    .Ok { outcome: .Returned { value: value.clone() } }
+}
+
+pub fn NativeDispatchResult.declared(code: str, details: std.json.Value) -> NativeDispatchResult {
+    .Ok { outcome: .Declared { code: code.clone(), details: details.clone() } }
+}
+
+pub fn NativeDispatchResult.declared_envelope(value: std.json.Value) -> NativeDispatchResult {
+    .Ok { outcome: .DeclaredEnvelope { value: value.clone() } }
+}
+
+pub fn NativeDispatchResult.denied(code: str) -> NativeDispatchResult {
+    .Ok { outcome: .Denied { code: code.clone() } }
+}
+
+pub fn NativeDispatchResult.fault(fault: NativeDispatchFault) -> NativeDispatchResult {
+    .Err { fault }
+}
+
+/// Return type for synchronous Blood request/preview callbacks.
+pub enum NativePreviewResult {
+    Proposed { value: std.json.Value },
+    Denied { code: str },
+    Err { fault: NativeDispatchFault },
+}
+
+@derive(std.Eq, Copy)
+pub enum CallerFaultKind {
+    Revoked,
+    InvalidInput,
+    ModeNotSelected,
+    WrongProjection,
+    StaleProjectionDigest,
+    InteractionNotSelected,
+    NotStarted,
+    NotCompleted,
+    Unknown,
+    InvalidOutcome,
+}
+
+/// Checked invocation outcome carrying exact portable certainty and result kind.
+pub enum DispatchOutcome {
+    Returned { value: std.json.Value },
+    DeclaredError { code: str, details: std.json.Value },
+    Proposed { value: std.json.Value },
+    Denied { code: str },
+    Fault { kind: CallerFaultKind, message: str, certainty: Certainty },
+}
+
+pub fn DispatchOutcome.certainty(o: DispatchOutcome) -> Certainty {
+    match o {
+        .Returned { .. } | .DeclaredError { .. } => .Completed,
+        .Proposed { .. } | .Denied { .. } => .NotStarted,
+        .Fault { certainty, .. } => certainty,
+    }
+}
+
+pub fn DispatchOutcome.result_kind(o: DispatchOutcome) -> ResultKind {
+    match o {
+        .Returned { .. } => .Returned,
+        .DeclaredError { .. } => .DeclaredError,
+        .Proposed { .. } => .Proposed,
+        .Denied { .. } => .Denied,
+        .Fault { .. } => .Fault,
+    }
+}
+
+/// Formats a `DispatchOutcome` into the tool wire envelope consumed by Living Sand's
+/// `tools/host-client.mjs`, `tools/mcp.mjs`, and `tools/sand.mjs`:
+/// `{"output": ..., "certainty": "completed"}` or `{"error": ..., "certainty": "..."}`.
+pub fn DispatchOutcome.to_tool_envelope(o: DispatchOutcome) -> std.json.Value {
+    let b = std.json.object()
+    match o {
+        .Returned { value } => {
+            b.push("output", value)
+            b.push("certainty", std.json.Value.Str { value: "completed" })
+        },
+        .Proposed { value } => {
+            b.push("output", value)
+            b.push("certainty", std.json.Value.Str { value: "not-started" })
+        },
+        .DeclaredError { code, details } => {
+            let msg = if json_object_field(details, "message") is .Some(mv) {
+                if mv.as_str() is .Some(s) { s } else { code.clone() }
+            } else {
+                code.clone()
+            }
+            b.push("error", std.json.Value.Str { value: move msg })
+            b.push("code", std.json.Value.Str { value: code.clone() })
+            b.push("details", details)
+            b.push("certainty", std.json.Value.Str { value: "completed" })
+        },
+        .Denied { code } => {
+            b.push("error", std.json.Value.Str { value: "invocation denied: ${code}" })
+            b.push("certainty", std.json.Value.Str { value: "not-started" })
+        },
+        .Fault { message, certainty, .. } => {
+            b.push("error", std.json.Value.Str { value: message.clone() })
+            b.push("certainty", std.json.Value.Str { value: certainty.as_str() })
+        },
+    }
+    b.finish()
+}
+
+/// Typed invocation outcome for `call_handle<C, I, O>`.
+pub enum TypedCallOutcome<O> {
+    Returned { value: O },
+    DeclaredError { code: str, details: std.json.Value },
+    Denied { code: str },
+    Fault { kind: CallerFaultKind, message: str, certainty: Certainty },
+}
+
+pub fn TypedCallOutcome.certainty<O>(o: TypedCallOutcome<O>) -> Certainty {
+    match o {
+        .Returned { .. } | .DeclaredError { .. } => .Completed,
+        .Denied { .. } => .NotStarted,
+        .Fault { certainty, .. } => certainty,
+    }
+}

@@ -1,0 +1,123 @@
+namespace boundary_typed
+
+test "InteractionContract and Program match program.json golden digests" {
+    let input_schema = PortableSchema.from_json_str(r#"{
+        "type":"object",
+        "properties":{"title":{"type":"string","minLength":1}},
+        "required":["title"],
+        "additionalProperties":false
+    }"#)?
+    let output_schema = PortableSchema.from_json_str(r#"{
+        "type":"object",
+        "properties":{"id":{"type":"string"},"title":{"type":"string"}},
+        "required":["id","title"],
+        "additionalProperties":false
+    }"#)?
+    let contract = InteractionContract.builder("todos.create", input_schema, output_schema)
+        .with_reads(["todos"])
+        .with_changes(["todos"])
+        .finish()?
+    assert contract.digest_str() ==
+        "sha256:d37c59dc376922352109edc2b1d06c153e8060d31c302d40f553255cec62fe8b"
+
+    // Non-identity docs & annotations must not change contractDigest or programDigest.
+    let desc = InteractionDescriptor.new(contract)
+        .with_docs(InteractionDocumentation.empty()
+            .with_summary("Create a todo")
+            .with_description("Creates one todo item"))
+        .with_annotations(std.json.Value.parse(r#"{"owner":"core"}"#)?)?
+    let prog = Program.builder().add(desc)?.finish()?
+    assert prog.digest_str() ==
+        "sha256:af8a13a5d14c9ce46f716572f0d55c7fb2aae01048b14231366dac98589d8fa3"
+}
+
+test "footprint normalization, scoped placeholder validation, subsumption, and fail-closed resolution" {
+    let schema = PortableSchema.from_json_str(r#"{
+        "type":"object",
+        "properties":{
+            "id":{"type":"string"},
+            "org":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false},
+            "optional":{"type":"string"},
+            "nullable":{"anyOf":[{"type":"string"},{"type":"null"}]}
+        },
+        "required":["id","org","nullable"],
+        "additionalProperties":false
+    }"#)?
+
+    // Valid required scalar placeholder succeeds
+    validate_footprint_placeholders(["doc:{input.id}", "org:{input.org.id}:doc:{input.id}"], schema)?
+
+    // Optional, nullable, missing, or object placeholders are rejected at contract compile time
+    for bad in ["doc:{input.optional}", "doc:{input.nullable}", "doc:{input.missing}", "doc:{input.org}"] {
+        let rejected = try {
+            validate_footprint_placeholders([bad.clone()], schema)?
+            false
+        } catch {
+            e => e.code == .InvalidFootprintPlaceholderSchema
+        }
+        assert rejected
+    }
+
+    // Subsumption matches Rust footprint.rs tests
+    assert boundary.footprint_subsumes("documents", "documents:{input.id}")
+    assert boundary.footprint_subsumes("documents", "documents:doc-1")
+    assert boundary.footprint_subsumes("documents:{input.id}", "documents:doc-1")
+    assert !boundary.footprint_subsumes("documents:doc-1", "documents:{input.id}")
+    assert boundary.footprint_subsumes("org:{input.org}:doc:{input.id}", "org:acme:doc:99")
+
+    // Fail-closed resolution
+    let resolved = try_resolve_footprints(
+        ["doc:{input.id}", "org:{input.org.id}:doc:{input.id}"],
+        std.json.Value.parse(r#"{"org":{"id":"acme"},"id":12}"#)?,
+    )?
+    assert resolved.len() == 2u64
+    assert resolved[0] == "doc:12" && resolved[1] == "org:acme:doc:12"
+
+    for bad_input in [
+        r#"{"id":null}"#,
+        r#"{}"#,
+        r#"{"id":""}"#,
+        r#"{"id":{"nested":1}}"#,
+        r#"{"id":[1,2]}"#,
+    ] {
+        let parsed_bad = std.json.Value.parse(bad_input)?
+        let failed = try {
+            let _ = try_resolve_footprints(["document:{input.id}"], parsed_bad)?
+            false
+        } catch {
+            e => e.code == .UnresolvedFootprintPlaceholder
+        }
+        assert failed
+    }
+}
+
+test "footprint changes alter contract digest and duplicate/unsorted footprints normalize" {
+    let base = InteractionContract.builder("sand.scene.library.inspect", PortableSchema.any(), PortableSchema.any())
+        .with_reads(["sand.scene.workspaces", "sand.scene.documents", "sand.scene.documents"])
+        .finish()?
+    assert base.reads().len() == 2u64
+    assert base.reads()[0] == "sand.scene.documents"
+    assert base.reads()[1] == "sand.scene.workspaces"
+    assert base.is_read_only()
+
+    let extended = InteractionContract.builder("sand.scene.library.inspect", PortableSchema.any(), PortableSchema.any())
+        .with_reads(["sand.scene.documents", "sand.scene.workspaces", "sand.scene.playback"])
+        .finish()?
+    assert base.digest_str() != extended.digest_str()
+}
+
+test "typed contracts plug into core projections and separate local empty objects from Handoff null" {
+    let effects = Footprint.read_only(["status"])
+    let docs = InteractionDocumentation.empty()
+    let local = compile_zero_input_interaction<str>("app.status", effects, .None, docs)?
+    assert (try local.definition()).ok() is .None
+    let read = compile_handoff_zero<str>("app.status", effects, .None, docs)?
+    let edit = compile_typed_interaction<str, str>("app.edit", Footprint.changes_state([], ["status"]), .None, docs)?
+    let program = boundary.compile_interactions([edit.definition()?, read.definition()?])?
+    let p = boundary.project_interactions(program, [
+        boundary.Selection { id: "app.status", alias: "status", modes: .Direct },
+        boundary.Selection { id: "app.edit", alias: "edit", modes: .Both },
+    ])?
+    let typed = project([select("status", read, .Direct)?, select("edit", edit, .DirectAndRequest)?])?
+    assert typed.digest_str() == p.digest()
+}

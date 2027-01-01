@@ -1,0 +1,147 @@
+namespace boundary
+
+priv const CONTROL_PIN: str = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+priv fn controlled() -> ControlTarget {
+    ControlTarget {
+        binding_digest: CONTROL_PIN, projection_digest: CONTROL_PIN, installation_id: "test",
+        installation_digest: CONTROL_PIN, expected_program_digest: CONTROL_PIN,
+        actual_program_digest: CONTROL_PIN, program_digest: CONTROL_PIN, control_digest: CONTROL_PIN,
+        interaction_id: "doc.update", expected_contract_digest: CONTROL_PIN, contract_digest: CONTROL_PIN,
+        request_realization_id: "plan", execution_realization_id: "apply", control_realization_digest: CONTROL_PIN,
+    }
+}
+
+priv fn doc_request() -> ControlRequest {
+    ControlRequest {
+        target: controlled(), requested_by: "requester", input: .Str("after"),
+        revocation_key: .Some("root"), idempotency_key: .Some("once"), preconditions: .Some(.Str("before")),
+    }
+}
+
+priv fn doc_proposal() -> ControlProposal {
+    ControlProposal {
+        version: 1, id: "p", created_at: 90, request: doc_request(),
+        plan: ControlPlan {
+            subject: ControlSubject { kind: "doc", id: "1" }, baseline_summary: "v1",
+            effects: [ControlEffect { kind: "doc", action: "update", resource: "1" }],
+            preview: .Str("v2"), state: .Str("secret"), baseline: .Str("before"),
+        },
+    }
+}
+
+priv fn authority(actor: str) -> ControlAuthority {
+    ControlAuthority { actor: actor.clone(), active_root: true, allowed: true }
+}
+
+priv fn doc_lease(owner: str, now: u64) -> ControlLease {
+    ControlLease { owner: owner.clone(), now, until: now + 50u64 }
+}
+
+priv fn granted_doc() -> ControlEntry fails { ControlError } {
+    let row = propose_control(doc_proposal(), authority("requester"), true)?
+    let digest = row.proposal_digest.clone()
+    row.approve(digest, authority("reviewer"))?
+    row.grant(digest, authority("owner"), "g", 140)?
+    row
+}
+
+priv fn doc_checks() -> ControlPreflight { ControlPreflight { precondition_ok: true, policy_ok: true } }
+priv fn doc_verified() -> ControlVerification { ControlVerification { valid_output: true, verified: true } }
+
+test "request path, conflict, replay, private projection, stale plan and revoked authority" {
+    let input = parse_identity_json(r#"{"doc":{"id":"one"}}"#)?
+    assert control_key(input, .Some("doc.id"), .Some("one"))? == .Some("one")
+    assert (try control_key(input, .Some("doc.id"), .Some("other"))).ok() is .None
+    assert (try control_key(input, .Some("doc.nested"), .None)).ok() is .None
+    assert (try control_key(input, .None, .Some("⏳"))).ok() is .None
+    let req = doc_request()
+    assert !req.matches(.Str("new"))? && req.matches(.Str("before"))?
+    assert (try propose_control(doc_proposal(), authority("requester"), false)).ok() is .None
+    let row = granted_doc()?
+    let preview = row.public_proposal()?
+    for field in ["input","baseline","state","revocationKey","preconditions","idempotencyKey"] {
+        assert (try preview.get(field)).ok() is .None
+    }
+    assert row.replay_request(req, authority("requester"))? == preview
+    let revoked = ControlAuthority { actor: "requester", active_root: false, allowed: true }
+    assert (try row.replay_request(req, revoked)).ok() is .None
+    req.input = .Str("different")
+    assert try { let _ = row.replay_request(req, authority("requester"))?; false }
+        catch { e => e == ControlError.IdempotencyConflict }
+    req.preconditions = .Some(.Null)
+    assert try { let _ = row.replay_request(req, authority("requester"))?; false }
+        catch { e => e == ControlError.InvalidPrecondition }
+}
+
+test "approval, grant and execution check proposal integrity before creating an attempt" {
+    let row = propose_control(doc_proposal(), authority("requester"), true)?
+    let digest = row.proposal_digest.clone()
+    assert try { row.grant(digest, authority("owner"), "g", 140)?; false } catch { e => e == ControlError.OutOfOrder }
+    row.proposal.request.revocation_key = .Some("changed")
+    assert try { row.approve(digest, authority("reviewer"))?; false } catch { e => e == ControlError.InvalidRecord }
+    let granted = granted_doc()?
+    let redeployed = controlled()
+    redeployed.installation_id = "new"
+    let auth = authority("executor")
+    let lease = doc_lease("a", 100)
+    assert (try granted.start(redeployed, "g", auth, doc_checks(), "attempt", lease)).ok() is .None
+    let stale = ControlPreflight { precondition_ok: false, policy_ok: true }
+    assert try { let _ = granted.start(controlled(), "g", auth, stale, "attempt", lease)?; false }
+        catch { e => e == ControlError.PreconditionFailed }
+    assert (try granted.start(controlled(), "g", auth, doc_checks(), "attempt", doc_lease("a", 140))).ok() is .None
+    assert granted.status()? == "granted" && granted.attempt_id == ""
+}
+
+test "lease renewal, uncertain replay and exact completion survive private journal roundtrip" {
+    let row = granted_doc()?
+    assert row.start(controlled(), "g", authority("executor"), doc_checks(), "attempt", doc_lease("a", 100))?
+    row.renew(1, doc_lease("a", 101))?
+    assert row.fence == 2 && !row.before_apply("a", 1, 102, true)?
+    assert row.before_apply("a", 2, 102, true)?
+    assert !row.before_apply("a", 2, 103, true)?
+    let invalid = ControlVerification { valid_output: false, verified: true }
+    assert !row.complete("a", 2, 103, "receipt", .Null, invalid)?
+    let recovered = std.json.decode<ControlEntry>(std.json.encode(row))?
+    let auth = ControlAuthority { actor: "recovery", active_root: false, allowed: true }
+    assert recovered.status()? == "uncertain"
+    assert !recovered.start(controlled(), "g", auth, doc_checks(), "other", doc_lease("b", 151))?
+    assert !recovered.claim(controlled(), "attempt", auth, doc_lease("b", 150))?
+    assert recovered.claim(controlled(), "attempt", auth, doc_lease("b", 151))?
+    assert !recovered.before_apply("b", 3, 152, true)?
+    assert (try recovered.complete("a", 2, 152, "wrong", .Null, doc_verified())).ok() is .None
+    assert recovered.complete("b", 3, 153, "receipt", .Str("after"), doc_verified())?
+    assert !recovered.start(controlled(), "g", auth, doc_checks(), "other", doc_lease("b", 201))?
+    assert recovered.status()? == "completed" && recovered.receipt_id == "receipt" && recovered.output == .Str("after")
+}
+
+test "post-commit revocation and expired untouched attempt fence delayed envelopes" {
+    for revoked in [true, false] {
+        let row = granted_doc()?
+        assert row.start(controlled(), "g", authority("executor"), doc_checks(), "attempt", doc_lease("a", 100))?
+        if revoked { assert !row.before_apply("a", 1, 110, false)? }
+        else {
+            assert !row.before_apply("a", 1, 150, true)?
+            assert row.claim(controlled(), "attempt", authority("recovery"), doc_lease("b", 150))?
+            row.not_applied("b", 2, 151, "ledger proves absence")?
+        }
+        assert row.status()? == "not-applied"
+        assert try { let _ = row.replay_request(doc_request(), authority("requester"))?; false }
+            catch { e => e == ControlError.IdempotencyFenced }
+    }
+}
+
+test "chain only completed receipts and verify against the externally held head" {
+    let row = granted_doc()?
+    assert (try row.receipt()).ok() is .None
+    assert row.start(controlled(), "g", authority("executor"), doc_checks(), "attempt", doc_lease("a", 100))?
+    assert row.before_apply("a", 1, 101, true)?
+    assert (try row.receipt()).ok() is .None
+    assert row.complete("a", 1, 102, "receipt", .Str("after"), doc_verified())?
+    let receipt = row.receipt()?
+    assert (try receipt.get("state")).ok() is .None
+    assert (try receipt.get("sequence")).ok() is .None
+    let link = chain_receipt(receipt, .None)?
+    let head = ReceiptAnchor { expected_head_sequence: 1, expected_head_digest: receipt_digest(link)? }
+    assert verify_receipt_chain([link], .Some(head))
+}

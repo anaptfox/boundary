@@ -8,3 +8,20 @@ pub fn bind_contract<C, I>(contract: std.json.Value, modes: Modes, allow: fn(C, 
     let identity = contract_identity(contract)?
     bind<C, I>(identity.interaction_id, identity.contract_digest, modes, allow)?
 }
+
+/// Normalize author-supplied declarations before hashing or compiling. A
+/// received identity must still be checked against its normalized wire body.
+pub fn normalize_contract(source: std.json.Value) -> std.json.Value fails { IdentityError } {
+    let _ = canonical_json(source)?
+    let _ = contract_id(source, false)?
+    let body = source.clone()
+    for key in ["reads", "changes"] {
+        let names = Vec.new<str>()
+        for name in schema_names(schema_member(source, key)) {
+            if !names.contains(name) { names.push(name.clone()) }
+        }
+        names.sort()
+        body = artifact_field(body, key, artifact_strings(names))
+    }
+    body
+}

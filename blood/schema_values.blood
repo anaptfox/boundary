@@ -1,0 +1,139 @@
+namespace boundary
+
+priv fn matches_type(t: str, value: std.json.Value) -> bool {
+    match t {
+        "" => true,
+        "null" => value.is_null(),
+        "string" => value.is_str(),
+        "boolean" => value.is_bool(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        "number" => value.is_number(),
+        "integer" => {
+            let .Some(n) = value.as_f64() else { return false }
+            n == std.f64.floor(n)
+        },
+        _ => false,
+    }
+}
+
+fn enum_accepts(choices: std.json.Value, value: std.json.Value) -> bool {
+    let .List { items } = choices else { return false }
+    for i in 0u64..items.len() { if json_equal(items[i], value) { return true } }
+    false
+}
+
+fn schema_slot(s: std.json.Value, index: u64) -> std.json.Value {
+    if schema_member(s, "prefixItems") is .List { items } && index < items.len() {
+        return items[index].clone()
+    }
+    schema_member(s, "items")
+}
+
+/// A schema-relative diagnostic. It contains no values, runtime keys or indices.
+pub struct SchemaIssue {
+    pub schema_path: str,
+    pub rule: str,
+}
+
+priv fn issue_at(rule: str, path: str) -> Option<SchemaIssue> {
+    .Some(SchemaIssue { rule: rule.clone(), schema_path: path.clone() })
+}
+
+priv fn declared_path(path: str, key: str) -> str {
+    let simple = key.len > 0
+    for i in 0u64..key.len {
+        let c = key.byte(i)
+        if c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (i > 0 && c >= '0' && c <= '9') { continue }
+        simple = false
+        break
+    }
+    if simple { return "${path}.${key}" }
+    "${path}[${std.json.encode(key)}]"
+}
+
+/// Return the first violation, using the same traversal as accepts_value.
+pub fn schema_issue(schema: std.json.Value, value: std.json.Value) -> Option<SchemaIssue> fails { IdentityError } {
+    if !valid_schema(schema) || !portable_json(value) { fail IdentityError.InvalidContract }
+    check_schema_value(schema, value, "$")
+}
+
+fn schema_matches(s: std.json.Value, value: std.json.Value) -> bool {
+    check_schema_value(s, value, "$") is .None
+}
+
+priv fn check_schema_value(s: std.json.Value, value: std.json.Value, path: str) -> Option<SchemaIssue> {
+    if !matches_type(schema_text(s, "type"), value) { return issue_at("type", path) }
+    if schema_has(s, "const") && !json_equal(schema_member(s, "const"), value) { return issue_at("const", path) }
+    if schema_has(s, "enum") && !enum_accepts(schema_member(s, "enum"), value) { return issue_at("enum", path) }
+    for key in ["anyOf", "oneOf"] {
+        if schema_member(s, key) is .List { items } {
+            let hits = 0u64
+            for i in 0u64..items.len() {
+                if schema_matches(items[i], value) { hits += 1 }
+                if (key == "anyOf" && hits > 0) || hits > 1 { break }
+            }
+            if hits != 1 { return issue_at(key, path) }
+        }
+    }
+    if schema_member(s, "allOf") is .List { items } {
+        for i in 0u64..items.len() {
+            let found = check_schema_value(items[i], value, path)
+            if found is .Some(_) { return found }
+        }
+    }
+    if schema_has(s, "not") && schema_matches(schema_member(s, "not"), value) { return issue_at("not", path) }
+    if value.as_f64() is .Some(n) {
+        if schema_bound(s, "minimum") is .Some(b) && n < b { return issue_at("minimum", path) }
+        if schema_bound(s, "maximum") is .Some(b) && n > b { return issue_at("maximum", path) }
+        if schema_bound(s, "exclusiveMinimum") is .Some(b) && n <= b { return issue_at("exclusiveMinimum", path) }
+        if schema_bound(s, "exclusiveMaximum") is .Some(b) && n >= b { return issue_at("exclusiveMaximum", path) }
+    }
+    if value.as_str() is .Some(text) {
+        let length = text.char_count().to_f64()
+        if schema_bound(s, "minLength") is .Some(b) && length < b { return issue_at("minLength", path) }
+        if schema_bound(s, "maxLength") is .Some(b) && length > b { return issue_at("maxLength", path) }
+        if schema_has(s, "pattern") && !schema_pattern(schema_text(s, "pattern"), text, false) { return issue_at("pattern", path) }
+    }
+    if value is .List { items } {
+        if schema_bound(s, "minItems") is .Some(b) && items.len().to_f64() < b { return issue_at("minItems", path) }
+        if schema_bound(s, "maxItems") is .Some(b) && items.len().to_f64() > b { return issue_at("maxItems", path) }
+        let child = "${path}[*]"
+        for i in 0u64..items.len() {
+            let slot = schema_slot(s, i)
+            if slot.as_bool() == .Some(false) { return issue_at("items", child) }
+            if slot.is_object() {
+                let found = check_schema_value(slot, items[i], child)
+                if found is .Some(_) { return found }
+            }
+        }
+        if schema_member(s, "uniqueItems").as_bool() == .Some(true) && !distinct_values(value) {
+            return issue_at("uniqueItems", child)
+        }
+    }
+    if value is .Object { keys, values } {
+        for name in schema_names(schema_member(s, "required")) {
+            if !schema_has(value, name) { return issue_at("required", declared_path(path, name)) }
+        }
+        let props = schema_member(s, "properties")
+        let names = schema_member(s, "propertyNames")
+        let extra = schema_member(s, "additionalProperties")
+        for i in 0u64..keys.len() {
+            let prop = schema_member(props, keys[i])
+            let child = if prop.is_object() { declared_path(path, keys[i]) } else { "${path}.<additional>" }
+            if names.is_object() && !schema_matches(names, .Str { value: keys[i].clone() }) {
+                return issue_at("propertyNames", child)
+            }
+            let found = if prop.is_object() {
+                check_schema_value(prop, values[i], child)
+            } else if extra.as_bool() == .Some(false) {
+                issue_at("additionalProperties", child)
+            } else if extra.is_object() {
+                check_schema_value(extra, values[i], child)
+            } else { Option<SchemaIssue>.None }
+            if found is .Some(_) { return found }
+        }
+    }
+    .None
+}

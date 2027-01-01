@@ -1,0 +1,461 @@
+namespace boundary_typed
+
+// ---------------------------------------------------------------------------
+// Checked Synchronous Dispatch (zero async, zero automatic retries)
+// ---------------------------------------------------------------------------
+
+priv fn check_admission<C>(
+    b: SurfaceBinding<C>,
+    context: C,
+    bound: BoundInteraction,
+    mode: boundary.Mode,
+    input: std.json.Value,
+) -> Option<str> {
+    for stage in b.stages {
+        if b.revoked() { return .None }
+        let admit = stage.admit
+        let decision = admit(context, AdmissionRequest {
+            interaction: bound.clone(),
+            mode,
+            input: input.clone(),
+        })
+        if decision is .Deny { code } {
+            return .Some(code.clone())
+        }
+    }
+    .None
+}
+
+priv fn validate_declared_outcome(
+    descriptor: InteractionDescriptor,
+    code: str,
+    details: std.json.Value,
+) -> DispatchOutcome {
+    let .Some(err_schema) = descriptor.contract().error_schema() else {
+        return .Fault {
+            kind: .InvalidOutcome,
+            message: "realization returned a declared error for an infallible interaction",
+            certainty: .Unknown,
+        }
+    }
+    let env_res = try encode_fault_envelope(code, details)
+    let .Ok(envelope) = env_res else {
+        return .Fault {
+            kind: .InvalidOutcome,
+            message: "realization returned a malformed declared error",
+            certainty: .Unknown,
+        }
+    }
+    if !err_schema.accepts(envelope) {
+        return .Fault {
+            kind: .InvalidOutcome,
+            message: "realization declared error violated declared errorSchema",
+            certainty: .Unknown,
+        }
+    }
+    let .Ok(norm_details) = try normalize_json_value(details) else {
+        return .Fault {
+            kind: .InvalidOutcome,
+            message: "realization declared error details are not portable JSON",
+            certainty: .Unknown,
+        }
+    }
+    .DeclaredError { code: code.clone(), details: move norm_details }
+}
+
+priv fn settle_direct<C>(
+    b: SurfaceBinding<C>,
+    context: C,
+    bound: BoundInteraction,
+    descriptor: InteractionDescriptor,
+    normalized_input: std.json.Value,
+    dispatch: (C, NativeDispatchRequest) -> NativeDispatchResult,
+) -> DispatchOutcome {
+    // 1. Validate against compiled inputSchema BEFORE admission or dispatch.
+    if !descriptor.contract().input_schema().accepts(normalized_input) {
+        return .Fault {
+            kind: .InvalidInput,
+            message: "input does not satisfy the portable schema",
+            certainty: .NotStarted,
+        }
+    }
+    // 2. Run parent-first admission chain.
+    if check_admission<C>(b, context, bound, .Direct, normalized_input) is .Some(code) {
+        if !boundary.handoff_nonblank(code) {
+            return .Fault {
+                kind: .InvalidOutcome,
+                message: "admission policy returned a blank denial code",
+                certainty: .NotStarted,
+            }
+        }
+        return .Denied { code }
+    }
+    // 3. Re-check revocation immediately before dispatch.
+    if b.revoked() {
+        return .Fault { kind: .Revoked, message: "binding is revoked", certainty: .NotStarted }
+    }
+    // 4. Dispatch ONCE; never retry any fault automatically.
+    let result = dispatch(context, NativeDispatchRequest {
+        interaction: descriptor.clone(),
+        bound: bound.clone(),
+        input: normalized_input.clone(),
+    })
+    match result {
+        .Err { fault } => match fault {
+            .NotStarted => .Fault {
+                kind: .NotStarted,
+                message: "native dispatcher did not start the interaction",
+                certainty: .NotStarted,
+            },
+            .NotCompleted => .Fault {
+                kind: .NotCompleted,
+                message: "native dispatcher did not complete the interaction",
+                certainty: .NotCompleted,
+            },
+            .Unknown => .Fault {
+                kind: .Unknown,
+                message: "native dispatcher outcome is unknown",
+                certainty: .Unknown,
+            },
+        },
+        .Ok { outcome } => match outcome {
+            .Denied { code } => {
+                if !boundary.handoff_nonblank(code) {
+                    return .Fault {
+                        kind: .InvalidOutcome,
+                        message: "dispatcher returned a blank denial code",
+                        certainty: .Unknown,
+                    }
+                }
+                .Denied { code }
+            },
+            .Returned { value } => {
+                let .Ok(norm) = try normalize_json_value(value) else {
+                    return .Fault {
+                        kind: .InvalidOutcome,
+                        message: "realization output is not portable JSON",
+                        certainty: .Unknown,
+                    }
+                }
+                if !descriptor.contract().output_schema().accepts(norm) {
+                    return .Fault {
+                        kind: .InvalidOutcome,
+                        message: "realization output violated outputSchema",
+                        certainty: .Unknown,
+                    }
+                }
+                .Returned { value: move norm }
+            },
+            .Declared { code, details } => validate_declared_outcome(descriptor, code, details),
+            .DeclaredEnvelope { value } => {
+                let .Some(cv) = json_object_field(value, "code") else {
+                    return .Fault {
+                        kind: .InvalidOutcome,
+                        message: "declared error envelope missing `code`",
+                        certainty: .Unknown,
+                    }
+                }
+                let .Some(code) = cv.as_str() else {
+                    return .Fault {
+                        kind: .InvalidOutcome,
+                        message: "declared error envelope `code` must be a string",
+                        certainty: .Unknown,
+                    }
+                }
+                let details = match json_object_field(value, "details") {
+                    .Some(d) => d,
+                    .None => std.json.Value.Null,
+                }
+                validate_declared_outcome(descriptor, code, details)
+            },
+        },
+    }
+}
+
+priv fn preflight_direct<C>(
+    b: SurfaceBinding<C>,
+    alias: str,
+) -> Result<(BoundInteraction, InteractionDescriptor), DispatchOutcome> {
+    if b.revoked() {
+        return .Err(.Fault { kind: .Revoked, message: "binding is revoked", certainty: .NotStarted })
+    }
+    let .Some(bound) = b.manifest.interaction(alias, .Direct) else {
+        if b.manifest.interaction(alias, .Request).is_some() {
+            return .Err(.Fault {
+                kind: .ModeNotSelected,
+                message: "direct mode is not selected for `${alias}`",
+                certainty: .NotStarted,
+            })
+        }
+        return .Err(.Fault {
+            kind: .InteractionNotSelected,
+            message: "interaction not selected",
+            certainty: .NotStarted,
+        })
+    }
+    let .Some(desc) = b.manifest.actual_program.interaction(bound.interaction_id.as_str()) else {
+        return .Err(.Fault {
+            kind: .WrongProjection,
+            message: "interaction descriptor absent from binding program",
+            certainty: .NotStarted,
+        })
+    }
+    .Ok((move bound, move desc))
+}
+
+/// Dispatch one raw JSON string payload directly: parses strictly (rejecting duplicate keys
+/// and lone surrogates), validates against `inputSchema`, admits, and dispatches once.
+pub fn SurfaceBinding.dispatch_raw<C>(
+    b: SurfaceBinding<C>,
+    context: C,
+    alias: str,
+    raw_json: str,
+    dispatch: (C, NativeDispatchRequest) -> NativeDispatchResult,
+) -> DispatchOutcome {
+    let (bound, desc) = match preflight_direct<C>(b, alias) {
+        .Ok(pair) => pair,
+        .Err(outcome) => { return outcome },
+    }
+    let .Ok(normalized) = try parse_strict_json(raw_json) else {
+        return .Fault {
+            kind: .InvalidInput,
+            message: "invalid JSON, duplicate key, or lone surrogate",
+            certainty: .NotStarted,
+        }
+    }
+    settle_direct<C>(b, context, bound, desc, normalized, dispatch)
+}
+
+/// Dispatch one parsed `std.json.Value` directly after normalizing & validating against `inputSchema`.
+pub fn SurfaceBinding.dispatch_value<C>(
+    b: SurfaceBinding<C>,
+    context: C,
+    alias: str,
+    input: std.json.Value,
+    dispatch: (C, NativeDispatchRequest) -> NativeDispatchResult,
+) -> DispatchOutcome {
+    let (bound, desc) = match preflight_direct<C>(b, alias) {
+        .Ok(pair) => pair,
+        .Err(outcome) => { return outcome },
+    }
+    let .Ok(normalized) = try normalize_json_value(input) else {
+        return .Fault {
+            kind: .InvalidInput,
+            message: "input contains duplicate keys or non-finite numbers",
+            certainty: .NotStarted,
+        }
+    }
+    settle_direct<C>(b, context, bound, desc, normalized, dispatch)
+}
+
+/// Dispatch pinned to an expected `projectionDigest`: fails closed with `NotStarted`
+/// if the caller's digest is stale or mismatched before touching input or dispatcher.
+pub fn SurfaceBinding.dispatch_pinned<C>(
+    b: SurfaceBinding<C>,
+    expected_projection_digest: str,
+    context: C,
+    alias: str,
+    raw_json: str,
+    dispatch: (C, NativeDispatchRequest) -> NativeDispatchResult,
+) -> DispatchOutcome {
+    if b.manifest.projection_digest.as_str() != expected_projection_digest {
+        return .Fault {
+            kind: .StaleProjectionDigest,
+            message: "stale or missing Projection digest",
+            certainty: .NotStarted,
+        }
+    }
+    b.dispatch_raw(context, alias, raw_json, dispatch)
+}
+
+/// Typed dispatch through a `TypedHandle<I, O>`, pinning projection digest, contract digest,
+/// arity, and modes before encoding, admitting, dispatching once, and decoding `O`.
+pub fn SurfaceBinding.call_handle<C, I: std.Json, O: std.Json>(
+    b: SurfaceBinding<C>,
+    context: C,
+    handle: TypedHandle<I, O>,
+    input: I,
+    dispatch: (C, NativeDispatchRequest) -> NativeDispatchResult,
+) -> TypedCallOutcome<O> {
+    if b.revoked() {
+        return .Fault { kind: .Revoked, message: "binding is revoked", certainty: .NotStarted }
+    }
+    let h = handle.handle
+    if h.projection_digest != b.manifest.projection_digest {
+        return .Fault {
+            kind: .WrongProjection,
+            message: "handle does not belong to this binding",
+            certainty: .NotStarted,
+        }
+    }
+    if !h.modes.contains(.Direct) {
+        return .Fault {
+            kind: .ModeNotSelected,
+            message: "direct mode is not selected by this handle",
+            certainty: .NotStarted,
+        }
+    }
+    let .Some(bound) = b.manifest.interaction(h.alias, .Direct) else {
+        return .Fault {
+            kind: .WrongProjection,
+            message: "handle does not belong to this binding",
+            certainty: .NotStarted,
+        }
+    }
+    if bound.interaction_id != h.interaction_id ||
+       bound.expected_contract_digest != h.contract_digest ||
+       bound.input_arity != h.input_arity {
+        return .Fault {
+            kind: .WrongProjection,
+            message: "handle contract or arity mismatch",
+            certainty: .NotStarted,
+        }
+    }
+    let .Some(desc) = b.manifest.actual_program.interaction(bound.interaction_id.as_str()) else {
+        return .Fault {
+            kind: .WrongProjection,
+            message: "interaction descriptor absent",
+            certainty: .NotStarted,
+        }
+    }
+    let encoded_text = std.json.encode(input)
+    let .Ok(normalized) = try parse_strict_json(encoded_text) else {
+        return .Fault {
+            kind: .InvalidInput,
+            message: "encoded input is not portable JSON",
+            certainty: .NotStarted,
+        }
+    }
+    match settle_direct<C>(b, context, bound, desc, normalized, dispatch) {
+        .Returned { value } => {
+            let .Ok(wire) = try canonical_json(value) else {
+                return .Fault {
+                    kind: .InvalidOutcome,
+                    message: "failed to serialize validated output",
+                    certainty: .Unknown,
+                }
+            }
+            let .Ok(decoded) = try std.json.decode<O>(wire) else {
+                return .Fault {
+                    kind: .InvalidOutcome,
+                    message: "validated output could not decode into native type",
+                    certainty: .Unknown,
+                }
+            }
+            .Returned { value: move decoded }
+        },
+        .DeclaredError { code, details } => .DeclaredError { code, details },
+        .Denied { code } => .Denied { code },
+        .Fault { kind, message, certainty } => .Fault { kind, message, certainty },
+        .Proposed { .. } => .Fault {
+            kind: .InvalidOutcome,
+            message: "unexpected proposal in direct mode",
+            certainty: .Unknown,
+        },
+    }
+}
+
+/// Request-mode dispatch: validates input, runs admission, invokes preview callback once,
+/// validates preview against pinned `previewSchema`, and returns `Proposed` (`NotStarted`).
+pub fn SurfaceBinding.request_raw<C>(
+    b: SurfaceBinding<C>,
+    context: C,
+    alias: str,
+    raw_json: str,
+    preview: (C, NativeDispatchRequest) -> NativePreviewResult,
+) -> DispatchOutcome {
+    if b.revoked() {
+        return .Fault { kind: .Revoked, message: "binding is revoked", certainty: .NotStarted }
+    }
+    let .Some(bound) = b.manifest.interaction(alias, .Request) else {
+        if b.manifest.interaction(alias, .Direct).is_some() {
+            return .Fault {
+                kind: .ModeNotSelected,
+                message: "request mode is not selected for `${alias}`",
+                certainty: .NotStarted,
+            }
+        }
+        return .Fault {
+            kind: .InteractionNotSelected,
+            message: "interaction not selected",
+            certainty: .NotStarted,
+        }
+    }
+    let .Some(req_meta) = bound.request.clone() else {
+        return .Fault {
+            kind: .WrongProjection,
+            message: "request binding lacks Control identity",
+            certainty: .NotStarted,
+        }
+    }
+    let .Some(desc) = b.manifest.actual_program.interaction(bound.interaction_id.as_str()) else {
+        return .Fault {
+            kind: .WrongProjection,
+            message: "interaction descriptor absent",
+            certainty: .NotStarted,
+        }
+    }
+    let .Ok(normalized) = try parse_strict_json(raw_json) else {
+        return .Fault {
+            kind: .InvalidInput,
+            message: "invalid JSON, duplicate key, or lone surrogate",
+            certainty: .NotStarted,
+        }
+    }
+    if !desc.contract().input_schema().accepts(normalized) {
+        return .Fault {
+            kind: .InvalidInput,
+            message: "input does not satisfy the portable schema",
+            certainty: .NotStarted,
+        }
+    }
+    if check_admission<C>(b, context, bound, .Request, normalized) is .Some(code) {
+        if !boundary.handoff_nonblank(code) {
+            return .Fault {
+                kind: .InvalidOutcome,
+                message: "admission policy returned a blank denial code",
+                certainty: .NotStarted,
+            }
+        }
+        return .Denied { code }
+    }
+    if b.revoked() {
+        return .Fault { kind: .Revoked, message: "binding is revoked", certainty: .NotStarted }
+    }
+    match preview(context, NativeDispatchRequest {
+        interaction: desc,
+        bound,
+        input: normalized,
+    }) {
+        .Proposed { value } => {
+            let .Ok(norm) = try normalize_json_value(value) else {
+                return .Fault {
+                    kind: .InvalidOutcome,
+                    message: "proposal is not portable JSON",
+                    certainty: .NotStarted,
+                }
+            }
+            if !req_meta.preview_schema.accepts(norm) {
+                return .Fault {
+                    kind: .InvalidOutcome,
+                    message: "proposal violated pinned previewSchema",
+                    certainty: .NotStarted,
+                }
+            }
+            .Proposed { value: move norm }
+        },
+        .Denied { code } => .Denied { code },
+        .Err { fault } => match fault {
+            .Unknown => .Fault {
+                kind: .Unknown,
+                message: "request realization outcome is unknown",
+                certainty: .Unknown,
+            },
+            .NotStarted | .NotCompleted => .Fault {
+                kind: .NotStarted,
+                message: "request realization failed before starting",
+                certainty: .NotStarted,
+            },
+        },
+    }
+}

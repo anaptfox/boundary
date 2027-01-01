@@ -1,0 +1,116 @@
+namespace boundary
+
+/// Validate literal text and each {input.dotted.path} reference.
+pub fn valid_footprint(template: str) -> bool {
+    if template.len == 0 || template.trim() != template { return false }
+    // ECMAScript trim also covers non-ASCII space and the byte order mark.
+    for ws in ["\u{a0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}",
+               "\u{2005}", "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}", "\u{200a}", "\u{2028}",
+               "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}", "\u{feff}"] {
+        if template.starts_with(ws) || template.ends_with(ws) { return false }
+    }
+    let parts = template.split("{")
+    if parts[0].contains("}") { return false }
+    for i in 1u64..parts.len() {
+        let pair = parts[i].split("}")
+        if pair.len() != 2 || !pair[0].starts_with("input.") || !valid_key_path(pair[0]) { return false }
+    }
+    true
+}
+
+priv fn scalar(v: std.json.Value) -> bool {
+    v.is_str() || v.is_number() || v.is_bool()
+}
+
+priv fn required_scalar(s: std.json.Value, path: Vec<str>, index: u64) -> bool {
+    let t = schema_text(s, "type")
+    if index == path.len() {
+        if t != "" { return t == "string" || t == "number" || t == "integer" || t == "boolean" }
+        if schema_has(s, "const") { return scalar(schema_member(s, "const")) }
+        if schema_member(s, "enum") is .List { items } {
+            for i in 0u64..items.len() { if !scalar(items[i]) { return false } }
+            return true
+        }
+    } else if t == "object" && schema_names(schema_member(s, "required")).contains(path[index]) {
+        let child = schema_member(schema_member(s, "properties"), path[index])
+        if child.is_object() && required_scalar(child, path, index + 1u64) { return true }
+    }
+    for key in ["anyOf", "oneOf", "allOf"] {
+        if schema_member(s, key) is .List { items } {
+            for i in 0u64..items.len() {
+                let ok = required_scalar(items[i], path, index)
+                if key == "allOf" && ok { return true }
+                if key != "allOf" && !ok { return false }
+            }
+            return key != "allOf"
+        }
+    }
+    false
+}
+
+pub fn schema_footprint(template: str, schema: std.json.Value) -> bool {
+    if !valid_footprint(template) { return false }
+    let parts = template.split("{")
+    for i in 1u64..parts.len() {
+        let path = parts[i].split("}")[0].split(".")
+        if !required_scalar(schema, path, 1u64) { return false }
+    }
+    true
+}
+
+/// A literal prefix covers deeper colon-delimited scopes. Each placeholder
+/// matches a nonempty string with no colon, never another template.
+pub fn footprint_subsumes(expected: str, offered: str) -> bool {
+    if !valid_footprint(expected) || !valid_footprint(offered) { return false }
+    if expected == offered { return true }
+    if !expected.contains("{") {
+        return offered.starts_with("${expected}:") && offered.len > expected.len + 1u64
+    }
+    if offered.contains("{") { return false }
+    let active = Vec.new<bool>()
+    for i in 0u64..(offered.len + 1u64) { active.push(i == 0) }
+    let skip = false
+    for i in 0u64..expected.len {
+        let c = expected.byte(i)
+        if skip { skip = c != '}'; continue }
+        skip = c == '{'
+        let prev = active[0]
+        active[0] = false
+        for j in 0u64..offered.len {
+            let old = active[j + 1u64]
+            let b = offered.byte(j)
+            // Count scalar boundaries, including adjacent placeholders.
+            if skip {
+                active[j + 1u64] = b != ':' && (active[j] || (prev && (b < 128 || b >= 192)))
+            } else { active[j + 1u64] = prev && b == c }
+            prev = old
+        }
+    }
+    active[offered.len]
+}
+
+/// Resolve all placeholders or return no list. Result names are distinct and sorted by UTF-8.
+pub fn resolve_footprints(templates: Vec<str>, input: std.json.Value) -> Vec<str> fails { IdentityError } {
+    let _ = canonical_json(input)?
+    let result = Vec.new<str>()
+    for template in templates {
+        if !valid_footprint(template) { fail IdentityError.InvalidContract }
+        let parts = template.split("{")
+        let text = parts[0].clone()
+        for i in 1u64..parts.len() {
+            let pair = parts[i].split("}")
+            let path = pair[0].split(".")
+            let current = input.clone()
+            for j in 1u64..path.len() { current = schema_member(current, path[j]) }
+            if !scalar(current) { fail IdentityError.InvalidContract }
+            if current.as_str() is .Some(value) {
+                if value.len == 0 { fail IdentityError.InvalidContract }
+                text.push(value)
+            } else { text.push(canonical_json(current)?) }
+            text.push(pair[1])
+        }
+        if !result.contains(text) { result.push(text) }
+    }
+    result.sort()
+    result
+}

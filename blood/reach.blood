@@ -1,0 +1,113 @@
+namespace boundary
+
+fn reach_address(value: str) -> bool {
+    for i in 0u64..value.len {
+        let c = value.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '.' && c != '_' && c != '~' &&
+           c != ':' && c != '/' && c != '%' { return false }
+    }
+    true
+}
+
+@derive(std.Eq, Copy)
+pub enum ReachError { EmptyBinding, EmptyInstallation, NoTransports, Transport, DigestMismatch, InvalidRecord, InvalidFrame }
+
+fn transport_key(t: std.json.Value) -> str {
+    let path = wire_text(t, "path")
+    let base = wire_text(t, "base")
+    let url = wire_text(t, "url")
+    if wire_text(t, "kind") == "unix" && wire_shape(t, ["kind", "path", "base"], []) &&
+        path.starts_with("/") && base.starts_with("/") && !base.ends_with("/") &&
+        reach_address(path) && reach_address(base) { return "0${path}!${base}" }
+    if wire_text(t, "kind") == "http" && wire_shape(t, ["kind", "url"], []) &&
+       (url.starts_with("http://") || url.starts_with("https://")) &&
+       !url.ends_with("/") && reach_address(url) { return "1${url}" }
+    ""
+}
+
+/// Sort, deduplicate and signpost a Binding without granting any authority.
+pub fn reach_record(binding: str, installation: str, transports: std.json.Value) -> std.json.Value fails { ReachError } {
+    if !handoff_nonblank(binding) { fail ReachError.EmptyBinding }
+    if !handoff_nonblank(installation) { fail ReachError.EmptyInstallation }
+    let .List { items } = transports else { fail ReachError.Transport }
+    if items.len() == 0 { fail ReachError.NoTransports }
+    let ordered = Vec.new<std.json.Value>()
+    for i in 0u64..items.len() {
+        if transport_key(items[i]) == "" { fail ReachError.Transport }
+        ordered.push(items[i].clone())
+    }
+    ordered.sort_by_key(|t: std.json.Value| -> str { transport_key(t) })
+    let entries = std.buf.new<std.json.Value>()
+    let previous: str = ""
+    for item in ordered {
+        let key = transport_key(item)
+        if key != previous { entries.push(item.clone()) }
+        previous = key.clone()
+    }
+    let canonical = std.json.Value.List { items: entries }
+    let body = reach_body(binding, installation, canonical)
+    let digest = try { artifact_digest("boundary.reach/v1", body.finish())? } catch { _ => fail ReachError.InvalidRecord }
+    let record = reach_body(binding, installation, canonical)
+    record.push("reachDigest", host_str(digest))
+    record.finish()
+}
+
+fn reach_body(binding: str, installation: str, transports: std.json.Value) -> std.json.ObjectBuilder {
+    let row = std.json.object()
+    row.push("version", host_num(1))
+    row.push("bindingDigest", host_str(binding))
+    row.push("installationId", host_str(installation))
+    row.push("transports", transports)
+    row
+}
+
+pub fn checked_reach(record: std.json.Value) -> std.json.Value fails { ReachError } {
+    if !wire_shape(record, ["version", "bindingDigest", "installationId", "transports", "reachDigest"], ["signature"]) ||
+       wire_value(record, "version").as_u64() != .Some(1) || !portable_json(record) { fail ReachError.InvalidRecord }
+    let rebuilt = reach_record(wire_text(record, "bindingDigest"), wire_text(record, "installationId"), wire_value(record, "transports"))?
+    if wire_text(rebuilt, "reachDigest") != wire_text(record, "reachDigest") { fail ReachError.DigestMismatch }
+    rebuilt
+}
+
+pub fn discover_manifest(record: std.json.Value, text: str) -> CheckedManifest fails { ReachError, ProtocolError } {
+    let r = checked_reach(record)?
+    let m = checked_manifest(text)?
+    if wire_text(m.source, "bindingDigest") != wire_text(r, "bindingDigest") { fail ProtocolError.StaleBinding }
+    if wire_text(m.source, "installationId") != wire_text(r, "installationId") { fail ProtocolError.StaleInstallation }
+    m
+}
+
+/// One line per request. The host chooses and authenticates the socket.
+pub enum BusRequest { List, Register { record: std.json.Value }, Unregister { digest: str } }
+
+pub fn bus_line(request: BusRequest) -> str fails { ReachError } {
+    let obj = std.json.object()
+    match request {
+        .List => obj.push("op", host_str("list")),
+        .Register { record } => {
+            obj.push("op", host_str("register"))
+            obj.push("record", checked_reach(record)?)
+        },
+        .Unregister { digest } => {
+            if !handoff_nonblank(digest) { fail ReachError.EmptyBinding }
+            obj.push("op", host_str("unregister"))
+            obj.push("binding_digest", host_str(digest))
+        },
+    }
+    let text = obj.finish().encode()
+    if text.len > 65536 { fail ReachError.InvalidFrame }
+    "${text}\n"
+}
+
+pub fn bus_records(line: str) -> Vec<std.json.Value> fails { ReachError } {
+    let limits = default_limits()
+    limits.bytes = 65536
+    let body = try { checked_payload(line, limits)? } catch { _ => fail ReachError.InvalidFrame }
+    if wire_text(body, "status") != "ok" { fail ReachError.InvalidFrame }
+    let records = Vec.new<std.json.Value>()
+    if !wire_has(body, "records") { return records }
+    let list = wire_value(body, "records")
+    let .List { items } = list else { fail ReachError.InvalidFrame }
+    for i in 0u64..items.len() { records.push(checked_reach(items[i])?) }
+    records
+}

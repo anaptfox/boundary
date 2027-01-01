@@ -1,0 +1,54 @@
+namespace boundary
+
+fn binding_body<C>(p: Projection, i: Installation<C>) -> std.json.ObjectBuilder fails { IdentityError } {
+    let items = std.buf.new<std.json.Value>()
+    let actual = Vec.new<Definition>()
+    let handlers = Vec.new<Realization<C>>()
+    for s in p.selected {
+        let .Some(op) = i.program.find_operation(s.op.id) else { fail IdentityError.InvalidContract }
+        actual.push(Definition { contract: op.contract.clone(), arity: op.arity })
+        for mode in [Mode.Direct, Mode.Request] {
+            if !s.modes.includes(mode) { continue }
+            let .Some(h) = i.lookup(op.id, mode) else { fail IdentityError.InvalidContract }
+            let row = std.json.object()
+            row.push("alias", host_str(s.alias))
+            row.push("interactionId", host_str(op.id))
+            row.push("expectedContractDigest", host_str(s.op.digest))
+            row.push("actualContractDigest", host_str(op.digest))
+            row.push("inputArity", host_num(op.arity))
+            row.push("mode", host_str(mode.label()))
+            row.push("realizationId", host_str(h.realization_id))
+            if mode == .Request { row.push("request", h.request_info(false)) }
+            items.push(row.finish())
+            handlers.push(h)
+        }
+    }
+    let realized = compile_interactions(actual)?
+    let o = std.json.object()
+    o.push("version", host_num(1))
+    o.push("projectionDigest", host_str(p.digest))
+    o.push("installationId", host_str(i.id))
+    o.push("installationDigest", host_str(i.digest))
+    o.push("expectedProgramDigest", host_str(p.program.digest))
+    o.push("actualProgramDigest", host_str(realized.digest))
+    o.push("expectedProgram", p.program.manifest())
+    o.push("actualProgram", realized.manifest())
+    o.push("actualCatalog", host_catalog<C>(realized, handlers))
+    o.push("interactions", .List { items })
+    o
+}
+
+pub fn HostBinding.pins<C>(b: HostBinding<C>, alias: str, mode: Mode) -> Option<Pins> {
+    for s in b.projection.selected {
+        if s.alias != alias || !s.modes.includes(mode) { continue }
+        let .Some(op) = b.installation.program.find_operation(s.op.id) else { return .None }
+        let .Some(h) = b.installation.lookup(s.op.id, mode) else { return .None }
+        return .Some(Pins {
+            version: 1, binding_digest: b.rules[b.rules.len() - 1u64].binding_digest.clone(),
+            installation_id: b.installation.id.clone(), interaction_id: op.id.clone(), mode: mode.label(),
+            expected_contract_digest: s.op.digest.clone(), actual_contract_digest: op.digest.clone(),
+            realization_id: h.realization_id.clone(),
+        })
+    }
+    .None
+}

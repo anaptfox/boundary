@@ -1,0 +1,144 @@
+namespace boundary
+
+@derive(std.Eq, Copy)
+pub enum HttpRoute { Manifest, Invoke, Missing }
+
+pub fn http_route(base: str, method: str, path: str) -> HttpRoute {
+    if !base.starts_with("/") || base.ends_with("/") || !reach_address(base) { return .Missing }
+    if method == "GET" && path == "${base}/manifest" { return .Manifest }
+    if method == "POST" && path == "${base}/invoke" { return .Invoke }
+    .Missing
+}
+
+pub fn outcome_status(kind: str, cause: str) -> u64 {
+    match kind {
+        "returned" => 200,
+        "proposed" => 202,
+        "denied" => 403,
+        "declared-error" => 422,
+        "fault" => match cause {
+            "invalid-input" | "invalid-invocation" => 400,
+            "revoked" | "idempotency-conflict" | "idempotency-fenced" | "precondition-failed" => 409,
+            _ => 500,
+        },
+        _ => 500,
+    }
+}
+
+pub fn rejection_status(code: str) -> u64 {
+    if code.starts_with("STALE_") || code == "INTERACTION_NOT_EXPOSED" || code == "MODE_NOT_EXPOSED" { return 409 }
+    400
+}
+
+pub struct RemoteRejection {
+    pub code: str, pub path: str, pub issues: Vec<Issue>,
+}
+
+/// Call only after ruling out a checked outcome. None means unknown, including
+/// an internal failure on a status that could otherwise mean not-started.
+pub fn remote_rejection(status: u64, text: str) -> Option<RemoteRejection> {
+    let allowed: Vec<u64> = [400, 401, 403, 404, 409, 413, 429]
+    if !allowed.contains(status) { return .None }
+    let .Some(body) = (try checked_payload(text, default_limits())).ok() else { return .None }
+    let error = wire_value(body, "error")
+    let code = wire_text(error, "code")
+    let path = wire_text(error, "path")
+    if wire_text(error, "kind") != "protocol" || code == "" || path == "" { return .None }
+    let issues = try { std.json.decode<Vec<Issue>>(wire_value(error, "issues").encode())? } catch { std.json.Bad { .. } => Vec.new<Issue>() }
+    .Some(RemoteRejection { code, path, issues })
+}
+
+pub struct HttpFrame {
+    pub status: u64,
+    pub body: str,
+    pub content_type: str = "application/json; charset=utf-8",
+    pub etag: str = "",
+    pub cache_control: str = "",
+}
+
+pub fn manifest_frame(manifest: CheckedManifest, if_none_match: str) -> HttpFrame {
+    let etag = std.json.encode(wire_text(manifest.source, "bindingDigest"))
+    let cached = etag == if_none_match
+    HttpFrame { status: if cached { 304u64 } else { 200u64 }, etag, cache_control: "no-cache",
+        body: if cached { "" } else { manifest.source.encode() } }
+}
+
+fn refused_frame(status: u64, code: str, path: str) -> HttpFrame {
+    let error = std.json.object()
+    error.push("kind", host_str(if status == 500 { "internal" } else { "protocol" }))
+    error.push("code", host_str(code))
+    if status != 500 { error.push("path", host_str(path)) }
+    error.push("message", host_str(if status == 500 { "The interaction could not be completed." }
+        else { "The version 1 Handoff invocation was rejected." }))
+    let obj = std.json.object()
+    obj.push("error", error.finish())
+    HttpFrame { status, body: obj.finish().encode() }
+}
+
+pub fn ProtocolError.code(e: ProtocolError) -> str {
+    match e {
+        .UnsupportedVersion => "UNSUPPORTED_VERSION", .InvalidJson => "INVALID_REQUEST", .InvalidLimits => "INVALID_HANDOFF_LIMITS",
+        .PayloadTooLarge => "PAYLOAD_TOO_LARGE", .TooDeep => "PAYLOAD_TOO_DEEP",
+        .TooManyEntries => "PAYLOAD_CONTAINER_TOO_WIDE", .TooManyNodes => "PAYLOAD_TOO_MANY_NODES",
+        .StringTooLong => "PAYLOAD_STRING_TOO_LONG", .InvalidInvocation => "INVALID_INVOCATION",
+        .StaleBinding => "STALE_BINDING", .StaleInstallation => "STALE_INSTALLATION",
+        .InteractionNotExposed => "INTERACTION_NOT_EXPOSED", .ModeNotExposed => "MODE_NOT_EXPOSED",
+        .StaleContract => "STALE_CONTRACT", .StaleRealization => "STALE_REALIZATION",
+        .InvalidInput => "INVALID_INPUT", .InvalidOutcome => "INVALID_OUTCOME", _ => "INVALID_MANIFEST",
+    }
+}
+
+pub fn rejection_frame(e: ProtocolError) -> HttpFrame {
+    let path = match e {
+        .UnsupportedVersion => "invocation.version", .StaleBinding => "invocation.bindingDigest", .StaleInstallation => "invocation.installationId",
+        .StaleContract => "invocation.expectedContractDigest", .StaleRealization => "invocation.realizationId",
+        .InteractionNotExposed => "invocation.interactionId", .ModeNotExposed => "invocation.mode",
+        .InvalidInput => "invocation.input", .InvalidInvocation => "invocation", _ => "request.body",
+    }
+    refused_frame(if e == .PayloadTooLarge { 413u64 } else { rejection_status(e.code()) }, e.code(), path)
+}
+
+pub struct HttpRequest {
+    pub method: str, pub path: str, pub if_none_match: str = "", pub body: str = "",
+}
+
+/// The host chooses the principal independently. The context factory receives
+/// validated request metadata to enforce local preconditions and idempotency.
+pub fn serve_http<C>(binding: HostBinding<C>, base: str, req: HttpRequest, actor: C,
+    context: fn(CheckedInvocation, C) -> Option<C>) -> HttpFrame {
+    let route = http_route(base, req.method, req.path)
+    if route == .Missing { return refused_frame(404, "ROUTE_NOT_FOUND", "request.url") }
+    let .Some(m) = (try checked_manifest(binding.manifest().encode())).ok() else {
+        return refused_frame(500, "REMOTE_EXECUTION_FAILED", "")
+    }
+    if route == .Manifest { return manifest_frame(m, req.if_none_match) }
+    let checked = try { checked_invocation(m, req.body)? } catch {
+        ProtocolError.InvalidInput => {
+            // Validation failed after pinning and before dispatch. Echo the checked identity.
+            let .Some(body) = (try checked_payload(req.body, default_limits())).ok() else {
+                return rejection_frame(.InvalidInvocation)
+            }
+            let .Some(i) = (try mode_index(m, wire_text(body, "interactionId"), wire_text(body, "mode"))).ok() else {
+                return rejection_frame(.InvalidInvocation)
+            }
+            let error = std.json.object()
+            error.push("kind", host_str("fault"))
+            error.push("cause", host_str("invalid-input"))
+            let .Some(outcome) = (try reply<std.json.Value>(m.modes[i].pins, "not-started", error.finish())).ok() else {
+                return rejection_frame(.InvalidInvocation)
+            }
+            return HttpFrame { status: 400, body: std.json.encode(outcome) }
+        },
+        e => { return rejection_frame(e) },
+    }
+    let .Some(principal) = context(checked, actor) else { return refused_frame(403, "DENIED", "invocation") }
+    let response = try { binding.invoke(checked, principal)? } catch {
+        ProtocolError.InvalidOutcome => { return refused_frame(500, "REMOTE_EXECUTION_FAILED", "") },
+        e => { return rejection_frame(e) },
+    }
+    let text = std.json.encode(response)
+    if (try checked_response(m, checked.sent(), text)).ok() is .None {
+        return refused_frame(500, "REMOTE_EXECUTION_FAILED", "")
+    }
+    HttpFrame { status: outcome_status(wire_text(response.result, "kind"), wire_text(response.result, "cause")), body: text }
+}

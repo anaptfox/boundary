@@ -1,0 +1,9 @@
+namespace boundary_typed
+
+test "validated identity wrappers reject invalid syntax" {
+    assert interaction_id("sand.scene.library.mutate")?.as_str() == "sand.scene.library.mutate"
+    assert (try interaction_id("bad id")).ok() is .None
+    assert InstallationId.parse("sand/development/v1")?.as_str() == "sand/development/v1"
+    assert RealizationId.parse("sand/native/scene-live/v1")?.as_str() == "sand/native/scene-live/v1"
+    assert (try RealizationId.parse("")).ok() is .None
+}

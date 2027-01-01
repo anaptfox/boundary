@@ -1,0 +1,180 @@
+namespace boundary
+
+// Blood v0.0.19 (2d107f1), std/sync/mutex_tests.blood:25–57 and
+// std/sync/cell_tests.blood:146–167. The request actor has a private slot
+// and policy switches but no reference to the document or execution code.
+priv struct ReviewActor {
+    approved_surface: std.cell.Cell<bool>,
+    active_root: std.cell.Cell<bool>,
+    plans: std.cell.Cell<u64>,
+    baseline: str,
+    journal: view std.sync.Mutex<Vec<ControlEntry>>,
+}
+
+priv fn release_journal(move journal: std.sync.Mutex<Vec<ControlEntry>>) {
+    let _ = std.sync.Mutex.into_inner<Vec<ControlEntry>>(move journal)
+}
+
+priv fn commit_review(journal: std.sync.Mutex<Vec<ControlEntry>>, row: ControlEntry) -> bool {
+    journal.with(|mut rows: Vec<ControlEntry>| -> bool {
+        if rows.len() != 1 || rows[0].proposal_digest != row.proposal_digest ||
+           rows[0].revision + 1u64 != row.revision { return false }
+        rows[0] = row.clone()
+        true
+    })
+}
+
+priv fn review_admission(pins: Pins, _input: std.json.Value, frame: ControlContext<ReviewActor>) -> bool {
+    pins.mode == "request" && frame.actor.approved_surface.get()
+}
+
+priv fn prepare_review(mut journal: Vec<ControlEntry>, frame: ControlContext<ReviewActor>,
+    input: std.json.Value) -> std.json.Value fails { ControlError } {
+    let request = frame.request(input, "alice", .Some("root:alice"))?
+    let auth = ControlAuthority { actor: "alice", active_root: frame.actor.active_root.get(), allowed: true }
+    for existing in journal {
+        if existing.proposal.request.requested_by == request.requested_by &&
+           existing.proposal.request.target.interaction_id == request.target.interaction_id &&
+           existing.proposal.request.idempotency_key == request.idempotency_key {
+            return existing.replay_request(request, auth)?
+        }
+    }
+    request.authorize(auth)?
+    if !request.matches(.Str(frame.actor.baseline.clone()))? { fail ControlError.PreconditionFailed }
+    frame.actor.plans.set(frame.actor.plans.get() + 1u64)
+    let plan = ControlPlan {
+        subject: ControlSubject { kind: "document", id: "doc-1" }, baseline_summary: "first revision",
+        effects: [ControlEffect { kind: "storage", action: "write", resource: "doc-1" }],
+        preview: .Str("update requested"), state: .Str("private"), baseline: .Str(frame.actor.baseline.clone()),
+    }
+    frame.validate_plan(plan)?
+    let proposal = ControlProposal { version: 1, id: "review-1", created_at: 90, request, plan }
+    let row = propose_control(move proposal, auth, true)?
+    let public = row.public_proposal()?
+    journal.push(move row)
+    public
+}
+
+priv fn request_review(input: std.json.Value, frame: ControlContext<ReviewActor>) -> Execution {
+    frame.actor.journal.with(|mut entries: Vec<ControlEntry>| -> Execution {
+        try {
+            let public = prepare_review(mut entries, frame, input)?
+            Execution.Value { value: public }
+        } catch { error => frame.reject(error) }
+    })
+}
+
+test "checked request through HostBinding, private Control journal, independent execution, no replayed writes" {
+    let contract = parse_identity_json(r#"{
+        "version":1,"id":"docs.write","idempotencyKey":"command",
+        "inputSchema":{"type":"object","properties":{"command":{"type":"string"},"body":{"type":"string"}},
+          "required":["command","body"],"additionalProperties":false},
+        "outputSchema":{"type":"string"},"reads":["docs"],"changes":["docs"]
+    }"#)?
+    let other = parse_identity_json(r#"{"version":1,"id":"docs.other","inputSchema":{},"outputSchema":{},"reads":[],"changes":[]}"#)?
+    let digest = contract_digest(contract)?
+    let output_schema = contract.get("outputSchema")?
+    let spec = ControlImplementation {
+        execution_id: "doc:write", realization_digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        state_schema: parse_identity_json(r#"{"type":"string"}"#)?,
+        preview_schema: parse_identity_json(r#"{"type":"string"}"#)?,
+    }
+    let control = spec.digest("docs.write", digest)?
+    let program = compile_interactions([Definition { contract }, Definition { contract: other }])?
+    let selected = project_interactions(program, [Selection { alias: "write", id: "docs.write", modes: .Request }])?
+    let handlers: Vec<Realization<ControlContext<ReviewActor>>> = [
+        Realization<ControlContext<ReviewActor>> {
+            id: "docs.write", mode: .Request, realization_id: "doc:review", run: request_review,
+            preview_schema: parse_identity_json(r#"{"type":"object"}"#)?, control_digest: control.clone(),
+        },
+    ]
+    let installation = install_interactions<ControlContext<ReviewActor>>(program, "doc:deployment", handlers)?
+    defer installation.close()
+    let binding = bind_projection<ControlContext<ReviewActor>>(selected, installation, review_admission)?
+    defer binding.close()
+    let checked = checked_manifest(binding.manifest().encode())?
+    let pins = manifest_pins(checked, "docs.write", "request", digest, control)?
+    assert binding.pins("write", .Direct) is .None
+    let input = parse_identity_json(r#"{"command":"save-1","body":"new body"}"#)?
+    let metadata = parse_identity_json(r#"{"idempotencyKey":"save-1","preconditions":"v1"}"#)?
+    let sent = checked_invocation(checked, request_with_meta(pins, input, metadata)?)?
+    let journal = std.sync.Mutex.new<Vec<ControlEntry>>([])
+    defer release_journal(move journal)
+    let document: str = "v1"
+    let actor = ReviewActor {
+        baseline: document.clone(),
+        approved_surface: std.cell.Cell.new<bool>(false), active_root: std.cell.Cell.new<bool>(true),
+        plans: std.cell.Cell.new<u64>(0), journal,
+    }
+    let writes = 0u64
+    let denied = binding.invoke_control(sent, actor, spec)?
+    assert wire_text(denied.result, "kind") == "denied" && actor.plans.get() == 0
+    actor.approved_surface.set(true)
+    let forged = artifact_field(metadata, "revocationKey", .Str("attacker"))
+    assert (try request_with_meta(pins, input, forged)).ok() is .None
+    let replaced = spec.clone()
+    replaced.realization_digest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+    assert (try binding.invoke_control(sent, actor, replaced)).ok() is .None
+    let bad_meta = artifact_field(metadata, "idempotencyKey", .Str("wrong"))
+    let bad_key = checked_invocation(checked, request_with_meta(pins, input, bad_meta)?)?
+    assert wire_text(binding.invoke_control(bad_key, actor, spec)?.result, "cause") == "request-failed"
+    let stale = artifact_field(metadata, "preconditions", .Str("v0"))
+    let out_of_date = checked_invocation(checked, request_with_meta(pins, input, stale)?)?
+    assert wire_text(binding.invoke_control(out_of_date, actor, spec)?.result, "cause") == "precondition-failed"
+    assert actor.plans.get() == 0
+    let response = binding.invoke_control(sent, actor, spec)?
+    let accepted = checked_response(checked, sent.sent(), std.json.encode(response))?
+    assert accepted.certainty == "not-started" && wire_text(accepted.result, "kind") == "proposed"
+    let proposal = accepted.result.get("proposal")?
+    assert wire_text(proposal, "preview") == "update requested"
+    assert wire_text(proposal, "programDigest") == program.digest()
+    assert wire_text(proposal, "actualProgramDigest") != program.digest()
+    assert !wire_has(proposal, "state") && !wire_has(proposal, "revocationKey") && !wire_has(proposal, "idempotencyKey")
+    let replay = binding.invoke_control(sent, actor, spec)?
+    assert replay.result == accepted.result
+    let edited = artifact_field(input, "body", .Str("tampered"))
+    let conflict = checked_invocation(checked, request_with_meta(pins, edited, metadata)?)?
+    assert wire_text(binding.invoke_control(conflict, actor, spec)?.result, "cause") == "idempotency-conflict"
+    actor.active_root.set(false)
+    assert wire_text(binding.invoke_control(sent, actor, spec)?.result, "cause") == "revoked"
+    actor.active_root.set(true)
+    assert binding.revoke()
+    assert wire_text(binding.invoke_control(sent, actor, spec)?.result, "cause") == "revoked"
+    assert actor.plans.get() == 1 && document == "v1" && writes == 0
+
+    let entries = journal.with(|mut rows: Vec<ControlEntry>| -> Vec<ControlEntry> { rows.clone() })
+    assert entries.len() == 1
+    let row = entries.remove(0)?
+    let target = row.proposal.request.target.clone()
+    let proposal_id = wire_text(proposal, "proposalDigest")
+    assert row.proposal.request.revocation_key == .Some("root:alice")
+    assert row.proposal.request.idempotency_key == .Some("save-1")
+    assert row.proposal.request.preconditions == .Some(.Str("v1"))
+    row.approve(proposal_id, authority("reviewer"))?
+    assert commit_review(journal, row)
+    row.grant(proposal_id, authority("owner"), "grant", 145)?
+    assert commit_review(journal, row)
+    installation.check_control(target, spec)?
+    let checks = ControlPreflight { precondition_ok: row.proposal.request.matches(.Str(document.clone()))?, policy_ok: true }
+    for _i in 0u64..2u64 {
+        row = journal.with(|mut rows: Vec<ControlEntry>| -> ControlEntry { rows[0].clone() })
+        if !row.start(target, "grant", authority("executor"), checks, "attempt", doc_lease("worker", 100))? { continue }
+        assert commit_review(journal, row)
+        assert row.before_apply("worker", 1, 101, actor.active_root.get())?
+        assert commit_review(journal, row)
+        document = wire_text(row.proposal.request.input, "body")
+        writes += 1u64
+        let output = host_str(document)
+        let verification = ControlVerification {
+            valid_output: accepts_value(output_schema, output),
+            verified: document == "new body",
+        }
+        assert row.complete("worker", 1, 102, "receipt", output, verification)?
+        assert commit_review(journal, row)
+    }
+    let receipt = row.receipt()?
+    assert wire_text(receipt, "proposalDigest") == proposal_id && wire_text(receipt, "output") == document
+    assert document == "new body" && writes == 1
+    assert installation.revoke()
+    assert try { installation.check_control(target, spec)?; false } catch { e => e == ControlError.Revoked }
+}

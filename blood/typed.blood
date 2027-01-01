@@ -1,0 +1,122 @@
+namespace boundary
+
+/// Obtain an expected pin from a trusted, independently compiled declaration.
+pub fn Program.interaction_digest(p: Program, id: str) -> str fails { ProtocolError } {
+    let .Some(op) = p.find_operation(id) else { fail ProtocolError.InteractionNotExposed }
+    op.digest.clone()
+}
+
+/// Inert local codec selection. A handle stores no installation, callable
+/// function, authorization or context. Dispatch requires a live binding.
+/// I and O must implement std.Json with the wire shapes of the pinned contract.
+/// For request mode O describes the proposal, not the direct return value.
+pub struct TypedHandle<I, O> {
+    priv alias: str,
+    priv pins: Pins,
+    priv arity: u64,
+}
+
+pub enum TypedOutcome<O> {
+    Returned { value: O },
+    Proposed { preview: O },
+    Declared { code: str, details: std.json.Value },
+    Denied,
+    Fault { cause: str, certainty: str },
+}
+
+pub fn TypedOutcome.certainty<O>(result: TypedOutcome<O>) -> str {
+    match result {
+        .Returned { .. } | .Declared { .. } => "completed",
+        .Fault { certainty, .. } => certainty.clone(),
+        _ => "not-started",
+    }
+}
+
+/// Decode details only after the expected code matches. A caller's codec
+/// mismatch cannot change the certainty of the already completed interaction.
+pub fn TypedOutcome.details<O, E: std.Json>(result: TypedOutcome<O>, code: str)
+    -> E fails { ProtocolError } {
+    let .Declared { code: actual, details } = result else { fail ProtocolError.InvalidOutcome }
+    if actual != code { fail ProtocolError.InvalidOutcome }
+    try { std.json.decode<E>(details.encode())? } catch { std.json.Bad { .. } => fail ProtocolError.InvalidOutcome }
+}
+
+priv fn connect<C, I, O>(b: HostBinding<C>, alias: str, mode: Mode, contract_digest: str, control_digest: str, arity: u64)
+    -> TypedHandle<I, O> fails { ProtocolError } {
+    let .Some(pins) = b.pins(alias, mode) else { fail ProtocolError.ModeNotExposed }
+    if pins.expected_contract_digest != contract_digest { fail ProtocolError.StaleContract }
+    let .Some(op) = b.projection.program.find_operation(pins.interaction_id) else { fail ProtocolError.InteractionNotExposed }
+    if op.arity != arity { fail ProtocolError.InvalidInput }
+    let .Some(h) = b.installation.lookup(pins.interaction_id, mode) else { fail ProtocolError.ModeNotExposed }
+    if h.control_digest != control_digest { fail ProtocolError.StaleRealization }
+    TypedHandle<I, O> { alias: alias.clone(), pins, arity }
+}
+
+pub fn typed_direct<I: std.Json, O: std.Json, C>(b: HostBinding<C>, alias: str, expected: str)
+    -> TypedHandle<I, O> fails { ProtocolError } {
+    connect<C, I, O>(b, alias, .Direct, expected, "", 1)?
+}
+
+pub fn typed_request<I: std.Json, P: std.Json, C>(b: HostBinding<C>, alias: str, expected: str, control: str)
+    -> TypedHandle<I, P> fails { ProtocolError } {
+    connect<C, I, P>(b, alias, .Request, expected, control, 1)?
+}
+
+pub fn typed_direct_zero<O: std.Json, C>(b: HostBinding<C>, alias: str, expected: str)
+    -> TypedHandle<std.json.Value, O> fails { ProtocolError } {
+    connect<C, std.json.Value, O>(b, alias, .Direct, expected, "", 0)?
+}
+
+pub fn typed_request_zero<P: std.Json, C>(b: HostBinding<C>, alias: str, expected: str, control: str)
+    -> TypedHandle<std.json.Value, P> fails { ProtocolError } {
+    connect<C, std.json.Value, P>(b, alias, .Request, expected, control, 0)?
+}
+
+pub fn TypedHandle.pins<I, O>(handle: TypedHandle<I, O>) -> Pins { handle.pins.clone() }
+
+priv fn typed_invoke<I, O: std.Json, C>(handle: TypedHandle<I, O>, b: HostBinding<C>,
+    input: std.json.Value, context: C) -> TypedOutcome<O> {
+    let mode = if handle.pins.mode == "direct" { Mode.Direct } else { Mode.Request }
+    let .Some(current) = b.pins(handle.alias, mode) else {
+        return .Fault { cause: "invalid-invocation", certainty: "not-started" }
+    }
+    if current.binding_digest != handle.pins.binding_digest {
+        return .Fault { cause: "invalid-invocation", certainty: "not-started" }
+    }
+    let outcome = if mode == .Direct { b.call(handle.alias, input, context) }
+        else { b.request(handle.alias, input, context) }
+    match outcome {
+        .Returned { value } => {
+            let result = try { std.json.decode<O>(value.encode())? } catch {
+                std.json.Bad { .. } => { return .Fault { cause: "invalid-realization-outcome", certainty: "unknown" } }
+            }
+            .Returned { value: move result }
+        },
+        .Proposed { preview } => {
+            let result = try { std.json.decode<O>(preview.encode())? } catch {
+                std.json.Bad { .. } => { return .Fault { cause: "request-failed", certainty: "not-started" } }
+            }
+            .Proposed { preview: move result }
+        },
+        .Declared { error } => .Declared { code: wire_text(error, "code"), details: wire_value(error, "details") },
+        .Denied => .Denied,
+        .Fault { cause, certainty } => .Fault { cause: cause.clone(), certainty: certainty.clone() },
+    }
+}
+
+/// The mode is fixed at handle construction. The binding remains responsible
+/// for validation, fresh admission and rechecking liveness before dispatch.
+pub fn TypedHandle.invoke<I: std.Json, O: std.Json, C>(handle: TypedHandle<I, O>, b: HostBinding<C>,
+    input: I, context: C) -> TypedOutcome<O> {
+    if handle.arity != 1 { return .Fault { cause: "invalid-invocation", certainty: "not-started" } }
+    let value = try { parse_identity_json(std.json.encode(input))? } catch {
+        std.json.Bad { .. } => { return .Fault { cause: "invalid-input", certainty: "not-started" } }
+    }
+    typed_invoke<I, O, C>(handle, b, value, context)
+}
+
+pub fn TypedHandle.invoke_zero<I, O: std.Json, C>(handle: TypedHandle<I, O>, b: HostBinding<C>, context: C)
+    -> TypedOutcome<O> {
+    if handle.arity != 0 { return .Fault { cause: "invalid-invocation", certainty: "not-started" } }
+    typed_invoke<I, O, C>(handle, b, .Null, context)
+}

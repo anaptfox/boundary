@@ -1,0 +1,6 @@
+Package {
+    name: "boundary-wasm",
+    caps: [],
+    deps: [Dep { name: "boundary", source: .Path { path: "../blood" } }],
+    ffi: Ffi { symbols: ["boundary_compatible"] },
+}

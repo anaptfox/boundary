@@ -1,0 +1,82 @@
+namespace boundary
+
+pub struct PlanAnalysis {
+    pub reads: Vec<str>, pub changes: Vec<str>, pub waves: Vec<Vec<str>>,
+}
+
+priv fn plan_conflict(a: std.json.Value, b: std.json.Value) -> bool {
+    let reads = schema_names(wire_value(a, "reads"))
+    let writes = schema_names(wire_value(a, "changes"))
+    for key in schema_names(wire_value(b, "changes")) {
+        if reads.contains(key) || writes.contains(key) { return true }
+    }
+    for key in schema_names(wire_value(b, "reads")) { if writes.contains(key) { return true } }
+    false
+}
+
+/// Derive conservative waves using declared names. The host chooses whether
+/// to execute and remains responsible for any aliases between resource names.
+pub fn analyze_plan(plan: Plan, program: Program) -> PlanAnalysis fails { PlanError } {
+    let reads = Vec.new<str>()
+    let changes = Vec.new<str>()
+    let contracts = Vec.new<std.json.Value>()
+    let ranks = Vec.new<u64>()
+    for node in plan.nodes {
+        let .Some(op) = program.find_operation(node.interaction) else { fail PlanError.MissingInteraction }
+        for key in schema_names(wire_value(op.contract, "reads")) {
+            if !reads.contains(key) { reads.push(key.clone()) }
+        }
+        for key in schema_names(wire_value(op.contract, "changes")) {
+            if !changes.contains(key) { changes.push(key.clone()) }
+        }
+        contracts.push(op.contract.clone())
+        ranks.push(0)
+    }
+    reads.sort()
+    changes.sort()
+    let waves = Vec.new<Vec<str>>()
+    for i in plan.order {
+        let rank = 0u64
+        for j in plan.order {
+            if i == j { break }
+            if ranks[j] >= rank && (plan.nodes[i].dependencies.contains(plan.nodes[j].id) ||
+                plan_conflict(contracts[i], contracts[j])) { rank = ranks[j] + 1u64 }
+        }
+        ranks[i] = rank
+        if rank == waves.len() { waves.push(Vec.new<str>()) }
+    }
+    for i in 0u64..plan.nodes.len() { waves[ranks[i]].push(plan.nodes[i].id.clone()) }
+    PlanAnalysis { reads: move reads, changes: move changes, waves: move waves }
+}
+
+pub fn plan_projection(plan: Plan, program: Program) -> Projection fails { IdentityError } {
+    let selections = Vec.new<Selection>()
+    for node in plan.nodes {
+        let modes = if node.mode == .Direct { Modes.Direct } else { Modes.Request }
+        let found = false
+        for i in 0u64..selections.len() {
+            if selections[i].alias == node.alias {
+                if selections[i].modes != modes { selections[i].modes = .Both }
+                found = true
+                break
+            }
+        }
+        if !found { selections.push(Selection { alias: node.alias.clone(), id: node.interaction.clone(), modes }) }
+    }
+    project_interactions(program, selections)?
+}
+
+/// Check that the selected surface covers every required alias, mode, arity
+/// and contract. Live revocation is checked separately during host dispatch.
+pub fn plan_covered(plan: Plan, expected: Program, target: Projection) -> bool {
+    for node in plan.nodes {
+        let .Some(op) = expected.find_operation(node.interaction) else { return false }
+        let found = false
+        for s in target.selected {
+            if node.alias == s.alias && op.id == s.op.id && s.modes.includes(node.mode) &&
+               op.arity == s.op.arity && compatible_contract(op.contract, s.op.contract) { found = true; break }
+        }
+        if !found { return false }
+    }
+    true
+}

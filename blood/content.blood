@@ -1,0 +1,86 @@
+namespace boundary
+
+/// Paths and raw file bytes come from a host that enforces filesystem containment.
+pub struct PackageFile { pub path: str, pub bytes: Vec<u8> }
+
+pub struct ContentDiff {
+    pub added: Vec<str>, pub removed: Vec<str>, pub changed: Vec<str>, pub unchanged: Vec<str>,
+    pub version_reused: bool,
+}
+
+priv fn portable_member(path: str) -> bool {
+    if path == "" || path == "boundary-artifact.json" || path.starts_with("/") || path.ends_with("/") ||
+        path.contains("\\") || path.contains("//") { return false }
+    for i in 0u64..path.len { if path.byte(i) == 0 { return false } }
+    let rooted = "/${path}/"
+    !rooted.contains("/./") && !rooted.contains("/../")
+}
+
+/// The v1 package format uses fixed property order, unlike Program identities.
+pub fn content_manifest(name: str, version: str, files: Vec<PackageFile>) -> std.json.Value fails { IdentityError } {
+    if !handoff_nonblank(name) || !handoff_nonblank(version) { fail IdentityError.InvalidObject }
+    let order = Vec.new<u64>()
+    for i in 0u64..files.len() { order.push(i) }
+    order.sort_by_key(|i: u64| -> str { files[i].path.clone() })
+    let rows = std.buf.new<std.json.Value>()
+    let previous: str = ""
+    for i in order {
+        if files[i].path == previous || !portable_member(files[i].path) { fail IdentityError.InvalidObject }
+        previous = files[i].path.clone()
+        let hex = std.enc.hex_32(std.crypto.sha256(files[i].bytes.view_of()))
+        let row = std.json.object()
+        row.push("path", host_str(previous))
+        row.push("bytes", host_num(files[i].bytes.len()))
+        row.push("sha256", host_str("sha256:${hex}"))
+        rows.push(row.finish())
+    }
+    let identity = std.json.object()
+    identity.push("name", host_str(name))
+    identity.push("version", host_str(version))
+    let body = std.json.object()
+    body.push("version", host_num(1))
+    body.push("algorithm", host_str("sha256"))
+    body.push("package", identity.finish())
+    body.push("files", .List { items: rows })
+    let content = std.bytes.Bytes.with_capacity(128)
+    content.push_str("boundary.package-content/v1")
+    content.push_byte(0)
+    content.push_str(body.clone().finish().encode())
+    let hex = std.enc.hex_32(std.crypto.sha256(content.view_of()))
+    body.push("aggregateDigest", host_str("sha256:${hex}"))
+    body.finish()
+}
+
+pub fn verify_content_manifest(manifest: std.json.Value, files: Vec<PackageFile>) -> bool {
+    let identity = wire_value(manifest, "package")
+    let .Some(actual) = (try content_manifest(wire_text(identity, "name"), wire_text(identity, "version"), files)).ok()
+        else { return false }
+    portable_json(manifest) && json_equal(manifest, actual)
+}
+
+pub fn compare_content(before: std.json.Value, old: Vec<PackageFile>, after: std.json.Value, fresh: Vec<PackageFile>)
+    -> ContentDiff fails { IdentityError } {
+    if !verify_content_manifest(before, old) || !verify_content_manifest(after, fresh) { fail IdentityError.InvalidObject }
+    let removed = Vec.new<str>()
+    let added = Vec.new<str>()
+    let changed = Vec.new<str>()
+    let unchanged = Vec.new<str>()
+    for a in old {
+        for b in fresh {
+            if a.path == b.path {
+                if a.bytes == b.bytes { unchanged.push(a.path.clone()) } else { changed.push(a.path.clone()) }
+                break
+            }
+        } else { removed.push(a.path.clone()) }
+    }
+    for b in fresh {
+        for a in old { if a.path == b.path { break } } else { added.push(b.path.clone()) }
+    }
+    removed.sort()
+    added.sort()
+    unchanged.sort()
+    changed.sort()
+    let same = json_equal(wire_value(before, "package"), wire_value(after, "package"))
+    ContentDiff { added, removed, changed, unchanged, version_reused: same &&
+        wire_text(before, "aggregateDigest") != wire_text(after, "aggregateDigest") }
+}

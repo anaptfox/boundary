@@ -65,9 +65,12 @@ The test counts writes and checks that exactly one ran.
 
 ## Use Boundary in your own workspace
 
-Copy the [Blood sources](../../blood/) from a pinned checkout into a
-`boundary/` directory alongside your `app/` directory. Include
-[LICENSE](../../LICENSE) and [NOTICE](../../NOTICE) when redistributing the code.
+Run `just pack-blood` from a pinned checkout. Extract
+`dist/boundary-blood.tar.gz` alongside your `app/` directory and rename
+the extracted `blood/` directory to `boundary/` for this core-only example.
+If using the typed extension, keep both directory names as shipped. The archive includes
+the production [Blood sources](../../blood/), [LICENSE](../../LICENSE) and
+[NOTICE](../../NOTICE).
 List both packages in your root `workspace.blood`.
 
 ```blood
@@ -91,7 +94,43 @@ change `namespace deploy` to `namespace app` and run `blood run app.main` from
 the workspace root. The library declares no host capabilities. The example
 uses standard output to show what happened.
 
+## Typed authoring on Blood 0.0.28
+
+The optional [typed package](../../blood-typed/package.blood) adds
+`@derive(std.JsonSchema)`, closed wire codecs, tagged errors, typed projection
+handles and synchronous dispatch. The core still runs on Blood 0.0.19.
+Both packages declare zero capabilities and share the same canonical JSON,
+schema validation, footprint matching and digest code.
+
+To use both packages, extract the archive unchanged. Add `blood`, `blood-typed`
+and your app to the workspace. Declare path dependencies named `boundary`
+and `boundary-typed` pointing at `../blood` and `../blood-typed`.
+The [consumer](../../tests/process/blood/sdk-parity/main.blood) compiles
+developer and agent projections and the [native test](../../blood-typed/lifecycle_tests.blood)
+exercises admission and revocation for a 13-operation developer surface and a
+7-operation agent surface.
+
+Use `boundary_typed.compile_typed_interaction` for a unary call.
+For Handoff use `compile_handoff_zero` for an omitted argument. Pass
+`interaction.definition()?` into `boundary.compile_interactions` to bind
+either declaration to the core host. Handoff encodes omitted arguments as
+`null`. The local `compile_zero_input_interaction` uses Living Sand's empty
+object codec. Its conversion to a Handoff definition fails explicitly.
+
+Run `just test-blood-typed` with `BLOOD_TYPED_BIN` pointing to Blood 0.0.28
+or install the compiler under `~/.blood/toolchains/v0.0.28/`. The test
+builds a fresh consumer from the archive and checks its manifests in
+TypeScript and Rust. To run the same consumer with TypeScript alone, use
+`node --import tsx tests/process/blood/sdk-parity/run.ts`.
+Optionally set `LIVING_SAND_HOST_CLIENT` to an absolute path
+to a local Living Sand host client module to exercise its tool discovery.
+
 ## Native API
+
+For multiple interactions, start with the [native release service](../../examples/snippets/blood/host.blood).
+It derives a zero-input read and a promotion that accepts a record. The
+application assigns stable IDs, declares effects and installs separate
+handlers for preview and promotion. Each binding checks admission on every call.
 
 | Task | Blood API |
 | --- | --- |
@@ -99,7 +138,51 @@ uses standard output to show what happened.
 | Limit access | [`Binding`](../../blood/binding.blood) supports `.Direct`, `.Request` or `.Both`. Use `restrict` for narrower access and `revoke` to stop new calls. |
 | Handle a call | `call` returns `.Returned` on success. `request` returns `.Proposed`. Both can report `.Denied`, `.ModeNotSelected` or `.Revoked`. |
 | Compare identities | [`contract_identity` and `program_identity`](../../blood/identity.blood) hash normalized bodies. Use `parse_identity_json` for external JSON text. |
-| Cross a process boundary | [`invocation`, `matches_invocation`, `reply` and `correlates`](../../blood/handoff.blood) check the identity fields. Check result schemas and fault legality separately. |
+| Check values and upgrades | [`valid_schema` and `accepts_value`](../../blood/schema.blood) check portable data. [`schema_issue`](../../blood/schema_values.blood) returns the first failed rule and a path with dynamic keys and array indices redacted. [`compatible_contract`](../../blood/compatibility.blood) compares a caller contract with an offered one. |
+| Author a service | [`@derive(boundary.Boundary)`](../../blood/derive.blood) produces a descriptor for `compile_service`. Use [`compile_interactions`](../../blood/author.blood) for explicit contracts. |
+| Select handlers | [`project_interactions`](../../blood/projection.blood) selects aliases and modes. [`install_interactions`](../../blood/installation.blood) assigns live implementations. [`bind_projection`](../../blood/host.blood) checks the whole selection before returning a binding. |
+| Make a typed call | [`typed_direct` and `typed_request`](../../blood/typed.blood) bind codecs to pinned aliases. The `_zero` variants omit the argument and send canonical null. |
+| Cross a process boundary | [`checked_manifest`](../../blood/manifest.blood) verifies both Programs, the Catalog, Projection and binding digest. [`checked_invocation` and `checked_response`](../../blood/messages.blood) enforce pins, schemas and outcome rules. |
+| Serve or discover a binding | [`serve_http`](../../blood/http.blood) frames a host-provided request. [Reach and Bus](../../blood/reach.blood) describe addresses and line messages. [`grant_session`](../../blood/harness.blood) narrows discovery and dispatch to a principal. |
+| Prepare work | [Compose programs and projections](../../blood/compose.blood), [create a draft](../../blood/draft.blood), [analyze a plan](../../blood/plan_analysis.blood) and [preflight every step](../../blood/preflight.blood) against one live binding. |
+| Evaluate changes | Compare [contract authority](../../blood/authority.blood) and [package file bytes](../../blood/content.blood) separately. The host owns file enumeration and path containment. |
+| Observe work | [Read validation](../../blood/observed.blood) records point and query results. [Evidence](../../blood/evidence.blood) and [telemetry](../../blood/telemetry.blood) expose checked records and bounded reporting. |
+
+### Approval and recovery
+
+The [Control integration](../../blood/control_host_tests.blood) takes a checked
+request through admission, proposal, approval, grant, lease, application and
+receipt. A repeat request checks the original input and idempotency key.
+Before applying an effect, check the current installation and the worker's
+fence. Revoking a caller stops future invocations. The installation owns the
+authority to complete or recover an existing attempt.
+
+Persist each transition with compare-and-swap on the previous revision. The
+[SQLite example](../../tests/process/blood/control/run.mjs) stores the journal
+and commits a document update with its effect ledger. After a crash, recovery
+uses that ledger to distinguish a committed write from an unstarted one.
+The [receipt chain](../../blood/receipt.blood) can be checked against an
+independent anchor. The host authenticates the anchor and supplies time,
+policy, storage and effect-specific reconciliation.
+
+## Serve a scoped session
+
+Use [restore_grant](../../blood/grant.blood) with a trusted lookup that
+reads the current grant, token hash and clock on every access. Keep the
+bearer token out of storage. Use UTC timestamps with milliseconds as emitted
+by `Date.toISOString()`. The host enforces location and resource policy.
+Blood checks the snapshot against the parent binding, narrows the available
+operations and rechecks access before dispatch. The [SQLite test](../../tests/process/blood/protocol/grants.mjs)
+uses grants created by the TypeScript registry and restarts the Blood host.
+
+- [MCP over stdio](../../tests/process/blood/mcp/main.blood) serves discovery,
+  tools/list and tools/call using protocol 2026-07-28. The host supplies the
+  principal and selects direct and request tools.
+- [Native HTTP](../../tests/process/blood/http-native/main.blood) serves
+  the manifest and checked invocations on a loopback listener.
+- [Bus discovery](../../tests/process/blood/bus/main.blood) registers a
+  verified Reach record over a Unix socket. Disconnecting removes registrations
+  owned by that connection.
 
 ## Call the TypeScript app
 
@@ -126,6 +209,12 @@ call deliberately gives the agent the owner's interface. Having the method
 available at compile time still leaves the host in charge of admission.
 
 ## Calls between languages
+
+The [native host test](../../tests/process/blood/native/run.ts) starts a Blood
+release service that builds its own manifest. TypeScript, Blood and Rust each
+call this service. The [Todo test](../../tests/process/blood/caller/run.ts)
+runs callers in all three languages against TypeScript and Rust. The operations
+vary by pair. For example, Rust checks one typed list call on each Todo host.
 
 - **Blood to TypeScript or Rust.** The [generator](../../examples/concepts/blood/caller/generate.ts)
   turns a checked binding manifest into a Blood service, JSON types and a
@@ -159,7 +248,7 @@ supplies the schemas and the list of resources the operation reads.
 ### How a call crosses the process boundary
 
 The [local bridge](../../examples/concepts/blood/bridge.ts) starts one process
-per call. It supplies the current binding, installation and handler identities.
+per call. It sends the full live manifest for independent validation in Blood.
 [Blood](../../examples/concepts/blood/caller/wire.blood) checks the contract
 digest and, for requests, the control digest. It constructs the
 [Handoff invocation](../reference/handoff.md) and sends it over standard input
@@ -203,27 +292,43 @@ that denial and revocation prevent dispatch and that losing a reply cannot
 double the effect under the model's assumptions. It assumes the attempt's
 status survives response loss. It does not cover crashes or concurrent writers.
 
+The same 108 admission and revocation schedules run against the native Blood
+and TypeScript hosts. The [Control crash test](../../tests/process/blood/control/run.mjs)
+separately kills and restarts a process after the attempt, effect and receipt.
+
+Run `just blood-ci` for the full Blood test set, including `just test-blood-typed`
+and `just test-blood-wasm`. Set `BLOOD_SOURCE` as above and provide
+`wasm-ld` 23 or newer through PATH or `BLOOD_WASM_LD`. The Wasm test builds
+an import-free guest from the archive and checks all 72 compatibility cases.
+`just bench-blood` times TypeScript and native Blood with decoded values and
+Blood Wasm with JSON bytes. These are distinct entry costs, so treat the timings separately.
+
 ## Limits
 
-The native package handles one interaction per binding. The host validates
-input and output schemas, selects trusted handlers and keeps proposals free
-of direct effects. A local proposal has no durable approval journal.
-Revocation stops later calls and leaves work already running alone.
-
-Identity functions accept normalized contract bodies. They check the envelope
-and require sorted, distinct reads and changes. Validate the schemas and
-resource expressions before hashing. The numeric subset covers safe integers
-and positive single-digit mantissas in normalized scientific notation with
-exponents from +21 through +99.
-
-The process examples use a trusted manifest issuer, a local standard I/O
-bridge and TypeScript validation. The pricing host implements one direct
-operation. Cross-language request mode is tested against TypeScript only.
-
-The generator accepts one mode per service and requires exact contract digests.
-It supports the examples' closed records with required fields, strings, string
-enums, booleans and arrays. The host checks nonempty Todo titles. Direct
-operations share a declared error schema or have none. A request service
-accepts one action with a string preview. The separate compatibility experiment
-uses normalized test contracts and limited numeric, pattern and effect rules.
-Keep it out of live admission decisions.
+- Blood 0.0.19 is experimental. The [schema matcher](../../blood/schema_pattern.blood)
+  supports a subset of ECMAScript patterns, including anchors, ASCII classes,
+  Unicode-aware dot, groups, alternation, UUID and email patterns. Unsupported
+  lookarounds, backreferences, Unicode property escapes and excessive
+  expansion are refused.
+  Use normalized, sorted effects for identity and finite binary64 JSON numbers.
+- The native derive handles zero or one input, closed records, supported
+  numbers, strings, booleans, vectors, fixed arrays and named failure details.
+  The TypeScript generator for the Todo example has a narrower profile with
+  one mode per service, closed records and a single string preview for requests.
+  Select explicit contracts for unsupported declarations.
+- Handoff checks identity and data. Hosts authenticate issuers, principals and
+  transports. The selected manifest cannot reconstruct a larger installation
+  from its digest. The HTTP and Bus APIs leave socket ownership to the host.
+  The native socket examples are bounded fixtures. Hosts supply authentication,
+  durable storage and daemon supervision.
+- Control's stored aggregate is specific to Blood. The SQLite recovery example
+  and the native binding integration are separate tests. Arbitrary external
+  effects need their own durable evidence and reconciliation.
+- Plan analysis and preflight run no effects. MCP task extensions, Electron
+  and JavaScript framework integrations remain outside this package.
+  Telemetry aggregates a single trusted projection cohort.
+- [WIT projection](../../blood/wit.blood) and [component inspection](../../blood/wasm_component.blood)
+  check the supported synchronous string ABI. Unsupported component forms
+  fail closed. The host must validate the same bytes, enforce resource
+  limits and execute the component. The [component tests](../../tests/process/blood/plugin/check.mjs)
+  use Jco. The compatibility guest exercises a standalone Wasm module.

@@ -1,0 +1,595 @@
+namespace boundary_typed
+
+// ---------------------------------------------------------------------------
+// Golden conformance parity against `tests/conformance/v1/host-lifecycle.json`
+// ---------------------------------------------------------------------------
+
+test "Projection, Installation, and Binding digests match host-lifecycle.json byte-for-byte" {
+    let input_schema = PortableSchema.from_json_str(r#"{
+        "type":"object",
+        "properties":{"title":{"type":"string","minLength":1}},
+        "required":["title"],
+        "additionalProperties":false
+    }"#)?
+    let output_schema = PortableSchema.from_json_str(r#"{
+        "type":"object",
+        "properties":{"id":{"type":"string"},"title":{"type":"string"}},
+        "required":["id","title"],
+        "additionalProperties":false
+    }"#)?
+    let create = compile_interaction(InteractionSpec {
+        id: "todos.create",
+        input_arity: .One,
+        input_schema,
+        output_schema,
+        error_schema: .None,
+        footprint: Footprint.changes_state(["todos"], ["todos"]),
+        idempotency_key: .None,
+        compensates: .None,
+        docs: InteractionDocumentation.empty(),
+        annotations: .None,
+    })?
+    assert create.contract_digest_str() ==
+        "sha256:d37c59dc376922352109edc2b1d06c153e8060d31c302d40f553255cec62fe8b"
+
+    // 1. Projection & renamed Projection digests
+    let proj = project([select("create", create, .DirectAndRequest)?])?
+    assert proj.digest_str() ==
+        "sha256:92a600b9966f72cb754c062eaac8de988ab65060943d8ec216bf72da72bce26f"
+    assert proj.manifest().program().digest_str() ==
+        "sha256:af8a13a5d14c9ce46f716572f0d55c7fb2aae01048b14231366dac98589d8fa3"
+
+    let renamed = project([select("createAgain", create, .DirectAndRequest)?])?
+    assert renamed.digest_str() ==
+        "sha256:e07acd11cf59e5bae56c0fcaf094e9ce58281af734a7acfb38ea3ab704873d97"
+
+    // 2. Installation digest
+    let preview_schema = PortableSchema.from_json_str(r#"{
+        "type":"object",
+        "properties":{"kind":{"const":"todo-create"},"title":{"type":"string"}},
+        "required":["kind","title"],
+        "additionalProperties":false
+    }"#)?
+    let req_id = RequestIdentity {
+        control_digest: RequestControlDigest.parse(
+            "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        )?,
+        preview_schema,
+    }
+    let installed = install(
+        InstallationId.parse("installation:todos:v1")?,
+        [
+            direct_realization(create, RealizationId.parse("realization:todos.create:direct:v1")?),
+            request_realization(create, RealizationId.parse("realization:todos.create:request:v1")?, req_id),
+        ],
+    )?
+    defer installed.close()
+    assert installed.installation.manifest().installation_digest.as_str() ==
+        "sha256:aa7110ec07a7fec6c9d7700e27b32ceec2ce51c4ffb37e33f672f65f68636a4c"
+
+    // 3. Binding digest
+    let bound = bind_projection<bool>(proj, installed.installation, admit_all<bool>).into_bound()?
+    defer bound.close()
+    assert bound.binding.manifest().binding_digest.as_str() ==
+        "sha256:698b2df0b86f4b3cac75288cce494a8feed4a64a757102682b50939a967101d8"
+
+    // 4. Request mode preview validates against pinned previewSchema and reports NotStarted
+    let prop = bound.binding.request_raw(true, "create", r#"{"title":"Ship Blood SDK"}"#, { _ctx, req =>
+        let title = json_object_field(req.input, "title") ?? std.json.Value.Str { value: "" }
+        let out = std.json.object()
+        out.push("kind", std.json.Value.Str { value: "todo-create" })
+        out.push("title", title)
+        NativePreviewResult.Proposed { value: out.finish() }
+    })
+    assert prop is .Proposed { .. }
+    assert prop.certainty() == .NotStarted && prop.result_kind() == .Proposed
+}
+
+test "atomic binding refuses partial realization with UnrealizedReport" {
+    let create = compile_interaction(InteractionSpec {
+        id: "todos.create",
+        input_arity: .One,
+        input_schema: PortableSchema.any(),
+        output_schema: PortableSchema.any(),
+        error_schema: .None,
+        footprint: Footprint.changes_state(["todos"], ["todos"]),
+        idempotency_key: .None,
+        compensates: .None,
+        docs: InteractionDocumentation.empty(),
+        annotations: .None,
+    })?
+    let proj = project([select("create", create, .DirectAndRequest)?])?
+    let installed = install(
+        InstallationId.parse("installation:todos:direct-only")?,
+        [direct_realization(create, RealizationId.parse("realization:todos.create:direct:v1")?)],
+    )?
+    defer installed.close()
+
+    let res = bind_projection<bool>(proj, installed.installation, admit_all<bool>)
+    let unrealized = match move res {
+        .Bound { bound } => { bound.close(); false },
+        .Unrealized { report } => {
+            report.issues.len() == 1u64 &&
+            report.issues[0].reason == .MissingRequest &&
+            report.issues[0].mode == .Some(.Request)
+        },
+    }
+    assert unrealized
+}
+
+// ---------------------------------------------------------------------------
+// Living Sand host surface proof (13 developer vs 7 agent-work interactions)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct SandRejectedDetails {
+    message: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(tag: "code", deny_unknown_fields)
+priv enum LivingSandToolError {
+    @std.Json(rename: "sand_rejected")
+    Rejected { details: SandRejectedDetails },
+}
+
+@derive(std.Json, std.JsonSchema, Copy)
+@std.Json(deny_unknown_fields)
+priv struct SandRevision {
+    revision: u64,
+    document_revision: u64,
+}
+
+@derive(std.Json, std.JsonSchema)
+priv struct SandMaterialCommand {
+    kind: str,
+    form: str,
+    duration: f64,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct SandCommandInput {
+    command: SandMaterialCommand,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(tag: "kind", rename_all: "camelCase", deny_unknown_fields)
+priv enum SandSceneQuery {
+    Capabilities,
+    List,
+    Document { document_id: str },
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct SandWorkQuery {
+    kind: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct SandPresenceEvent {
+    event_id: str,
+    activity_id: str,
+    state: str,
+}
+
+priv enum SandScope {
+    Disabled,
+    Developer,
+    Agent { grant_token: str },
+}
+
+priv fn sand_scope_allows(scope: SandScope, interaction_id: str) -> bool {
+    match scope {
+        .Disabled => false,
+        .Developer => true,
+        .Agent { .. } => match interaction_id {
+            "sand.work.mutate" | "sand.work.inspect" |
+            "sand.scene.library.mutate" | "sand.scene.library.inspect" |
+            "sand.scene.playback.control" | "sand.scene.instance.intervene" |
+            "sand.scene.instance.live" => true,
+            _ => false,
+        },
+    }
+}
+
+priv fn sand_host_admission(scope: SandScope, req: AdmissionRequest) -> AdmissionDecision {
+    if sand_scope_allows(scope, req.interaction.interaction_id.as_str()) {
+        return .Admit
+    }
+    .Deny { code: "sand.scope.denied" }
+}
+
+// Idiomatic Blood service + layer (no async, no EventLoopProxy, no block_on).
+priv service SandHost {
+    fn dispatch_count() -> u64
+    fn run_interaction(id: str, input: std.json.Value) -> NativeDispatchResult
+}
+
+priv layer MockSandHost: SandHost {
+    let count: std.cell.Cell<u64> = std.cell.Cell.new<u64>(0u64)
+    fn dispatch_count() -> u64 { count.get() }
+    fn run_interaction(id: str, input: std.json.Value) -> NativeDispatchResult {
+        count.set(count.get() + 1u64)
+        if id == "sand.material.command" {
+            if json_object_field(input, "command") is .Some(cmd) {
+                if json_object_field(cmd, "form") is .Some(f) && f.as_str() == .Some("reject") {
+                    let details = std.json.object()
+                    details.push("message", std.json.Value.Str { value: "invalid morph target" })
+                    return NativeDispatchResult.declared("sand_rejected", details.finish())
+                }
+                if json_object_field(cmd, "form") is .Some(f) && f.as_str() == .Some("timeout") {
+                    return NativeDispatchResult.fault(.Unknown)
+                }
+                if json_object_field(cmd, "form") is .Some(f) && f.as_str() == .Some("aborted") {
+                    return NativeDispatchResult.fault(.NotCompleted)
+                }
+            }
+            let out = std.json.object()
+            out.push("revision", std.json.Value.from_u64(4u64))
+            out.push("document_revision", std.json.Value.from_u64(2u64))
+            return NativeDispatchResult.returned(out.finish())
+        }
+        if id == "sand.scene.library.inspect" {
+            let out = std.json.object()
+            out.push("documents", std.json.Value.List { items: Vec.new<std.json.Value>().items })
+            return NativeDispatchResult.returned(out.finish())
+        }
+        let out = std.json.object()
+        out.push("ok", std.json.Value.Bool { value: true })
+        NativeDispatchResult.returned(out.finish())
+    }
+}
+
+priv fn build_living_sand_interactions() -> Vec<(str, CompiledInteraction, bool)>
+    fails { ProgramError, WireError, SchemaError } {
+    let err_schema = declared_error_schema<LivingSandToolError>()?
+    let any_schema = PortableSchema.any()
+
+    let scene_live = compile_interaction(InteractionSpec {
+        id: "sand.scene.instance.live", input_arity: .One,
+        input_schema: any_schema.clone(), output_schema: any_schema.clone(),
+        error_schema: .Some(err_schema.clone()),
+        footprint: Footprint.changes_state(["sand.scene.documents", "sand.scene.grants", "sand.scene.playback"], ["sand.scene.playback", "sand.scene.material"]),
+        idempotency_key: .None, compensates: .None, docs: InteractionDocumentation.empty(), annotations: .None,
+    })?
+    let scene_intervene = compile_interaction(InteractionSpec {
+        id: "sand.scene.instance.intervene", input_arity: .One,
+        input_schema: any_schema.clone(), output_schema: any_schema.clone(),
+        error_schema: .Some(err_schema.clone()),
+        footprint: Footprint.changes_state(["sand.scene.documents", "sand.scene.grants", "sand.scene.playback"], ["sand.scene.playback", "sand.scene.material"]),
+        idempotency_key: .None, compensates: .None, docs: InteractionDocumentation.empty(), annotations: .None,
+    })?
+    let scene_control = compile_interaction(InteractionSpec {
+        id: "sand.scene.playback.control", input_arity: .One,
+        input_schema: any_schema.clone(), output_schema: any_schema.clone(),
+        error_schema: .Some(err_schema.clone()),
+        footprint: Footprint.changes_state(["sand.scene.documents", "sand.scene.grants", "sand.scene.playback"], ["sand.scene.playback"]),
+        idempotency_key: .None, compensates: .None, docs: InteractionDocumentation.empty(), annotations: .None,
+    })?
+    let scene_mutate = compile_interaction(InteractionSpec {
+        id: "sand.scene.library.mutate", input_arity: .One,
+        input_schema: any_schema.clone(), output_schema: any_schema.clone(),
+        error_schema: .Some(err_schema.clone()),
+        footprint: Footprint.changes_state(["sand.scene.documents", "sand.scene.workspaces", "sand.scene.grants"], ["sand.scene.documents", "sand.scene.workspaces", "sand.scene.receipts"]),
+        idempotency_key: .None, compensates: .None, docs: InteractionDocumentation.empty(), annotations: .None,
+    })?
+    let scene_inspect = compile_typed_interaction<SandSceneQuery, std.json.Value>(
+        "sand.scene.library.inspect",
+        Footprint.read_only(["sand.scene.documents", "sand.scene.workspaces", "sand.scene.playback"]),
+        .Some(err_schema.clone()),
+        InteractionDocumentation.empty().with_summary("Inspect scenes"),
+    )?
+    let work_mutate = compile_interaction(InteractionSpec {
+        id: "sand.work.mutate", input_arity: .One,
+        input_schema: any_schema.clone(), output_schema: any_schema.clone(),
+        error_schema: .Some(err_schema.clone()),
+        footprint: Footprint.changes_state(["sand.work"], ["sand.work", "sand.work.receipts"]),
+        idempotency_key: .None, compensates: .None, docs: InteractionDocumentation.empty(), annotations: .None,
+    })?
+    let work_inspect = compile_typed_interaction<SandWorkQuery, std.json.Value>(
+        "sand.work.inspect",
+        Footprint.read_only(["sand.work", "sand.work.receipts", "sand.work.scenes"]),
+        .Some(err_schema.clone()),
+        InteractionDocumentation.empty(),
+    )?
+
+    // Developer-only global interactions (6 more => 13 total)
+    let inspect = compile_zero_input_interaction<std.json.Value>(
+        "sand.design.inspect",
+        Footprint.read_only(["sand.design", "sand.instance"]),
+        .Some(err_schema.clone()),
+        InteractionDocumentation.empty(),
+    )?
+    let presence_signal = compile_typed_interaction<SandPresenceEvent, std.json.Value>(
+        "sand.presence.signal",
+        Footprint.changes_state(["sand.presence"], ["sand.presence"]),
+        .Some(err_schema.clone()),
+        InteractionDocumentation.empty(),
+    )?
+    let presence_inspect = compile_zero_input_interaction<std.json.Value>(
+        "sand.presence.inspect",
+        Footprint.read_only(["sand.presence"]),
+        .Some(err_schema.clone()),
+        InteractionDocumentation.empty(),
+    )?
+    let replace = compile_interaction(InteractionSpec {
+        id: "sand.design.replace", input_arity: .One,
+        input_schema: any_schema.clone(), output_schema: PortableSchema.for_closed_type<SandRevision>()?,
+        error_schema: .Some(err_schema.clone()),
+        footprint: Footprint.changes_state(["sand.design"], ["sand.design", "sand.instance"]),
+        idempotency_key: .None, compensates: .None, docs: InteractionDocumentation.empty(), annotations: .None,
+    })?
+    let command = compile_typed_interaction<SandCommandInput, SandRevision>(
+        "sand.material.command",
+        Footprint.changes_state(["sand.instance"], ["sand.instance"]),
+        .Some(err_schema.clone()),
+        InteractionDocumentation.empty(),
+    )?
+    let scene_intent = compile_interaction(InteractionSpec {
+        id: "sand.scene.intent", input_arity: .One,
+        input_schema: any_schema.clone(), output_schema: any_schema,
+        error_schema: .Some(err_schema),
+        footprint: Footprint.changes_state(["sand.scene", "sand.presence"], ["sand.scene.intent-results"]),
+        idempotency_key: .None, compensates: .None, docs: InteractionDocumentation.empty(), annotations: .None,
+    })?
+
+    [
+        ("scene_live", scene_live, true),
+        ("scene_intervene", scene_intervene, true),
+        ("scene_control", scene_control, true),
+        ("scene_mutate", scene_mutate, true),
+        ("scene_inspect", scene_inspect, true),
+        ("work_mutate", work_mutate, true),
+        ("work_inspect", work_inspect, true),
+        ("inspect", inspect, false),
+        ("presence_signal", presence_signal, false),
+        ("presence_inspect", presence_inspect, false),
+        ("replace", replace, false),
+        ("command", command, false),
+        ("scene_intent", scene_intent, false),
+    ]
+}
+
+priv fn dispatch_sand(_scope: SandScope, req: NativeDispatchRequest) -> NativeDispatchResult needs { SandHost } {
+    SandHost.run_interaction(req.interaction.contract().id_str(), req.input)
+}
+
+test "Living Sand 13-developer vs 7-agent surfaces enforce closed schemas, scope admission, pinned digests, and certainty" {
+    let all = build_living_sand_interactions()?
+    let dev_sels = Vec.new<ProjectionSelection>()
+    let agent_sels = Vec.new<ProjectionSelection>()
+    let contribs = Vec.new<InstallationContribution>()
+
+    for i in 0u64..all.len() {
+        let (alias, compiled, in_agent) = all[i]
+        dev_sels.push(select(alias, compiled, .Direct)?)
+        if in_agent { agent_sels.push(select(alias, compiled, .Direct)?) }
+        contribs.push(direct_realization(compiled, RealizationId.parse("sand/native/${alias}/v1")?))
+    }
+
+    let dev_proj = project(dev_sels)?
+    let agent_proj = project(agent_sels)?
+    assert dev_proj.manifest().interactions().len() == 13u64
+    assert agent_proj.manifest().interactions().len() == 7u64
+    assert dev_proj.digest() != agent_proj.digest()
+
+    // Projection algebra: omitting the 6 dev-only aliases from dev_proj produces the EXACT SAME projectionDigest as agent_proj!
+    let derived_agent = dev_proj.omit([
+        "inspect", "presence_signal", "presence_inspect", "replace", "command", "scene_intent",
+    ])?
+    assert derived_agent.digest() == agent_proj.digest()
+
+    let installed = install(InstallationId.parse("sand/development/v1")?, contribs)?
+    defer installed.close()
+
+    let dev_bound = bind_projection<SandScope>(dev_proj, installed.installation, sand_host_admission).into_bound()?
+    defer dev_bound.close()
+
+    let agent_bound = bind_projection<SandScope>(agent_proj, installed.installation, sand_host_admission).into_bound()?
+    defer agent_bound.close()
+
+    let dev_digest = dev_proj.digest_str()
+    let valid_cmd = r#"{"command":{"kind":"morph","form":"tree","duration":1.5}}"#
+
+    provide { MockSandHost } {
+        // All rejected calls MUST fail with NotStarted and NEVER touch SandHost (count == 0)
+        let stale = dev_bound.binding.dispatch_pinned("sha256:stale", .Developer, "command", valid_cmd, dispatch_sand)
+        assert stale is .Fault { kind: .StaleProjectionDigest, certainty: .NotStarted, .. }
+
+        let extra_zero = dev_bound.binding.dispatch_pinned(dev_digest, .Developer, "inspect", r#"{"extra":true}"#, dispatch_sand)
+        assert extra_zero is .Fault { kind: .InvalidInput, certainty: .NotStarted, .. }
+
+        // Open nested struct `SandMaterialCommand` was closed by closed_wire lowering!
+        let extra_nested = dev_bound.binding.dispatch_pinned(
+            dev_digest,
+            .Developer,
+            "command",
+            r#"{"command":{"kind":"morph","form":"tree","duration":1,"extra":true}}"#,
+            dispatch_sand,
+        )
+        assert extra_nested is .Fault { kind: .InvalidInput, certainty: .NotStarted, .. }
+
+        // Duplicate JSON keys rejected before dispatch
+        let dup_key = dev_bound.binding.dispatch_pinned(
+            dev_digest,
+            .Developer,
+            "presence_signal",
+            r#"{"event_id":"a","event_id":"b","activity_id":"w","state":"ok"}"#,
+            dispatch_sand,
+        )
+        assert dup_key is .Fault { kind: .InvalidInput, certainty: .NotStarted, .. }
+
+        // Scope admission denies Disabled & Agent on developer-only `command`
+        let disabled = dev_bound.binding.dispatch_pinned(dev_digest, .Disabled, "command", valid_cmd, dispatch_sand)
+        assert disabled is .Denied { code } && code == "sand.scope.denied" && disabled.certainty() == .NotStarted
+
+        let agent_denied = dev_bound.binding.dispatch_pinned(
+            dev_digest,
+            .Agent { grant_token: "tok" },
+            "command",
+            valid_cmd,
+            dispatch_sand,
+        )
+        assert agent_denied is .Denied { code } && code == "sand.scope.denied"
+
+        // Agent projection does not even select `command` or `inspect`
+        let unselected = agent_bound.binding.dispatch_raw(.Developer, "command", valid_cmd, dispatch_sand)
+        assert unselected is .Fault { kind: .InteractionNotSelected, certainty: .NotStarted, .. }
+
+        assert SandHost.dispatch_count() == 0u64
+
+        // Valid developer command dispatches ONCE and returns Completed
+        let ok = dev_bound.binding.dispatch_pinned(dev_digest, .Developer, "command", valid_cmd, dispatch_sand)
+        assert ok is .Returned { .. } && ok.certainty() == .Completed
+        let env = ok.to_tool_envelope()
+        assert json_object_field(env, "certainty") == .Some(std.json.Value.Str { value: "completed" })
+        assert SandHost.dispatch_count() == 1u64
+
+        // Declared domain error (`sand_rejected`) validates against errorSchema and reports Completed
+        let rejected = dev_bound.binding.dispatch_pinned(
+            dev_digest,
+            .Developer,
+            "command",
+            r#"{"command":{"kind":"morph","form":"reject","duration":1}}"#,
+            dispatch_sand,
+        )
+        assert rejected is .DeclaredError { code, .. } && code == "sand_rejected"
+        assert rejected.certainty() == .Completed && rejected.result_kind() == .DeclaredError
+        assert SandHost.dispatch_count() == 2u64
+
+        // NotCompleted and Unknown faults dispatch ONCE with zero automatic retries!
+        let aborted = dev_bound.binding.dispatch_pinned(
+            dev_digest,
+            .Developer,
+            "command",
+            r#"{"command":{"kind":"morph","form":"aborted","duration":1}}"#,
+            dispatch_sand,
+        )
+        assert aborted is .Fault { kind: .NotCompleted, certainty: .NotCompleted, .. }
+        assert SandHost.dispatch_count() == 3u64
+
+        let timed_out = dev_bound.binding.dispatch_pinned(
+            dev_digest,
+            .Developer,
+            "command",
+            r#"{"command":{"kind":"morph","form":"timeout","duration":1}}"#,
+            dispatch_sand,
+        )
+        assert timed_out is .Fault { kind: .Unknown, certainty: .Unknown, .. }
+        assert SandHost.dispatch_count() == 4u64
+
+        // Typed handle dispatch (`TypedHandle<SandCommandInput, SandRevision>`)
+        let cmd_compiled = all[11].1
+        let cmd_handle = dev_proj.typed_handle<SandCommandInput, SandRevision>("command", cmd_compiled)?
+        let typed_out = dev_bound.binding.call_handle(
+            .Developer,
+            cmd_handle,
+            SandCommandInput { command: SandMaterialCommand { kind: "morph", form: "tree", duration: 2.0 } },
+            dispatch_sand,
+        )
+        assert typed_out is .Returned { value } && value.revision == 4u64 && value.document_revision == 2u64
+        assert SandHost.dispatch_count() == 5u64
+
+        // Using dev_proj's handle on agent_bound fails closed with WrongProjection (0 dispatches)
+        let wrong_proj = agent_bound.binding.call_handle(
+            .Developer,
+            cmd_handle,
+            SandCommandInput { command: SandMaterialCommand { kind: "morph", form: "tree", duration: 2.0 } },
+            dispatch_sand,
+        )
+        assert wrong_proj is .Fault { kind: .WrongProjection, certainty: .NotStarted, .. }
+        assert SandHost.dispatch_count() == 5u64
+
+        // Agent scope succeeds on agent-projected `scene_inspect`
+        let scene_ok = agent_bound.binding.dispatch_raw(
+            .Agent { grant_token: "tok" },
+            "scene_inspect",
+            r#"{"kind":"capabilities"}"#,
+            dispatch_sand,
+        )
+        assert scene_ok is .Returned { .. } && scene_ok.certainty() == .Completed
+        assert SandHost.dispatch_count() == 6u64
+
+        // Revoking dev_bound stops dev calls while agent_bound remains live
+        assert dev_bound.controller.revoke() && !dev_bound.controller.revoke()
+        let rev_dev = dev_bound.binding.dispatch_raw(.Developer, "command", valid_cmd, dispatch_sand)
+        assert rev_dev is .Fault { kind: .Revoked, certainty: .NotStarted, .. }
+        let still_live = agent_bound.binding.dispatch_raw(
+            .Agent { grant_token: "tok" },
+            "scene_inspect",
+            r#"{"kind":"list"}"#,
+            dispatch_sand,
+        )
+        assert still_live is .Returned { .. }
+
+        // Revoking installation immediately revokes agent_bound too
+        assert installed.controller.revoke()
+        let rev_agent = agent_bound.binding.dispatch_raw(
+            .Agent { grant_token: "tok" },
+            "scene_inspect",
+            r#"{"kind":"list"}"#,
+            dispatch_sand,
+        )
+        assert rev_agent is .Fault { kind: .Revoked, certainty: .NotStarted, .. }
+    }
+}
+
+priv fn only_inspect(_scope: SandScope, req: AdmissionRequest) -> AdmissionDecision {
+    if req.interaction.alias == "scene_inspect" { return .Admit }
+    .Deny { code: "child.inspect_only" }
+}
+
+priv fn bad_realization_output(_scope: SandScope, _req: NativeDispatchRequest) -> NativeDispatchResult {
+    NativeDispatchResult.declared("undeclared_code", std.json.object().finish())
+}
+
+priv fn ok_realization_output(_scope: SandScope, _req: NativeDispatchRequest) -> NativeDispatchResult {
+    NativeDispatchResult.returned(std.json.object().finish())
+}
+
+test "Projection algebra, binding restriction, and invalid realization output handling" {
+    let all = build_living_sand_interactions()?
+    let p1 = project([select("scene_inspect", all[4].1, .Direct)?])?
+    let p2 = project([select("work_inspect", all[6].1, .Direct)?])?
+    let merged = p1.union(p2)?
+    assert merged.manifest().interactions().len() == 2u64
+    let picked = merged.pick(["scene_inspect"])?
+    assert picked.digest() == p1.digest()
+    let inter = merged.intersect(p2)?
+    assert inter.digest() == p2.digest()
+
+    let installed = install(
+        InstallationId.parse("sand/restrict/v1")?,
+        [
+            direct_realization(all[4].1, RealizationId.parse("sand/r/scene_inspect")?),
+            direct_realization(all[6].1, RealizationId.parse("sand/r/work_inspect")?),
+        ],
+    )?
+    defer installed.close()
+
+    let parent = bind_projection<SandScope>(merged, installed.installation, sand_host_admission).into_bound()?
+    defer parent.close()
+    let child = parent.binding.restrict(only_inspect)?
+    defer child.close()
+
+    // Parent admits work_inspect, child denies it -> child policy runs after parent
+    let child_denied = child.binding.dispatch_raw(.Developer, "work_inspect", r#"{"kind":"list"}"#, ok_realization_output)
+    assert child_denied is .Denied { code } && code == "child.inspect_only"
+    // Parent still admits work_inspect
+    let parent_ok = parent.binding.dispatch_raw(.Developer, "work_inspect", r#"{"kind":"list"}"#, ok_realization_output)
+    assert parent_ok is .Returned { .. }
+    // Child allows scene_inspect; undeclared error from realization turns into Fault(InvalidOutcome, Unknown)
+    let invalid_out = child.binding.dispatch_raw(.Developer, "scene_inspect", r#"{"kind":"list"}"#, bad_realization_output)
+    assert invalid_out is .Fault { kind: .InvalidOutcome, certainty: .Unknown, .. }
+
+    // Revoking child leaves parent live; revoking parent revokes child
+    assert child.controller.revoke()
+    let child_rev = child.binding.dispatch_raw(.Developer, "scene_inspect", r#"{"kind":"list"}"#, ok_realization_output)
+    assert child_rev is .Fault { kind: .Revoked, certainty: .NotStarted, .. }
+    let parent_still_ok = parent.binding.dispatch_raw(.Developer, "work_inspect", r#"{"kind":"list"}"#, ok_realization_output)
+    assert parent_still_ok is .Returned { .. }
+}

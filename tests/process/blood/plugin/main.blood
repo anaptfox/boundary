@@ -1,0 +1,75 @@
+namespace plugin
+
+fn strings(v: std.json.Value) -> Vec<str> fails { std.NotFound } {
+    let names = Vec.new<str>()
+    let .List { items } = v else { fail std.NotFound {} }
+    for i in 0u64..items.len() {
+        let .Some(name) = items[i].as_str() else { fail std.NotFound {} }
+        names.push(name.clone())
+    }
+    names
+}
+
+fn observe(job: std.json.Value) -> str fails { std.NotFound, boundary.IdentityError } {
+    let op = job.get("op")?.as_str() ?? ""
+    if op == "wit" {
+        let defs = Vec.new<boundary.Definition>()
+        let .List { items } = job.get("contracts")? else { fail std.NotFound {} }
+        for i in 0u64..items.len() {
+            defs.push(boundary.Definition { contract: boundary.normalize_contract(items[i])? })
+        }
+        let options = job.get("options")?
+        let program = boundary.compile_interactions(defs)?
+        let result = boundary.project_wit(program, boundary.WitOptions {
+            package_name: options.get("package")?.as_str() ?? "",
+            version: options.get("version")?.as_str() ?? "",
+            world: options.get("world")?.as_str() ?? "",
+            imports_interface: options.get("importsInterface")?.as_str() ?? "",
+        })?
+        return program.digest().concat("\n").concat(result.encode())
+    }
+    if op == "imports" {
+        return boundary.check_guest_imports(job.get("interface")?.as_str() ?? "",
+            strings(job.get("provided")?)?, strings(job.get("required")?)?)?.encode()
+    }
+    if op == "component" {
+        let hex = job.get("bytes")?.as_str() ?? ""
+        let .Some(bytes) = (try std.text.from_hex(hex)).ok() else { return "null" }
+        let iface = job.get("interface")?.as_str() ?? ""
+        let provided = strings(job.get("provided")?)?
+        let .Some(result) = (try boundary.check_guest_component(bytes.view_of(), iface, provided)).ok() else { return "null" }
+        return result.encode()
+    }
+    if op == "budget" {
+        let limit = job.get("limit")?.as_u64() ?? 0u64
+        let calls = job.get("calls")?.as_u64() ?? 0u64
+        let reply = job.get("reply")?.as_str() ?? ""
+        let request = job.get("request")?.as_str() ?? ""
+        let declared = job.get("replyKind")?.as_str() == .Some("err")
+        let host_calls = 0u64
+        let outcomes = Vec.new<str>()
+        for i in 0u64..calls {
+            let budget = boundary.guest_copy_budget(limit)
+            let outcome = budget.invoke(request, |_request: str| -> boundary.GuestReply {
+                host_calls += 1
+                if declared { return .DeclaredError { text: reply.clone() } }
+                .Returned { text: reply.clone() }
+            })
+            outcomes.push(match outcome {
+                .Unknown => "unknown",
+                .Returned { .. } => "completed",
+                .DeclaredError { .. } => "declared-error",
+            })
+        }
+        let results = std.json.encode(outcomes)
+        let default_bytes = boundary.DEFAULT_HOSTCALL_COPY_BYTES
+        return "[${results},${host_calls},${default_bytes}]"
+    }
+    fail std.NotFound {}
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound, boundary.IdentityError } {
+    let bytes = std.sys.Stdio.read_all_bytes(65536u64)?
+    let text = std.bytes.to_str(bytes.view_of())?
+    std.sys.Stdio.write_out(observe(boundary.parse_identity_json(text)?)?)?
+}

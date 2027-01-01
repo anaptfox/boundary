@@ -1,0 +1,59 @@
+namespace boundary
+
+@derive(std.Eq, Copy)
+pub enum DraftError { EmptyGap, EmptyProposer, InvalidCreatedAt, InvalidContract, DigestMismatch }
+
+priv fn draft_digits(text: str, start: u64, count: u64) -> u64 {
+    let n = 0u64
+    for i in start..(start + count) {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return 10000 }
+        n = n * 10u64 + c.to_u64() - 48u64
+    }
+    n
+}
+
+/// Strict ISO timestamp with an explicit offset. Leap seconds are permitted.
+pub fn valid_draft_timestamp(t: str) -> bool {
+    if t.len < 20 || t.byte(4) != '-' || t.byte(7) != '-' || t.byte(10) != 'T' || t.byte(13) != ':' || t.byte(16) != ':' { return false }
+    let y = draft_digits(t, 0, 4)
+    let m = draft_digits(t, 5, 2)
+    let d = draft_digits(t, 8, 2)
+    if y > 9999 || m == 0 || m > 12 || d == 0 { return false }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    let feb = if leap { 29u64 } else { 28u64 }
+    let days: Vec<u64> = [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if d > days[m - 1u64] || draft_digits(t, 11, 2) > 23 || draft_digits(t, 14, 2) > 59 ||
+        draft_digits(t, 17, 2) > 60 { return false }
+    let i = 19u64
+    if t.byte(i) == '.' {
+        i += 1
+        while i < t.len && t.byte(i) >= '0' && t.byte(i) <= '9' { i += 1 }
+        if i == 20 { return false }
+    }
+    if i + 1u64 == t.len { return t.byte(i) == 'Z' }
+    i + 6u64 == t.len && (t.byte(i) == '-' || t.byte(i) == '+') && t.byte(i + 3u64) == ':' &&
+        draft_digits(t, i + 1u64, 2) <= 23 && draft_digits(t, i + 4u64, 2) <= 59
+}
+
+/// Propose an inert contract. Both provenance fields and time come from the host.
+pub fn create_draft(source: std.json.Value) -> std.json.Value fails { DraftError } {
+    if !portable_json(source) || !wire_shape(source, ["contract", "gap", "proposer", "createdAt"], []) {
+        fail DraftError.InvalidContract
+    }
+    if wire_text(source, "gap").trim() == "" { fail DraftError.EmptyGap }
+    if wire_text(source, "proposer").trim() == "" { fail DraftError.EmptyProposer }
+    if !valid_draft_timestamp(wire_text(source, "createdAt")) { fail DraftError.InvalidCreatedAt }
+    let .Some(contract) = (try normalize_contract(wire_value(source, "contract"))).ok() else {
+        fail DraftError.InvalidContract
+    }
+    let body = artifact_field(artifact_field(source, "contract", contract), "version", host_num(1))
+    try { artifact_seal("boundary.interaction-draft/v1", body, "draftDigest")? }
+        catch { _ => fail DraftError.InvalidContract }
+}
+
+pub fn verify_draft(draft: std.json.Value) fails { DraftError } {
+    if !portable_json(draft) || wire_value(draft, "version").as_f64() != .Some(1.0) { fail DraftError.InvalidContract }
+    let expected = create_draft(wire_without(wire_without(draft, "draftDigest"), "version"))?
+    if !json_equal(draft, expected) { fail DraftError.DigestMismatch }
+}

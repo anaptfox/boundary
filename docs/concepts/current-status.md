@@ -1,11 +1,11 @@
 ---
 title: "Availability and support"
-description: "Current package and implementation status across TypeScript, Rust and Blood."
+description: "Current package and implementation status across TypeScript, Blood and Rust."
 ---
 
 # Availability and support
 
-Use TypeScript, Rust or Blood from a checkout. The packages are unpublished.
+Use TypeScript, Blood or Rust from a checkout. The packages are unpublished.
 [Choose an example](../../README.md#try-it) to run each language independently.
 
 ## TypeScript
@@ -112,16 +112,17 @@ durable recovery or a complete native application. See
 ## Blood (experimental)
 
 The [native Blood library](../guides/blood.md) runs in process without Node
-or Rust. It supports direct calls and proposals for a single action, narrower
-child bindings, per-call admission and revocation, normalized contract and
-program identities, and Handoff identity checks. Use it as a workspace
-dependency with Blood 0.0.19. The experimental label reflects the
-[early stage of the Blood toolchain](https://github.com/anomalyco/blood/blob/v0.0.19/README.md).
+or Rust. Use Blood 0.0.19 for service derivation, schema checks, multi-operation
+bindings, checked Handoff and Control transitions. The [native host example](../../examples/snippets/blood/host.blood)
+builds its own manifest and selects handlers for direct calls and proposals.
+The [typed extension](../guides/blood.md#typed-authoring-on-blood-0028)
+uses Blood 0.0.28. Native tests also exercise scoped grants, MCP over stdio,
+HTTP, Unix Bus discovery and Wasm component admission.
 
-The generated callers and pricing host use TypeScript for manifest validation
-and setup. The library leaves schema validation and the choice of handler to
-the host. See [coverage and limits](../guides/blood.md#limits) before choosing
-a transport or relying on compatibility checks.
+See [coverage and limits](../guides/blood.md#limits) for the supported
+schema and authoring profiles, host responsibilities and tested adapters.
+Support is experimental while the [Blood toolchain](https://github.com/anomalyco/blood/blob/v0.0.19/README.md)
+is in early development.
 
 ## Rust
 

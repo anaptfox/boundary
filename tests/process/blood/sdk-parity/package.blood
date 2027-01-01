@@ -1,0 +1,6 @@
+Package {
+    name: "sdk-parity",
+    entry: "sdk_parity.main",
+    caps: [.Stdio],
+    deps: [Dep { name: "boundary-typed", source: .Path { path: "../blood-typed" } }],
+}

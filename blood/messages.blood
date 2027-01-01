@@ -1,0 +1,100 @@
+namespace boundary
+
+pub struct CheckedInvocation {
+    priv request: Invocation,
+    priv metadata: Option<std.json.Value>,
+}
+
+pub fn CheckedInvocation.input(v: CheckedInvocation) -> str { v.request.input.clone() }
+pub fn CheckedInvocation.request_meta(v: CheckedInvocation) -> Option<std.json.Value> { v.metadata.clone() }
+pub fn CheckedInvocation.sent(v: CheckedInvocation) -> Invocation { v.request.clone() }
+pub fn CheckedInvocation.interaction_id(v: CheckedInvocation) -> str { v.request.interaction_id.clone() }
+pub fn CheckedInvocation.mode(v: CheckedInvocation) -> str { v.request.mode.clone() }
+
+fn mode_for(manifest: CheckedManifest, req: Invocation) -> u64 fails { ProtocolError } {
+    if req.binding_digest != wire_text(manifest.source, "bindingDigest") { fail ProtocolError.StaleBinding }
+    if req.installation_id != wire_text(manifest.source, "installationId") { fail ProtocolError.StaleInstallation }
+    let i = mode_index(manifest, req.interaction_id, req.mode)?
+    if req.expected_contract_digest != manifest.modes[i].pins.expected_contract_digest ||
+       req.actual_contract_digest != manifest.modes[i].pins.actual_contract_digest { fail ProtocolError.StaleContract }
+    if req.realization_id != manifest.modes[i].pins.realization_id { fail ProtocolError.StaleRealization }
+    if !matches_invocation(manifest.modes[i].pins, req) { fail ProtocolError.InvalidInvocation }
+    i
+}
+
+fn accepts_both(entry: CheckedMode, key: str, v: std.json.Value) -> bool {
+    accepts_value(wire_value(entry.expected, key), v) && accepts_value(wire_value(entry.actual, key), v)
+}
+
+fn accepts_input(entry: CheckedMode, value: std.json.Value) -> bool {
+    (!entry.zero || value.is_null()) && accepts_both(entry, "inputSchema", value)
+}
+
+pub fn checked_invocation(manifest: CheckedManifest, text: str) -> CheckedInvocation fails { ProtocolError } {
+    let v = checked_payload(text, default_limits())?
+    if wire_value(v, "version").as_u64() != .Some(1) { fail ProtocolError.UnsupportedVersion }
+    let request = try { std.json.decode<Invocation>(wire_without(v, "requestMeta").encode())? }
+        catch { _ => fail ProtocolError.InvalidInvocation }
+    if !valid_digest(request.binding_digest) || !valid_digest(request.expected_contract_digest) ||
+       !valid_digest(request.actual_contract_digest) || !valid_opaque_id(request.installation_id) ||
+       !valid_opaque_id(request.realization_id) || !valid_interaction_id(request.interaction_id) ||
+       (request.mode != "direct" && request.mode != "request") { fail ProtocolError.InvalidInvocation }
+    let meta: Option<std.json.Value> = .None
+    if wire_has(v, "requestMeta") {
+        let m = wire_value(v, "requestMeta")
+        if request.mode != "request" || !valid_request_meta(m) { fail ProtocolError.InvalidInvocation }
+        meta = .Some(move m)
+    }
+    let i = mode_for(manifest, request)?
+    if !accepts_input(manifest.modes[i], wire_value(v, "input")) { fail ProtocolError.InvalidInput }
+    CheckedInvocation { request: move request, metadata: move meta }
+}
+
+pub fn request_with_meta(pins: Pins, input: std.json.Value, meta: std.json.Value) -> str fails { ProtocolError } {
+    if pins.mode != "request" || !valid_request_meta(meta) { fail ProtocolError.InvalidInvocation }
+    let req = try { invocation(pins, input)? } catch { _ => fail ProtocolError.InvalidInvocation }
+    let body = checked_payload(std.json.encode(req), default_limits())?
+    let .Object { keys, values } = body else { fail ProtocolError.InvalidInvocation }
+    let obj = std.json.object()
+    for i in 0u64..keys.len() { obj.push(keys[i], values[i].clone()) }
+    obj.push("requestMeta", meta)
+    checked_payload(obj.finish().encode(), default_limits())?.encode()
+}
+
+fn checked_result(entry: CheckedMode, result: std.json.Value, certainty: str) -> bool {
+    let direct = entry.pins.mode == "direct"
+    match wire_text(result, "kind") {
+        "returned" => direct && certainty == "completed" && wire_shape(result, ["kind", "value"], []) &&
+            accepts_both(entry, "outputSchema", wire_value(result, "value")),
+        "declared-error" => direct && certainty == "completed" && wire_shape(result, ["kind", "code", "details"], []) &&
+            handoff_nonblank(wire_text(result, "code")) && accepts_both(entry, "errorSchema", wire_without(result, "kind")),
+        "proposed" => !direct && certainty == "not-started" && wire_shape(result, ["kind", "proposal"], []) &&
+            accepts_value(entry.preview, wire_value(result, "proposal")),
+        "denied" => wire_shape(result, ["kind", "code"], []) && legal_denial(certainty, wire_text(result, "code")),
+        "fault" => {
+            let cause = wire_text(result, "cause")
+            if !wire_shape(result, ["kind", "cause"], ["issues"]) || !legal_fault(entry.pins.mode, cause, certainty) { return false }
+            if !wire_has(result, "issues") { return true }
+            let issues = try { std.json.decode<Vec<Issue>>(wire_value(result, "issues").encode())? } catch { std.json.Bad { .. } => { return false } }
+            legal_issues(cause, .Some(move issues))
+        },
+        _ => false,
+    }
+}
+
+/// After dispatch a failed check leaves the effect unknown. Never authorize retry
+/// from a parse failure, an uncorrelated reply or an invalid realization value.
+pub fn checked_response(manifest: CheckedManifest, sent: Invocation, text: str) -> Reply<std.json.Value> fails { ProtocolError } {
+    let i = mode_for(manifest, sent)?
+    let v = checked_payload(text, default_limits())?
+    let result = try { std.json.decode<Reply<std.json.Value>>(v.encode())? } catch { _ => fail ProtocolError.InvalidOutcome }
+    if !correlates(sent, result) || !checked_result(manifest.modes[i], result.result, result.certainty) {
+        fail ProtocolError.InvalidOutcome
+    }
+    let input = checked_payload(sent.input, default_limits())?
+    if !accepts_input(manifest.modes[i], input) &&
+       !(wire_text(result.result, "kind") == "fault" && wire_text(result.result, "cause") == "invalid-input") {
+        fail ProtocolError.InvalidInput
+    }
+    result
+}

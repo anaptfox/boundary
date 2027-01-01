@@ -1,0 +1,75 @@
+namespace deploy
+
+struct Release { version: str }
+
+@derive(boundary.Boundary)
+service ReleaseOps {
+    fn live() -> str
+    fn promote(version: Release) -> Release
+}
+
+priv fn release_program() -> boundary.Program fails { boundary.IdentityError } {
+    boundary.compile_service(ReleaseOps.boundary(), [
+        boundary.OperationEffects { name: "live", id: "app.live", reads: ["production"], changes: [] },
+        boundary.OperationEffects { name: "promote", id: "app.promote", reads: ["previews"], changes: ["production"] },
+    ])?
+}
+
+struct Session { owner: bool, writes: std.cell.Cell<u64> }
+
+priv fn admit(pins: boundary.Pins, _input: std.json.Value, actor: Session) -> bool {
+    pins.interaction_id == "app.live" || pins.mode == "request" || actor.owner
+}
+
+priv fn live(_input: std.json.Value, actor: Session) -> boundary.Execution {
+    let version = if actor.writes.get() == 0 { "v1" } else { "v2" }
+    .Value { value: .Str { value: version } }
+}
+
+priv fn execute(input: std.json.Value, actor: Session) -> boundary.Execution {
+    actor.writes.set(actor.writes.get() + 1u64)
+    .Value { value: input.clone() }
+}
+
+priv fn propose(input: std.json.Value, _actor: Session) -> boundary.Execution {
+    .Value { value: input.clone() }
+}
+
+priv fn release_handlers() -> Vec<boundary.Realization<Session>> fails { std.json.Bad } {
+    let preview = std.json.Value.parse(r#"{"type":"object","properties":{"version":{"type":"string"}},"required":["version"],"additionalProperties":false}"#)?
+    [
+        boundary.Realization<Session> { id: "app.live", mode: .Direct, realization_id: "live:1", run: live },
+        boundary.Realization<Session> { id: "app.promote", mode: .Direct, realization_id: "promote:1", run: execute },
+        boundary.Realization<Session> {
+            id: "app.promote", mode: .Request, realization_id: "preview:1", run: propose, preview_schema: preview,
+        },
+    ]
+}
+
+priv fn release_projection(p: boundary.Program) -> boundary.Projection fails { boundary.IdentityError } {
+    boundary.project_interactions(p, [
+        boundary.Selection { alias: "live", id: "app.live", modes: .Direct },
+        boundary.Selection { alias: "promote", id: "app.promote", modes: .Both },
+    ])?
+}
+
+test "derive multiple operations, keep authority in the installation, and invoke by alias" {
+    let p = release_program()?
+    let handlers = release_handlers()?
+    let installation = boundary.install_interactions<Session>(p, "deploy:local", handlers)?
+    defer installation.close()
+    let projection = release_projection(p)?
+    let b = boundary.bind_projection<Session>(projection, installation, admit)?
+    defer b.close()
+    let actor = Session { owner: false, writes: std.cell.Cell.new<u64>(0u64) }
+    let input = std.json.Value.parse(r#"{"version":"v2"}"#)?
+    assert b.call("live", .Null, actor) is .Returned(v) && v.as_str() == .Some("v1")
+    assert b.call("promote", input, actor) is .Denied
+    assert b.request("promote", input, actor) is .Proposed(v) && v == input
+    assert actor.writes.get() == 0
+    actor.owner = true
+    assert b.call("promote", .Null, actor) is .Fault { cause, .. } && cause == "invalid-input"
+    assert b.call("promote", input, actor) is .Returned(v) && v == input
+    assert b.call("live", .Null, actor) is .Returned(v) && v.as_str() == .Some("v2")
+    assert actor.writes.get() == 1
+}

@@ -29,9 +29,13 @@ names and run the same tier:
 
 For [Blood](./blood.md), `just blood-check` checks, lints and tests the
 native workspace with Blood 0.0.19 alone. `just test-blood` adds both deploy
-examples, the Todo caller against TypeScript and Rust, and the pricing host.
+examples, the three-language caller and host matrix, native loopback HTTP,
+Unix Bus, MCP stdio, persistent grants, Control recovery and evidence.
 It runs at L5. The separate `just test-blood-conformance` needs the pinned
-Blood source for the regex and verification packages. L1 checks the guide's
+Blood source for the regex and verification packages. Run `just blood-ci`
+to include these checks, real Wasm components, an import-free Wasm guest
+and the packed typed consumer. The latter uses Blood 0.0.28 through
+`BLOOD_TYPED_BIN` or its default toolchain directory. L1 checks the guide's
 Blood snippet against the executable example and typechecks the TypeScript
 drivers. L2 checks the generated caller for drift. Neither requires Blood.
 

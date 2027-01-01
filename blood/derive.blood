@@ -1,0 +1,237 @@
+namespace boundary
+
+// Blood 0.0.19 (2d107f1), pkg/http/derive_api_tests.blood:6-21,262-288 and
+// pkg/http/app/derive_api.blood:1603-1610,2926-2945 exercise reflected
+// multi-operation services and generated methods. Derivation emits data only.
+@deriver(derive_boundary, outputs: ["fn {T}.boundary"])
+pub trait Boundary {}
+
+// Blood 0.0.19 std/meta/builder.blood:414-426 handles both concrete and
+// instantiated Vec nodes. Bound 64-bit values to exact portable integers.
+priv fn numeric_schema(kind: std.meta.Scalar) -> str {
+    match kind {
+        .U8 => r#"{"type":"integer","minimum":0,"maximum":255}"#,
+        .U16 => r#"{"type":"integer","minimum":0,"maximum":65535}"#,
+        .U32 => r#"{"type":"integer","minimum":0,"maximum":4294967295}"#,
+        .U64 => r#"{"type":"integer","minimum":0,"maximum":9007199254740991}"#,
+        .I8 => r#"{"type":"integer","minimum":-128,"maximum":127}"#,
+        .I16 => r#"{"type":"integer","minimum":-32768,"maximum":32767}"#,
+        .I32 => r#"{"type":"integer","minimum":-2147483648,"maximum":2147483647}"#,
+        .I64 => r#"{"type":"integer","minimum":-9007199254740991,"maximum":9007199254740991}"#,
+        .F64 => r#"{"type":"number"}"#,
+        _ => "",
+    }
+}
+
+priv fn reflected_record(s: std.meta.Schema, fields: Vec<std.meta.Field>, depth: u64) -> str {
+    let properties = Vec.new<str>()
+    let required = Vec.new<str>()
+    for field in fields {
+        if field.private || field.refined is .Some(_) || !(field.default is .Required) { return "" }
+        let child = reflected_schema(s, field.ty, depth + 1u64)
+        if child == "" { return "" }
+        let key = "\"${field.name}\""
+        properties.push("${key}:${child}")
+        required.push(key)
+    }
+    let props = std.text.join(properties, ",")
+    let names = std.text.join(required, ",")
+    "{\"type\":\"object\",\"properties\":{${props}},\"required\":[${names}],\"additionalProperties\":false}"
+}
+
+priv fn reflected_schema(s: std.meta.Schema, ty: std.meta.Ty, depth: u64) -> str {
+    if depth > 12 { return "" }
+    match s.types[ty.id] {
+        .Str => r#"{"type":"string"}"#,
+        .Bool => r#"{"type":"boolean"}"#,
+        .Scalar { kind } => numeric_schema(kind),
+        .View { elem } => reflected_schema(s, elem, depth + 1u64),
+        .Array { elem, len } => {
+            let items = reflected_schema(s, elem, depth + 1u64)
+            if items == "" { return "" }
+            "{\"type\":\"array\",\"items\":${items},\"minItems\":${len},\"maxItems\":${len}}"
+        },
+        .Named { def, args } => {
+            if std.meta.instance_item(s, ty, "std.Vec") is .Some(elem) {
+                let items = reflected_schema(s, elem, depth + 1u64)
+                if items == "" { return "" }
+                return "{\"type\":\"array\",\"items\":${items}}"
+            }
+            let info = std.meta.def_info(s, def)
+            let .Struct { fields, linear } = info.shape else { return "" }
+            if linear || args.len() != 0 || info.generic_path != "" { return "" }
+            reflected_record(s, fields, depth)
+        },
+        _ => "",
+    }
+}
+
+// pkg/http/derive_api_tests.blood:452-490 exercises services with multiple
+// failures. Public error codes are explicit, independent of native type names.
+priv fn reflected_failures(s: std.meta.Schema, failures: Vec<std.meta.Def>) -> str {
+    let rows = Vec.new<str>()
+    for failure in failures {
+        let info = std.meta.def_info(s, failure)
+        if info.generic_path != "" { return "" }
+        match info.shape {
+            .Struct { fields, linear } => {
+                let details = reflected_record(s, fields, 0)
+                if linear || details == "" { return "" }
+                rows.push("{\"name\":\"${info.name}\",\"details\":${details}}")
+            },
+            .Enum { variants, linear } => {
+                if linear || variants.len() == 0 { return "" }
+                for variant in variants {
+                    if variant.private || variant.positional { return "" }
+                    let details = reflected_record(s, variant.fields, 0)
+                    if details == "" { return "" }
+                    rows.push("{\"name\":\"${info.name}.${variant.name}\",\"details\":${details}}")
+                }
+            },
+            _ => { return "" },
+        }
+    }
+    let body = std.text.join(rows, ",")
+    "[${body}]"
+}
+
+@budget(max_steps: 2000000)
+pub fn derive_boundary(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, mounts, .. } = shape else {
+        return .Refuse { field: "", reason: "Boundary expects a service" }
+    }
+    if ops.len() == 0 || mounts.len() != 0 {
+        return .Refuse { field: "", reason: "Boundary requires operations without mounts" }
+    }
+    let rows = Vec.new<str>()
+    for op in ops {
+        let sig = op.sig
+        if sig.name == "boundary" || sig.params.len() > 1 {
+            return .Refuse { field: sig.name.clone(), reason: "Expected zero or one input and a name other than boundary" }
+        }
+        if sig.params.len() == 1 && (sig.params[0].refined is .Some(_) || sig.params[0].convention is .Inout) {
+            return .Refuse { field: sig.name.clone(), reason: "Boundary requires an unrefined input without inout" }
+        }
+        let input = if sig.params.len() == 0 { r#"{"type":"null"}"# } else { reflected_schema(s, sig.params[0].ty, 0) }
+        let output = reflected_schema(s, sig.return_type, 0)
+        if input == "" || output == "" {
+            return .Refuse { field: sig.name.clone(), reason: "Unsupported Boundary wire type, field modifier or nesting depth" }
+        }
+        let failures = reflected_failures(s, sig.fails)
+        if failures == "" {
+            return .Refuse { field: sig.name.clone(), reason: "Boundary failures require named records or enum variants with named details" }
+        }
+        let suffix = if sig.fails.len() == 0 { "" } else { ",\"failures\":${failures}" }
+        rows.push("{\"name\":\"${sig.name}\",\"arity\":${sig.params.len()},\"input\":${input},\"output\":${output}${suffix}}")
+    }
+    let body_text = std.text.join(rows, ",")
+    let b = std.meta.builder(s)
+    let return_type = std.meta.push_ty(mut b, std.meta.TyNode.Str)
+    let body = std.meta.str_lit(mut b, "[${body_text}]")
+    let method = std.meta.Item.Fn {
+        name: "${name}.boundary", params: [], return_type, needs: [], overflow: .Default, body,
+    }
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items: [method] }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReflectedFailure { name: str, details: std.json.Value }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReflectedOperation {
+    name: str, arity: u64, input: std.json.Value, output: std.json.Value,
+    @std.Json(default: true) failures: Vec<ReflectedFailure>,
+}
+
+/// Use the reflected struct name or Enum.Variant as the local failure name.
+pub struct FailureCode { pub name: str, pub code: str }
+
+/// The host assigns durable IDs and normalized resource footprints explicitly.
+pub struct OperationEffects {
+    pub name: str,
+    pub id: str,
+    pub reads: Vec<str>,
+    pub changes: Vec<str>,
+    pub errors: Vec<FailureCode> = [],
+}
+
+priv fn resources(names: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for name in names { items.push(host_str(name)) }
+    .List { items }
+}
+
+pub fn compile_service(descriptor: str, effects: Vec<OperationEffects>) -> Program fails { IdentityError } {
+    let ops = try { std.json.decode<Vec<ReflectedOperation>>(descriptor)? } catch { _ => fail IdentityError.InvalidContract }
+    if ops.len() == 0 || ops.len() != effects.len() { fail IdentityError.InvalidContract }
+    let definitions = Vec.new<Definition>()
+    for op in ops {
+        let found = false
+        for effect in effects {
+            if op.name != effect.name { continue }
+            if found { fail IdentityError.DuplicateInteraction }
+            found = true
+            let o = std.json.object()
+            o.push("version", host_num(1))
+            o.push("id", host_str(effect.id))
+            o.push("inputSchema", op.input)
+            o.push("outputSchema", op.output)
+            if op.failures.len() != 0 || effect.errors.len() != 0 {
+                o.push("errorSchema", failure_schema(op.failures, effect.errors)?)
+            }
+            o.push("reads", resources(effect.reads))
+            o.push("changes", resources(effect.changes))
+            definitions.push(Definition { contract: o.finish(), arity: op.arity })
+        }
+        if !found { fail IdentityError.InvalidContract }
+    }
+    compile_interactions(definitions)?
+}
+
+// packages/core/host/definitions.ts:99-130,285-303 pins ASCII codes, sorted
+// alternatives and closed {code, details} envelopes, including the single case.
+priv fn valid_failure_code(code: str) -> bool {
+    if code.len == 0 || code.len > 64 { return false }
+    for i in 0u64..code.len {
+        let c = code.byte(i)
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { continue }
+        if i == 0 || (c != '_' && c != '-' && (c < '0' || c > '9')) { return false }
+    }
+    true
+}
+
+priv fn failure_schema(failures: Vec<ReflectedFailure>, codes: Vec<FailureCode>)
+    -> std.json.Value fails { IdentityError } {
+    if failures.len() != codes.len() || codes.len() == 0 { fail IdentityError.InvalidContract }
+    let sorted = codes.clone()
+    sorted.sort_by_key(|item: FailureCode| -> str { item.code.clone() })
+    let names = Vec.new<str>()
+    let variants = std.buf.new<std.json.Value>()
+    for i in 0u64..sorted.len() {
+        let entry = sorted[i]
+        if !valid_failure_code(entry.code) || names.contains(entry.name) ||
+           (i != 0 && sorted[i - 1u64].code == entry.code) { fail IdentityError.InvalidContract }
+        names.push(entry.name.clone())
+        let details = for f in failures {
+            if f.name == entry.name { break f.details.clone() }
+        } else { fail IdentityError.InvalidContract }
+        let code = std.json.object()
+        code.push("const", host_str(entry.code))
+        let props = std.json.object()
+        props.push("code", code.finish())
+        props.push("details", details)
+        let row = std.json.object()
+        row.push("type", host_str("object"))
+        row.push("properties", props.finish())
+        row.push("required", resources(["code", "details"]))
+        row.push("additionalProperties", .Bool { value: false })
+        variants.push(row.finish())
+    }
+    if variants.len() == 1 { return variants[0].clone() }
+    let result = std.json.object()
+    result.push("oneOf", .List { items: variants })
+    result.finish()
+}

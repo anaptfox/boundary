@@ -1,0 +1,24 @@
+namespace boundary
+
+/// Give an admission hook or supervisor a revocation handle without sharing any
+/// handler or the right to install another implementation.
+pub linear struct Revoker {
+    priv flag: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+pub fn Installation.controller<C>(i: Installation<C>) -> Revoker {
+    Revoker { flag: i.revoked.share() }
+}
+
+pub fn HostBinding.controller<C>(b: HostBinding<C>) -> Revoker {
+    Revoker { flag: b.rules[b.rules.len() - 1u64].revoked.share() }
+}
+
+pub fn Revoker.revoke(r: Revoker) -> bool {
+    !r.flag.with(|flag: std.sync.Atomic<bool>| -> bool { flag.swap(true, .AcqRel) })
+}
+
+pub fn Revoker.close(move r: Revoker) {
+    let Revoker { flag } = move r
+    std.sync.Shared.release_atomic<bool>(move flag)
+}

@@ -1,0 +1,41 @@
+namespace boundary
+
+@derive(Boundary)
+priv service Clock {
+    fn day() -> u8
+}
+
+priv fn day_result(_input: std.json.Value, _enabled: bool) -> Execution {
+    .Value { value: host_num(7) }
+}
+
+priv fn enabled(_pins: Pins, _input: std.json.Value, allowed: bool) -> bool { allowed }
+
+test "zero-input typed handles pin direct and request modes and refuse codec mismatch" {
+    let program = compile_service(Clock.boundary(), [
+        OperationEffects { name: "day", id: "clock.day", reads: ["calendar"], changes: [] },
+    ])?
+    let projection = project_interactions(program, [Selection { alias: "day", id: "clock.day", modes: .Both }])?
+    let digest = program.interaction_digest("clock.day")?
+    let control = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    let handlers: Vec<Realization<bool>> = [
+        Realization<bool> { id: "clock.day", mode: .Direct, realization_id: "today", run: day_result },
+        Realization<bool> { id: "clock.day", mode: .Request, realization_id: "reservation", run: day_result,
+            preview_schema: std.json.Value.parse(r#"{"type":"integer"}"#)?, control_digest: control.clone() },
+    ]
+    let i = install_interactions<bool>(program, "clock:1", handlers)?
+    defer i.close()
+    let b = bind_projection<bool>(projection, i, enabled)?
+    defer b.close()
+    let day = typed_direct_zero<u8, bool>(b, "day", digest)?
+    assert day.invoke_zero(b, true) is .Returned(n) && n == 7
+    assert day.invoke_zero(b, false) is .Denied
+    assert day.invoke(b, .Null, true) is .Fault { cause, .. } && cause == "invalid-invocation"
+    let request = typed_request_zero<u8, bool>(b, "day", digest, control)?
+    assert request.invoke_zero(b, true) is .Proposed(n) && n == 7
+    assert request.pins().realization_id == "reservation"
+    let wrong = typed_direct_zero<str, bool>(b, "day", digest)?
+    assert wrong.invoke_zero(b, true).certainty() == "unknown"
+    assert try { let _ = typed_direct<str, u8, bool>(b, "day", digest)?; false }
+        catch { e => e == ProtocolError.InvalidInput }
+}

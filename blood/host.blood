@@ -1,0 +1,167 @@
+namespace boundary
+
+pub struct SelectionIssue {
+    pub alias: str,
+    pub id: str,
+    pub mode: Option<Mode>,
+    pub reason: str,
+}
+
+/// A refusal carries the complete attempted projection and no live handlers.
+pub struct Unrealized {
+    pub projection: Projection,
+    pub installation_id: str,
+    pub revoked: bool,
+    pub issues: Vec<SelectionIssue>,
+}
+
+linear struct HostRule<C> {
+    allow: fn(Pins, std.json.Value, C) -> bool,
+    binding_digest: str,
+    revoked: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+pub linear struct HostBinding<C> {
+    priv installation: Installation<C>,
+    priv projection: Projection,
+    priv rules: Vec<HostRule<C>>,
+    priv manifest: std.json.Value,
+    priv observer: Option<fn(std.json.Value, C)> = .None,
+}
+
+pub fn HostBinding.manifest<C>(b: HostBinding<C>) -> std.json.Value { b.manifest.clone() }
+
+pub fn HostBinding.close<C>(move b: HostBinding<C>) {
+    let HostBinding { rules, installation, .. } = move b
+    installation.close()
+    for r in move rules {
+        let HostRule { revoked, .. } = move r
+        std.sync.Shared.release_atomic<bool>(move revoked)
+    }
+}
+
+pub fn HostBinding.revoked<C>(b: HostBinding<C>) -> bool {
+    if b.installation.revoked() { return true }
+    for r in b.rules {
+        if r.revoked.with(|flag: std.sync.Atomic<bool>| -> bool { flag.load(.Acquire) }) { return true }
+    }
+    false
+}
+
+pub fn HostBinding.revoke<C>(b: HostBinding<C>) -> bool {
+    let last = b.rules.len() - 1u64
+    !b.rules[last].revoked.with(|flag: std.sync.Atomic<bool>| -> bool { flag.swap(true, .AcqRel) })
+}
+
+fn Installation.lookup<C>(i: Installation<C>, id: str, mode: Mode) -> Option<Realization<C>> {
+    for h in i.handlers {
+        if id == h.id && h.mode == mode { return .Some(h.snapshot()) }
+    }
+    .None
+}
+
+priv fn issue(s: Selected, reason: str, mode: Option<Mode>) -> SelectionIssue {
+    SelectionIssue { alias: s.alias.clone(), id: s.op.id.clone(), mode, reason: reason.clone() }
+}
+
+priv fn restriction_issues(parent: Projection, s: Selected, mut issues: Vec<SelectionIssue>) {
+    for prev in parent.selected {
+        if prev.op.id != s.op.id { continue }
+        if prev.op.digest != s.op.digest { issues.push(issue(s, "contract-not-selected", .None)) }
+        if prev.op.arity != s.op.arity { issues.push(issue(s, "arity-not-selected", .None)) }
+        for mode in [Mode.Direct, Mode.Request] {
+            if s.modes.includes(mode) && !prev.modes.includes(mode) {
+                issues.push(issue(s, "mode-not-selected", .Some(mode)))
+            }
+        }
+        return
+    }
+    issues.push(issue(s, "interaction-not-selected", .None))
+}
+
+priv fn realization_issues<C>(i: Installation<C>, s: Selected, mut issues: Vec<SelectionIssue>) {
+    let .Some(op) = i.program.find_operation(s.op.id) else {
+        issues.push(issue(s, "missing-interaction", .None))
+        return
+    }
+    if op.digest != s.op.digest && !compatible_contract(s.op.contract, op.contract) {
+        issues.push(issue(s, "incompatible-contract", .None))
+        return
+    }
+    if op.arity != s.op.arity {
+        issues.push(issue(s, "incompatible-arity", .None))
+        return
+    }
+    for mode in [Mode.Direct, Mode.Request] {
+        if s.modes.includes(mode) && i.lookup(s.op.id, mode) is .None {
+            issues.push(issue(s, "missing-${mode.label()}", .Some(mode)))
+        }
+    }
+}
+
+priv fn prepare_binding<C>(p: Projection, i: Installation<C>, parent: Option<Projection>, revoked: bool,
+    admit: fn(Pins, std.json.Value, C) -> bool) -> HostBinding<C> fails { Unrealized, IdentityError } {
+    let issues = Vec.new<SelectionIssue>()
+    let installation_revoked = i.revoked()
+    let stopped = revoked || installation_revoked
+    for s in p.selected {
+        if installation_revoked { issues.push(issue(s, "installation-revoked", .None)) }
+        else if revoked { issues.push(issue(s, "binding-revoked", .None)) }
+        if parent is .Some(previous) { restriction_issues(previous, s, mut issues) }
+        else if !stopped { realization_issues<C>(i, s, mut issues) }
+    }
+    if stopped || issues.len() != 0 {
+        fail Unrealized { projection: p.clone(), installation_id: i.id.clone(), revoked: stopped, issues }
+    }
+    let body = binding_body<C>(p, i)?
+    let digest = artifact_digest("boundary.projection-binding/v1", body.clone().finish())?
+    body.push("bindingDigest", host_str(digest))
+    let rules = Vec.new<HostRule<C>>()
+    rules.push(HostRule<C> {
+        allow: admit, binding_digest: digest, revoked: std.sync.Shared.new_atomic<bool>(false),
+    })
+    let snapshot = Installation<C> {
+        id: i.id.clone(), program: i.program.clone(), handlers: i.handlers.clone(),
+        digest: i.digest.clone(), revoked: i.revoked.share(),
+    }
+    HostBinding<C> { installation: snapshot, projection: p.clone(), rules, manifest: body.finish() }
+}
+
+pub fn bind_projection<C>(p: Projection, i: Installation<C>, admit: fn(Pins, std.json.Value, C) -> bool)
+    -> HostBinding<C> fails { Unrealized, IdentityError } {
+    prepare_binding<C>(p, i, .None, false, admit)?
+}
+
+pub fn HostBinding.restrict<C>(b: HostBinding<C>, p: Projection, admit: fn(Pins, std.json.Value, C) -> bool)
+    -> HostBinding<C> fails { Unrealized, IdentityError } {
+    let child = prepare_binding<C>(p, b.installation, .Some(b.projection.clone()), b.revoked(), admit)?
+    let HostBinding { installation, projection, rules: local, manifest, .. } = move child
+    let rules = Vec.new<HostRule<C>>()
+    for r in b.rules {
+        rules.push(HostRule<C> {
+            allow: r.allow, binding_digest: r.binding_digest.clone(),
+            revoked: r.revoked.share(),
+        })
+    }
+    for r in move local { rules.push(move r) }
+    HostBinding<C> { installation, projection, rules, manifest, observer: b.observer.clone() }
+}
+
+/// A host with fresh installation authority can replace a root. Failed
+/// preparation leaves the previous root and every descendant untouched.
+pub fn rebind_projection<C>(previous: HostBinding<C>, next: Installation<C>, admit: fn(Pins, std.json.Value, C) -> bool)
+    -> HostBinding<C> fails { Unrealized, IdentityError } {
+    let replacement = bind_projection<C>(previous.projection, next, admit)?
+    replacement.observer = previous.observer.clone()
+    let _ = previous.revoke()
+    move replacement
+}
+
+/// An observer receives the child binding identity exactly once per selected
+/// invocation. Context stays local. No inputs or result values enter the event.
+pub fn bind_observed<C>(p: Projection, i: Installation<C>, admit: fn(Pins, std.json.Value, C) -> bool,
+    publish: fn(std.json.Value, C)) -> HostBinding<C> fails { Unrealized, IdentityError } {
+    let binding = bind_projection<C>(p, i, admit)?
+    binding.observer = .Some(publish)
+    move binding
+}

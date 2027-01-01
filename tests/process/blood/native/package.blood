@@ -1,0 +1,6 @@
+Package {
+    name: "deploy",
+    entry: "deploy.main",
+    caps: [.Stdio, .Env],
+    deps: [Dep { name: "boundary", source: .Path { path: "../blood" } }],
+}

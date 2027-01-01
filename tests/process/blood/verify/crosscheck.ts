@@ -118,4 +118,4 @@ assert.deepEqual(witnesses, new Set([
 console.log("Blood explored", graph[0], "states and", graph[1], "edges and replayed", witnesses.size, "counterexamples");
 assert.equal(seen.size, 3 * 3 * 2 * 6);
 assert.deepEqual(outcomes, new Set(["returned", "proposed", "denied", "revoked", "unselected", "unrealized"]));
-console.log("Blood model matched the TypeScript host on", seen.size, "schedules");
+console.log("Blood model matched the native Blood and TypeScript hosts on", seen.size, "schedules");

@@ -1,0 +1,111 @@
+namespace proof
+
+const PIN: str = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+@derive(std.Json)
+struct Todo { id: u64, title: str, completed: bool }
+
+@derive(std.Json)
+struct Query { completed: Option<bool>, order: str, offset: u64, limit: Option<u64> }
+
+fn resolve(source: std.json.Value, kind: boundary.ReadKind, selector: std.json.Value) -> Option<std.json.Value> {
+    if kind == .Point { return boundary.observed_point(source, selector.as_str() ?? "") }
+    let .Some(rows) = (try std.json.decode<Vec<Todo>>(source.encode())).ok() else { return .None }
+    let .Some(q) = (try std.json.decode<Query>(selector.encode())).ok() else { return .None }
+    if q.order == "id-asc" { rows.sort_by_key(|row: Todo| -> u64 { row.id }) }
+    else if q.order != "stored" { return .None }
+    let page = Vec.new<Todo>()
+    let offset = q.offset
+    for row in move rows {
+        if q.completed is .Some(flag) && row.completed != flag { continue }
+        if offset > 0 { offset -= 1u64; continue }
+        if q.limit is .Some(limit) && page.len() >= limit { break }
+        page.push(move row)
+    }
+    (try boundary.parse_identity_json(std.json.encode(page))).ok()
+}
+
+@derive(std.Json)
+struct ReadReply { reason: str, reused: bool, output: std.json.Value }
+
+fn observed(command: std.json.Value, kind: boundary.ReadKind) -> str
+    fails { std.NotFound, boundary.ReadError } {
+    let cache = boundary.validated_reads()
+    let selector = command.get("selector")?
+    let id = boundary.ReadIdentity {
+        pins: boundary.Pins { version: 1, mode: "direct", binding_digest: PIN, installation_id: "test",
+            interaction_id: "doc.read", realization_id: "read", expected_contract_digest: PIN, actual_contract_digest: PIN },
+        installation_digest: PIN, input: selector.clone(), visibility: .Str("alice"),
+    }
+    let text: str = ""
+    for phase in ["source", "target"] {
+        let snapshot = boundary.ReadSnapshot { source: command.get(phase)?, resolve }
+        let result = cache.read(id, move snapshot, || -> bool { true },
+            |mut view: boundary.ReadView| -> Option<std.json.Value> { view.observe(kind, selector) },
+            |_output: std.json.Value| -> bool { true })?
+        text = std.json.encode(ReadReply { output: result.output.clone(), reason: result.reason.clone(), reused: result.reused })
+    }
+    text
+}
+
+@derive(std.Json)
+struct Chain { links: Vec<std.json.Value>, anchor: Option<boundary.ReceiptAnchor> }
+
+@derive(std.Json, Copy)
+struct Loss { observed: u64, dropped: u64, evicted: u64, overflowed: u64 }
+
+fn debt(loss: Loss) -> str {
+    let .Some(tap) = boundary.telemetry_tap(loss.observed, .Oldest) else { return "null" }
+    let .Some(report) = boundary.telemetry(PIN, "trusted", loss.observed - loss.evicted, 128) else { return "null" }
+    for i in 0u64..(loss.observed + loss.dropped) {
+        tap.push(boundary.TelemetryFact { interaction_id: "doc.read", session: "session-${i}", kind: "returned",
+            certainty: "completed", code: "" })
+    }
+    report.ingest(tap.drain(loss.observed))
+    std.json.encode(report.report(["doc.read", "doc.unused"]))
+}
+
+fn run(v: std.json.Value) -> str fails { std.json.Bad, std.NotFound, boundary.ReadError, boundary.ControlError } {
+    let value = v.get("value")?
+    match v.get("op")?.as_str() ?? "" {
+        "evidence" => std.json.encode(boundary.valid_execution_evidence(value)),
+        "publish" => {
+            let calls = 0u64
+            let status = boundary.publish_execution_evidence(value, |_v: std.json.Value| -> bool {
+                calls += 1u64
+                false
+            })
+            if status == .DeliveryFailed && calls == 1 { "true" }
+            else if status == .Invalid && calls == 0 { "false" }
+            else { "null" }
+        },
+        "receipt" => std.json.encode(boundary.receipt_digest(value)?),
+        "chain" => {
+            let chain = std.json.decode<Chain>(value.encode())?
+            std.json.encode(boundary.verify_receipt_chain(chain.links, chain.anchor))
+        },
+        "point" => observed(value, .Point)?,
+        "query" => observed(value, .Query)?,
+        "debt" => debt(std.json.decode<Loss>(value.encode())?),
+        "class" => std.json.encode(boundary.declared_effect_class(value.get("mode")?.as_str() ?? "",
+            std.json.decode<Vec<str>>(value.get("changes")?.encode())?)),
+        "consequential" => std.json.encode(boundary.consequential_fact(value)),
+        "observe" => std.json.encode(boundary.invocation_observation(value, .None)),
+        "key" => std.json.encode((try boundary.control_key(.Null, .None, value.as_str())).ok() is .Some(_)),
+        "proposal" => {
+            let proposal = std.json.decode<boundary.ControlProposal>(value.encode())?
+            let auth = boundary.ControlAuthority { actor: proposal.request.requested_by.clone(), active_root: true, allowed: true }
+            let row = boundary.propose_control(move proposal, auth, true)?
+            row.public_proposal()?.encode()
+        },
+        _ => "null",
+    }
+}
+
+// Blood v0.0.19 (2d107f1), std/sys_host_tests.blood:2144–2170.
+pub fn main() needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound, boundary.ReadError, boundary.ControlError } {
+    let bytes = std.sys.Stdio.read_all_bytes(65536u64)?
+    let v = boundary.parse_identity_json(std.bytes.to_str(bytes.view_of())?)?
+    std.sys.Stdio.write_out(run(v)?)?
+}

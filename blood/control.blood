@@ -1,0 +1,205 @@
+namespace boundary
+
+/// Host-side Control. Every mutation is tentative until the host atomically
+/// commits it against the prior revision. Never expose journal data as a reply.
+@derive(std.Eq, Copy)
+pub enum ControlError {
+    InvalidRecord, InvalidTarget, InvalidIdempotencyKey, InvalidRevocationKey,
+    InvalidPrecondition, PreconditionFailed, IdempotencyConflict, IdempotencyFenced,
+    Denied, Revoked, Expired, PreflightFailed, StaleLease, OutOfOrder,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+pub struct ControlTarget {
+    pub binding_digest: str,
+    pub projection_digest: str,
+    pub installation_id: str,
+    pub installation_digest: str,
+    pub expected_program_digest: str,
+    pub actual_program_digest: str,
+    pub program_digest: str,
+    pub control_digest: str,
+    pub interaction_id: str,
+    pub expected_contract_digest: str,
+    pub contract_digest: str,
+    pub request_realization_id: str,
+    pub execution_realization_id: str,
+    pub control_realization_digest: str,
+}
+
+priv fn ControlTarget.valid(t: ControlTarget) -> bool {
+    valid_opaque_id(t.installation_id) && valid_interaction_id(t.interaction_id) &&
+    valid_opaque_id(t.request_realization_id) && valid_opaque_id(t.execution_realization_id) &&
+    valid_digest(t.binding_digest) && valid_digest(t.projection_digest) &&
+    valid_digest(t.installation_digest) && valid_digest(t.expected_program_digest) &&
+    valid_digest(t.actual_program_digest) && valid_digest(t.program_digest) &&
+    valid_digest(t.control_digest) && valid_digest(t.expected_contract_digest) &&
+    valid_digest(t.contract_digest) && valid_digest(t.control_realization_digest)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ControlSubject { pub kind: str, pub id: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ControlEffect {
+    pub kind: str, pub action: str, pub resource: str,
+    pub description: Option<str> = .None,
+    pub details: Option<std.json.Value> = .None,
+}
+
+priv fn ControlEffect.public_value(e: ControlEffect) -> std.json.Value fails { ControlError } {
+    let o = std.json.object()
+    o.push("kind", .Str(e.kind.clone()))
+    o.push("action", .Str(e.action.clone()))
+    o.push("resource", .Str(e.resource.clone()))
+    if e.description is .Some(text) { o.push("description", .Str(text.clone())) }
+    if e.details is .Some(v) {
+        if !v.is_object() { fail ControlError.InvalidRecord }
+        o.push("details", v)
+    }
+    o.finish()
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+pub struct ControlPlan {
+    pub subject: ControlSubject,
+    pub baseline_summary: str,
+    pub effects: Vec<ControlEffect>,
+    pub preview: std.json.Value,
+    pub state: std.json.Value,
+    pub baseline: std.json.Value,
+}
+
+/// Construct only after request-mode admission. The host derives revocation_key
+/// from trusted context and resolves any contract path via control_key().
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+pub struct ControlRequest {
+    pub target: ControlTarget,
+    pub requested_by: str,
+    pub input: std.json.Value,
+    pub idempotency_key: Option<str>,
+    pub revocation_key: Option<str>,
+    pub preconditions: Option<std.json.Value>,
+}
+
+priv fn control_token(key: str) -> bool {
+    if key.len == 0 || key.len > 256 { return false }
+    for i in 0u64..key.len {
+        if key.byte(i) < 33 || key.byte(i) > 126 { return false }
+    }
+    true
+}
+
+pub fn control_key(input: std.json.Value, path: Option<str>, explicit: Option<str>) -> Option<str>
+    fails { ControlError } {
+    if path is .Some(dotted) {
+        let current = input.clone()
+        for part in dotted.split(".") {
+            if part == "" { fail ControlError.InvalidIdempotencyKey }
+            current = try { current.get(part)? } catch { _ => { fail ControlError.InvalidIdempotencyKey } }
+        }
+        let .Some(key) = current.as_str() else { fail ControlError.InvalidIdempotencyKey }
+        if !control_token(key) || (explicit is .Some(other) && other != key) {
+            fail ControlError.InvalidIdempotencyKey
+        }
+        return .Some(key.clone())
+    }
+    if explicit is .Some(key) {
+        if !control_token(key) { fail ControlError.InvalidIdempotencyKey }
+        return .Some(key.clone())
+    }
+    .None
+}
+
+fn ControlRequest.validate(r: ControlRequest) fails { ControlError } {
+    if !r.target.valid() { fail ControlError.InvalidTarget }
+    if std.text.trim(r.requested_by) == "" { fail ControlError.InvalidRecord }
+    if r.idempotency_key is .Some(key) && !control_token(key) { fail ControlError.InvalidIdempotencyKey }
+    if r.revocation_key is .Some(root) && !control_token(root) { fail ControlError.InvalidRevocationKey }
+    if r.preconditions is .Some(v) && v is .Null { fail ControlError.InvalidPrecondition }
+}
+
+fn control_canonical(v: std.json.Value) -> str fails { ControlError } {
+    try { canonical_json(v)? } catch { _ => { fail ControlError.InvalidRecord } }
+}
+
+fn control_json(encoded: str) -> std.json.Value fails { ControlError } {
+    try { parse_identity_json(encoded)? } catch { _ => { fail ControlError.InvalidRecord } }
+}
+
+/// Baseline fallback for hosts without a dedicated checkPrecondition hook.
+pub fn ControlRequest.matches(r: ControlRequest, fresh_baseline: std.json.Value) -> bool fails { ControlError } {
+    if r.preconditions is .Some(v) { return control_canonical(v)? == control_canonical(fresh_baseline)? }
+    true
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+pub struct ControlProposal {
+    pub version: u64,
+    pub id: str,
+    pub created_at: u64,
+    pub request: ControlRequest,
+    pub plan: ControlPlan,
+}
+
+// Flatten pins only at the portable boundary. Never serialize a private plan
+// and try to redact secrets afterwards.
+fn ControlProposal.body(p: ControlProposal, digest: Option<str>) -> std.json.Value fails { ControlError } {
+    let .Object { keys, values } = control_json(std.json.encode(p.request.target))? else { fail ControlError.InvalidTarget }
+    let o = std.json.object()
+    for i in 0u64..keys.len() { o.push(keys[i], values[i]) }
+    o.push("version", control_json(std.json.encode(p.version))?)
+    o.push("id", .Str(p.id.clone()))
+    o.push("requestedBy", .Str(p.request.requested_by.clone()))
+    o.push("createdAt", control_json(std.json.encode(p.created_at))?)
+    o.push("subject", control_json(std.json.encode(p.plan.subject))?)
+    o.push("baselineSummary", .Str(p.plan.baseline_summary.clone()))
+    let effects = std.buf.new<std.json.Value>()
+    for e in p.plan.effects { effects.push(e.public_value()?) }
+    o.push("effects", .List { items: effects })
+    o.push("preview", p.plan.preview)
+    if digest is .Some(d) { o.push("proposalDigest", .Str(d.clone())) }
+    else {
+        o.push("input", p.request.input)
+        o.push("baseline", p.plan.baseline)
+        o.push("state", p.plan.state)
+        if p.request.idempotency_key is .Some(key) { o.push("idempotencyKey", .Str(key.clone())) }
+        if p.request.revocation_key is .Some(root) { o.push("revocationKey", .Str(root.clone())) }
+        if p.request.preconditions is .Some(v) { o.push("preconditions", v) }
+    }
+    o.finish()
+}
+
+pub fn ControlProposal.digest(p: ControlProposal) -> str fails { ControlError } {
+    p.request.validate()?
+    if p.version != 1 || std.text.trim(p.id) == "" || std.text.trim(p.plan.subject.kind) == "" ||
+       std.text.trim(p.plan.subject.id) == "" || std.text.trim(p.plan.baseline_summary) == "" ||
+       p.plan.effects.len() == 0 { fail ControlError.InvalidRecord }
+    for e in p.plan.effects {
+        if std.text.trim(e.kind) == "" || std.text.trim(e.action) == "" || std.text.trim(e.resource) == "" {
+            fail ControlError.InvalidRecord
+        }
+    }
+    let body = p.body(.None)?
+    try { artifact_digest("boundary.control-proposal/v1", body)? } catch { _ => fail ControlError.InvalidRecord }
+}
+
+/// Static identity excludes Installation and selected Program pins.
+pub fn control_realization_digest(interaction_id: str, contract_digest: str, realization_digest: str,
+    state_schema: std.json.Value, preview_schema: std.json.Value) -> str fails { ControlError } {
+    if !valid_interaction_id(interaction_id) || !valid_digest(contract_digest) || !valid_digest(realization_digest) ||
+       !state_schema.is_object() || !preview_schema.is_object() { fail ControlError.InvalidTarget }
+    let o = std.json.object()
+    o.push("interactionId", .Str(interaction_id.clone()))
+    o.push("interactionContractDigest", .Str(contract_digest.clone()))
+    o.push("realizationDigest", .Str(realization_digest.clone()))
+    o.push("stateSchema", state_schema)
+    o.push("previewSchema", preview_schema)
+    try { artifact_digest("boundary.control-realization/v1", o.finish())? } catch { _ => fail ControlError.InvalidRecord }
+}

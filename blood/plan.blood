@@ -1,0 +1,129 @@
+namespace boundary
+
+@derive(std.Eq, Copy)
+pub enum PlanError {
+    InvalidPlan, InvalidStep, DuplicateStep, AliasConflict, UnknownStep, Cycle,
+    DigestMismatch, MissingInteraction,
+}
+
+struct PlanNode {
+    id: str, alias: str, interaction: str, mode: Mode,
+    dependencies: Vec<str>, body: std.json.Value,
+}
+
+/// A checked, handler-free dependency graph. Creation never runs a step.
+pub struct Plan {
+    priv nodes: Vec<PlanNode>,
+    priv order: Vec<u64>,
+    priv artifact: std.json.Value,
+}
+
+pub fn Plan.digest(plan: Plan) -> str { wire_text(plan.artifact, "planDigest") }
+pub fn Plan.manifest(plan: Plan) -> std.json.Value { plan.artifact.clone() }
+
+priv fn normalized_binding(binding: std.json.Value) -> std.json.Value fails { PlanError } {
+    let kind = wire_text(binding, "kind")
+    if kind == "literal" && wire_shape(binding, ["kind", "value"], []) { return binding.clone() }
+    if kind == "plan-input" && wire_shape(binding, ["kind", "path"], []) &&
+        wire_value(binding, "path").is_str() { return binding.clone() }
+    if kind != "step-output" || !wire_shape(binding, ["kind"], ["path", "stepId", "step_id"]) ||
+        wire_has(binding, "stepId") == wire_has(binding, "step_id") ||
+        (wire_has(binding, "path") && !wire_value(binding, "path").is_str()) { fail PlanError.InvalidStep }
+    let key = if wire_has(binding, "stepId") { "stepId" } else { "step_id" }
+    let id = wire_text(binding, key)
+    if !valid_interaction_id(id) { fail PlanError.InvalidStep }
+    artifact_field(wire_without(binding, key), "step_id", host_str(id))
+}
+
+priv fn plan_node(step: std.json.Value) -> PlanNode fails { PlanError } {
+    let id = wire_text(step, "id")
+    let alias = wire_text(step, "alias")
+    let interaction = wire_text(step, "interactionId")
+    let mode = wire_text(step, "mode")
+    if !wire_shape(step, ["id", "alias", "interactionId", "mode"], ["inputs", "dependsOn"]) ||
+        !valid_interaction_id(id) || !valid_interaction_id(interaction) || !valid_alias(alias) ||
+        (mode != "direct" && mode != "request") { fail PlanError.InvalidStep }
+    let deps = Vec.new<str>()
+    if wire_has(step, "dependsOn") {
+        let .List { items } = wire_value(step, "dependsOn") else { fail PlanError.InvalidStep }
+        for i in 0u64..items.len() {
+            let .Some(name) = items[i].as_str() else { fail PlanError.InvalidStep }
+            if !deps.contains(name) { deps.push(name.clone()) }
+        }
+    }
+    deps.sort()
+    // Explicit edges are hashed separately. Step-output edges only participate
+    // in the graph through the binding itself.
+    let body = artifact_field(step, "dependsOn", artifact_strings(deps))
+    let inputs = std.json.object()
+    if wire_has(step, "inputs") {
+        let .Object { keys, values } = wire_value(step, "inputs") else { fail PlanError.InvalidStep }
+        for i in 0u64..keys.len() {
+            let binding = normalized_binding(values[i])?
+            if wire_text(binding, "kind") == "step-output" {
+                let name = wire_text(binding, "step_id")
+                if !deps.contains(name) { deps.push(name.clone()) }
+            }
+            inputs.push(keys[i], binding)
+        }
+    }
+    PlanNode {
+        id, alias, interaction, mode: if mode == "direct" { Mode.Direct } else { Mode.Request },
+        dependencies: move deps, body: artifact_field(body, "inputs", inputs.finish()),
+    }
+}
+
+priv fn plan_order(nodes: Vec<PlanNode>) -> Vec<u64> fails { PlanError } {
+    let ids = Vec.new<str>()
+    for node in nodes { ids.push(node.id.clone()) }
+    for node in nodes {
+        for dep in node.dependencies { if !ids.contains(dep) { fail PlanError.UnknownStep } }
+    }
+    let done = Vec.new<str>()
+    let order = Vec.new<u64>()
+    while order.len() < nodes.len() {
+        let start = order.len()
+        for i in 0u64..nodes.len() {
+            if done.contains(nodes[i].id) { continue }
+            let ready = true
+            for dep in nodes[i].dependencies { if !done.contains(dep) { ready = false; break } }
+            if ready { order.push(i); done.push(nodes[i].id.clone()); break }
+        }
+        if order.len() == start { fail PlanError.Cycle }
+    }
+    order
+}
+
+pub fn create_plan(source: std.json.Value) -> Plan fails { PlanError } {
+    if !portable_json(source) || !wire_shape(source, ["id", "steps"], ["version"]) || wire_text(source, "id") == "" ||
+        (wire_has(source, "version") && wire_value(source, "version").as_f64() != .Some(1.0)) { fail PlanError.InvalidPlan }
+    let .List { items } = wire_value(source, "steps") else { fail PlanError.InvalidPlan }
+    if items.len() == 0 { fail PlanError.InvalidPlan }
+    let nodes = Vec.new<PlanNode>()
+    for i in 0u64..items.len() {
+        let node = plan_node(items[i])?
+        for previous in nodes {
+            if previous.id == node.id { fail PlanError.DuplicateStep }
+            if (previous.alias == node.alias) != (previous.interaction == node.interaction) { fail PlanError.AliasConflict }
+        }
+        nodes.push(move node)
+    }
+    nodes.sort_by_key(|node: PlanNode| -> str { node.id.clone() })
+    let order = plan_order(nodes)?
+    let steps = std.buf.new<std.json.Value>()
+    for node in nodes { steps.push(node.body.clone()) }
+    let body = std.json.object()
+    body.push("version", host_num(1))
+    body.push("id", wire_value(source, "id"))
+    body.push("steps", .List { items: steps })
+    let artifact = try { artifact_seal("boundary.plan/v1", body.finish(), "planDigest")? }
+        catch { _ => fail PlanError.InvalidPlan }
+    Plan { nodes: move nodes, order: move order, artifact: move artifact }
+}
+
+pub fn validate_plan(value: std.json.Value) -> Plan fails { PlanError } {
+    if !portable_json(value) || !wire_has(value, "version") { fail PlanError.InvalidPlan }
+    let plan = create_plan(wire_without(value, "planDigest"))?
+    if plan.digest() != wire_text(value, "planDigest") { fail PlanError.DigestMismatch }
+    plan
+}

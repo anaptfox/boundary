@@ -1,0 +1,376 @@
+namespace boundary
+
+// ECMAScript /u subset for JSON Schema. Parse Unicode scalars, not bytes.
+// Blood 0.0.19 std/text/utf8_tests.blood:94-112 exercises this iterator.
+@derive(std.Eq, Copy)
+pub struct PatternError {}
+
+@derive(Copy)
+priv enum CharClassItem {
+    Range { lo: u32, hi: u32 },
+    Digit { negated: bool },
+    Word { negated: bool },
+    Space { negated: bool },
+    Dot,
+}
+
+priv struct CharClass {
+    negated: bool,
+    items: Vec<CharClassItem>,
+}
+
+priv fn decode_chars(s: str) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for c: u32 in s.chars() { out.push(c) }
+    out
+}
+
+priv fn is_decimal(c: u32) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_word_u32(c: u32) -> bool {
+    is_decimal(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+priv fn line_terminator(c: u32) -> bool {
+    c == 10u32 || c == 13u32 || c == 0x2028u32 || c == 0x2029u32
+}
+
+priv fn is_space_u32(c: u32) -> bool {
+    // ECMAScript WhiteSpace and LineTerminator (excludes U+0085).
+    line_terminator(c) || c == 9u32 || c == 11u32 || c == 12u32 || c == ' ' ||
+    c == 0xa0u32 || c == 0x1680u32 || (c >= 0x2000u32 && c <= 0x200au32) ||
+    c == 0x202fu32 || c == 0x205fu32 || c == 0x3000u32 || c == 0xfeffu32
+}
+
+priv fn matches_class(class: CharClass, ch: u32) -> bool {
+    for item in class.items {
+        let hit = match item {
+            .Range { lo, hi } => ch >= lo && ch <= hi,
+            .Digit { negated } => is_decimal(ch) != negated,
+            .Word { negated } => is_word_u32(ch) != negated,
+            .Space { negated } => is_space_u32(ch) != negated,
+            .Dot => !line_terminator(ch),
+        }
+        if hit { return !class.negated }
+    }
+    class.negated
+}
+
+priv fn hex_scalar(chars: Vec<u32>, mut pos: u64, width: u64) -> u32 fails { PatternError } {
+    if pos + width > chars.len() { fail PatternError {} }
+    let acc = 0u32
+    for _i in 0u64..width {
+        let c = chars[pos]
+        let digit = if is_decimal(c) { c - 48u32 }
+            else if c >= 'a' && c <= 'f' { c - 87u32 }
+            else if c >= 'A' && c <= 'F' { c - 55u32 }
+            else { fail PatternError {} }
+        acc = acc * 16u32 + digit
+        pos += 1
+    }
+    if acc >= 0xd800u32 && acc <= 0xdfffu32 { fail PatternError {} }
+    acc
+}
+
+priv fn character(chars: Vec<u32>, mut pos: u64, in_class: bool) -> CharClassItem fails { PatternError } {
+    let c = chars[pos]
+    pos += 1
+    if c != '\\' { return .Range { lo: c, hi: c } }
+    if pos >= chars.len() { fail PatternError {} }
+    let esc = chars[pos]
+    pos += 1
+    let ch = match esc {
+        'd' | 'D' => { return .Digit { negated: esc == 'D' } },
+        'w' | 'W' => { return .Word { negated: esc == 'W' } },
+        's' | 'S' => { return .Space { negated: esc == 'S' } },
+        't' => 9u32,
+        'n' => 10u32,
+        'v' => 11u32,
+        'f' => 12u32,
+        'r' => 13u32,
+        'x' => hex_scalar(chars, mut pos, 2u64)?,
+        'u' => hex_scalar(chars, mut pos, 4u64)?,
+        'b' | '-' => {
+            if !in_class { fail PatternError {} }
+            if esc == 'b' { 8u32 } else { esc }
+        },
+        '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '/' => esc,
+        // Unsupported escapes, assertions and backreferences must not become literals.
+        _ => fail PatternError {},
+    }
+    .Range { lo: ch, hi: ch }
+}
+
+priv fn parse_class(chars: Vec<u32>, mut pos: u64) -> CharClass fails { PatternError } {
+    let negated = pos < chars.len() && chars[pos] == '^'
+    if negated { pos += 1 }
+    let items = Vec.new<CharClassItem>()
+    while pos < chars.len() && chars[pos] != ']' {
+        let item = character(chars, mut pos, true)?
+        if pos + 1u64 < chars.len() && chars[pos] == '-' && chars[pos + 1u64] != ']' {
+            pos += 1
+            let .Range { lo, .. } = item else { fail PatternError {} }
+            let .Range { hi, .. } = character(chars, mut pos, true)? else { fail PatternError {} }
+            if lo > hi { fail PatternError {} }
+            items.push(.Range { lo, hi })
+        } else {
+            items.push(item)
+        }
+    }
+    if pos == chars.len() { fail PatternError {} }
+    pos += 1
+    CharClass { negated, items }
+}
+
+priv fn repeat_count(chars: Vec<u32>, mut pos: u64) -> u64 fails { PatternError } {
+    let start = pos
+    let n = 0u64
+    while pos < chars.len() && is_decimal(chars[pos]) {
+        n = n * 10u64 + chars[pos].to_u64() - 48u64
+        if n > 9007199254740991u64 { fail PatternError {} }
+        pos += 1
+    }
+    if pos == start { fail PatternError {} }
+    n
+}
+
+priv fn quantifier(chars: Vec<u32>, mut pos: u64) -> (u64, u64) fails { PatternError } {
+    if pos == chars.len() { return (1u64, 1u64) }
+    let q = chars[pos]
+    if q != '*' && q != '+' && q != '?' && q != '{' { return (1u64, 1u64) }
+    pos += 1
+    let min = if q == '+' { 1u64 } else { 0u64 }
+    let max = if q == '?' { 1u64 } else { std.u64.MAX }
+    if q == '{' {
+        min = repeat_count(chars, mut pos)?
+        max = min
+        if pos < chars.len() && chars[pos] == ',' {
+            pos += 1
+            max = if pos < chars.len() && chars[pos] == '}' { std.u64.MAX } else { repeat_count(chars, mut pos)? }
+        }
+        if min > max || pos >= chars.len() || chars[pos] != '}' { fail PatternError {} }
+        pos += 1
+    }
+    // Greedy and lazy quantifiers accept the same language. No capture is exposed.
+    if pos < chars.len() && chars[pos] == '?' { pos += 1 }
+    (min, max)
+}
+
+priv enum Atom {
+    Character { index: u64 },
+    AnchorStart,
+    AnchorEnd,
+    Group { branches: Vec<Vec<Term>> },
+}
+
+priv struct Term {
+    atom: Atom,
+    min: u64,
+    max: u64,
+}
+
+priv fn parse_branches(chars: Vec<u32>, mut pos: u64, depth: u64, mut classes: Vec<CharClass>)
+    -> Vec<Vec<Term>> fails { PatternError } {
+    if depth > 64u64 { fail PatternError {} }
+    let branches = Vec.new<Vec<Term>>()
+    let current = Vec.new<Term>()
+    while pos < chars.len() {
+        let c = chars[pos]
+        if c == '|' || c == ')' {
+            if c == ')' && depth == 0 { fail PatternError {} }
+            pos += 1
+            branches.push(move current)
+            if c == ')' { return branches }
+            current = Vec.new<Term>()
+            continue
+        }
+        if c == '*' || c == '+' || c == '?' || c == '{' || c == '}' || c == ']' { fail PatternError {} }
+        if c == '^' || c == '$' {
+            pos += 1
+            let anchor = if c == '^' { Atom.AnchorStart } else { Atom.AnchorEnd }
+            current.push(Term { atom: move anchor, min: 1, max: 1 })
+            continue
+        }
+        let atom = if c == '(' {
+            pos += 1
+            if pos + 1u64 < chars.len() && chars[pos] == '?' && chars[pos + 1u64] == ':' {
+                pos += 2
+            }
+            let branches = parse_branches(chars, mut pos, depth + 1u64, mut classes)?
+            Atom.Group { branches: move branches }
+        } else {
+            let index = classes.len()
+            let class = if c == '[' {
+                pos += 1
+                parse_class(chars, mut pos)?
+            } else if c == '.' {
+                pos += 1
+                CharClass { negated: false, items: [.Dot] }
+            } else {
+                CharClass { negated: false, items: [character(chars, mut pos, false)?] }
+            }
+            classes.push(move class)
+            Atom.Character { index }
+        }
+        let (min, max) = quantifier(chars, mut pos)?
+        current.push(Term { atom: move atom, min, max })
+    }
+    if depth != 0 { fail PatternError {} }
+    branches.push(move current)
+    branches
+}
+
+// The linear path uses a sliding window over Unicode scalar offsets. It can
+// handle enormous repeat counts without allocating a state per repetition.
+priv fn linear_match(seq: Vec<Term>, classes: Vec<CharClass>, input: Vec<u32>) -> bool {
+    let active = Vec.new<bool>()
+    for j in 0u64..(input.len() + 1u64) { active.push(true) }
+    for term in seq {
+        if term.atom is .AnchorStart {
+            for j in 1u64..active.len() { active[j] = false }
+            continue
+        }
+        if term.atom is .AnchorEnd {
+            for j in 0u64..input.len() { active[j] = false }
+            continue
+        }
+        let .Character { index } = term.atom else { return false }
+        let next = Vec.new<bool>()
+        let floor = 0u64
+        let latest: Option<u64> = .None
+        for j in 0u64..active.len() {
+            if j > 0 && !matches_class(classes[index], input[j - 1u64]) { floor = j }
+            if j >= term.min && active[j - term.min] { latest = .Some(j - term.min) }
+            let hit = latest is .Some(k) && k >= floor && j - k <= term.max
+            next.push(hit)
+        }
+        active = move next
+    }
+    active.contains(true)
+}
+
+// Groups and alternatives compile backwards to a Thompson automaton. Each
+// state is visited at most once per scalar, even for nested nullable cycles.
+// A compile-time budget limits expansion of counted groups, including empty
+// ones. There is no search cutoff that can silently produce a false negative.
+@derive(Copy)
+priv enum Instruction {
+    Accept,
+    Start { next: u64 },
+    End { next: u64 },
+    Consume { class: u64, next: u64 },
+    Split { left: u64, right: u64 },
+}
+
+priv fn emit_atom(atom: Atom, next: u64, mut code: Vec<Instruction>, mut budget: u64)
+    -> u64 fails { PatternError } {
+    if budget == 0 { fail PatternError {} }
+    budget -= 1
+    let start = code.len()
+    match atom {
+        .Character { index } => code.push(.Consume { class: index, next }),
+        .AnchorStart => code.push(.Start { next }),
+        .AnchorEnd => code.push(.End { next }),
+        .Group { branches } => { return emit_branches(branches, next, mut code, mut budget)? },
+    }
+    start
+}
+
+priv fn emit_branches(branches: Vec<Vec<Term>>, next: u64, mut code: Vec<Instruction>, mut budget: u64)
+    -> u64 fails { PatternError } {
+    let first = next
+    for i in 0u64..branches.len() {
+        if budget == 0 { fail PatternError {} }
+        budget -= 1
+        let start = next
+        let j = branches[i].len()
+        while j > 0 {
+            j -= 1
+            let term = branches[i][j]
+            if budget == 0 { fail PatternError {} }
+            budget -= 1
+            if term.max == std.u64.MAX {
+                let loop_index = code.len()
+                code.push(.Accept)
+                let body = emit_atom(term.atom, loop_index, mut code, mut budget)?
+                code[loop_index] = .Split { left: body, right: start }
+                start = loop_index
+            } else {
+                for _optional in term.min..term.max {
+                    let body = emit_atom(term.atom, start, mut code, mut budget)?
+                    code.push(.Split { left: body, right: start })
+                    start = code.len() - 1u64
+                }
+            }
+            for _required in 0u64..term.min {
+                start = emit_atom(term.atom, start, mut code, mut budget)?
+            }
+        }
+        if i == 0 { first = start }
+        else {
+            code.push(.Split { left: first, right: start })
+            first = code.len() - 1u64
+        }
+    }
+    first
+}
+
+pub struct CompiledPattern {
+    pub source: str,
+    priv classes: Vec<CharClass>,
+    priv branches: Vec<Vec<Term>>,
+    priv code: Vec<Instruction>,
+    priv start: u64,
+}
+
+pub fn CompiledPattern.compile(pattern: str) -> CompiledPattern fails { PatternError } {
+    let chars = decode_chars(pattern)
+    let pos = 0u64
+    let classes = Vec.new<CharClass>()
+    let branches = parse_branches(chars, mut pos, 0u64, mut classes)?
+    let grouped = for term in branches[0] {
+        if term.atom is .Group { break true }
+    } else { false }
+    let code = Vec.new<Instruction>()
+    let start = 0u64
+    if grouped || branches.len() > 1 {
+        code.push(.Accept)
+        let budget = 8192u64
+        start = emit_branches(branches, 0u64, mut code, mut budget)?
+    }
+    CompiledPattern { source: pattern.clone(), classes, branches, code, start }
+}
+
+/// Match at any position, including the empty suffix, as required by JSON Schema.
+pub fn CompiledPattern.is_match(p: CompiledPattern, text: str) -> bool {
+    let input = decode_chars(text)
+    if p.code.len() == 0 { return linear_match(p.branches[0], p.classes, input) }
+    let seen = Vec.new<u64>()
+    for _i in 0u64..p.code.len() { seen.push(std.u64.MAX) }
+    let active = Vec.new<u64>()
+    let next = Vec.new<u64>()
+    for pos in 0u64..(input.len() + 1u64) {
+        active.push(p.start)
+        let i = 0u64
+        while i < active.len() {
+            let pc = active[i]
+            i += 1
+            if seen[pc] == pos { continue }
+            seen[pc] = pos
+            match p.code[pc] {
+                .Accept => { return true },
+                .Start { next: to } => { if pos == 0 { active.push(to) } },
+                .End { next: to } => { if pos == input.len() { active.push(to) } },
+                .Split { left, right } => { active.push(left); active.push(right) },
+                .Consume { class, next: to } => {
+                    if pos < input.len() && matches_class(p.classes[class], input[pos]) { next.push(to) }
+                },
+            }
+        }
+        active.clear()
+        let spare = move active
+        active = move next
+        next = move spare
+    }
+    false
+}

@@ -1,0 +1,514 @@
+namespace boundary_typed
+
+pub const PROJECTION_DOMAIN: str = "boundary.projection/v1"
+pub const INSTALLATION_DOMAIN: str = "boundary.installation/v1"
+pub const BINDING_DOMAIN: str = "boundary.projection-binding/v1"
+
+// ---------------------------------------------------------------------------
+// Certainty & ResultKind (portable invocation outcome taxonomy)
+// ---------------------------------------------------------------------------
+
+/// What the host can safely claim about whether an invocation took effect.
+@derive(std.Eq, Copy)
+pub enum Certainty {
+    NotStarted,
+    NotCompleted,
+    Completed,
+    Unknown,
+}
+
+pub fn Certainty.as_str(c: Certainty) -> str {
+    match c {
+        .NotStarted => "not-started",
+        .NotCompleted => "not-completed",
+        .Completed => "completed",
+        .Unknown => "unknown",
+    }
+}
+
+/// Stable portable category of an invocation result.
+@derive(std.Eq, Copy)
+pub enum ResultKind {
+    Returned,
+    DeclaredError,
+    Proposed,
+    Denied,
+    Fault,
+}
+
+pub fn ResultKind.as_str(k: ResultKind) -> str {
+    match k {
+        .Returned => "returned",
+        .DeclaredError => "declared-error",
+        .Proposed => "proposed",
+        .Denied => "denied",
+        .Fault => "fault",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ProjectionModes, ProjectionSelection, ProjectionManifest, Projection
+// ---------------------------------------------------------------------------
+
+/// Non-empty set of realization modes selected for one projection alias.
+@derive(std.Eq, Copy)
+pub enum ProjectionModes {
+    Direct,
+    Request,
+    DirectAndRequest,
+}
+
+pub fn ProjectionModes.contains(m: ProjectionModes, mode: boundary.Mode) -> bool {
+    match (m, mode) {
+        (.Direct, .Direct) => true,
+        (.Request, .Request) => true,
+        (.DirectAndRequest, _) => true,
+        _ => false,
+    }
+}
+
+pub fn ProjectionModes.union(a: ProjectionModes, b: ProjectionModes) -> ProjectionModes {
+    match (a, b) {
+        (.Direct, .Direct) => .Direct,
+        (.Request, .Request) => .Request,
+        _ => .DirectAndRequest,
+    }
+}
+
+pub fn ProjectionModes.intersect(a: ProjectionModes, b: ProjectionModes) -> Option<ProjectionModes> {
+    match (a, b) {
+        (.DirectAndRequest, other) => .Some(other),
+        (other, .DirectAndRequest) => .Some(other),
+        (.Direct, .Direct) => .Some(.Direct),
+        (.Request, .Request) => .Some(.Request),
+        _ => .None,
+    }
+}
+
+pub fn ProjectionModes.identity_str(m: ProjectionModes) -> str {
+    match m {
+        .Direct => "direct",
+        .Request => "request",
+        .DirectAndRequest => "direct-and-request",
+    }
+}
+
+pub fn ProjectionModes.to_json(m: ProjectionModes) -> std.json.Value {
+    let items = Vec.new<std.json.Value>()
+    if m.contains(.Direct) { items.push(std.json.Value.Str { value: "direct" }) }
+    if m.contains(.Request) { items.push(std.json.Value.Str { value: "request" }) }
+    std.json.Value.List { items: items.items }
+}
+
+/// Validates a caller-facing projection alias (`[A-Za-z_$][A-Za-z0-9_$]*`).
+pub fn valid_alias(alias: str) -> bool {
+    if alias.len() == 0u64 { return false }
+    let b0 = alias.byte(0u64)
+    let first_ok = (b0 >= 'A' && b0 <= 'Z') || (b0 >= 'a' && b0 <= 'z') || b0 == '_' || b0 == '$'
+    if !first_ok { return false }
+    for i in 1u64..alias.len() {
+        let c = alias.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '_' || c == '$') { return false }
+    }
+    true
+}
+
+@derive(std.Eq, Copy)
+pub enum ProjectErrorKind {
+    InvalidAlias,
+    DuplicateAlias,
+    DuplicateInteraction,
+    UnknownSelection,
+    DuplicateSelection,
+    ConflictingAlias,
+    ContractMismatch,
+    ProgramError,
+}
+
+pub struct ProjectError {
+    pub kind: ProjectErrorKind,
+    pub message: str,
+}
+
+priv fn project_err(kind: ProjectErrorKind, message: str) -> ProjectError {
+    ProjectError { kind, message: message.clone() }
+}
+
+/// One explicit alias-to-interaction selection before projection construction.
+pub struct ProjectionSelection {
+    priv alias: str,
+    priv interaction: CompiledInteraction,
+    priv modes: ProjectionModes,
+}
+
+/// Selects a compiled interaction under one durable caller-facing alias.
+pub fn select(
+    alias: str,
+    interaction: CompiledInteraction,
+    modes: ProjectionModes,
+) -> ProjectionSelection fails { ProjectError } {
+    if !valid_alias(alias) {
+        fail project_err(.InvalidAlias, "projection alias `${alias}` must match [A-Za-z_$$][A-Za-z0-9_$$]*")
+    }
+    ProjectionSelection {
+        alias: alias.clone(),
+        interaction: interaction.clone(),
+        modes,
+    }
+}
+
+/// One selected interaction entry in a data-only `ProjectionManifest`.
+pub struct ProjectedInteraction {
+    pub alias: str,
+    pub interaction_id: InteractionId,
+    pub expected_contract_digest: ContractDigest,
+    pub input_arity: InputArity,
+    pub modes: ProjectionModes,
+}
+
+pub fn ProjectedInteraction.to_json(p: ProjectedInteraction) -> std.json.Value {
+    let b = std.json.object()
+    b.push("alias", std.json.Value.Str { value: p.alias.clone() })
+    b.push("interactionId", std.json.Value.Str { value: p.interaction_id.as_str() })
+    b.push("expectedContractDigest", std.json.Value.Str { value: p.expected_contract_digest.as_str() })
+    b.push("inputArity", std.json.Value.from_u64(p.input_arity.as_u64()))
+    b.push("modes", p.modes.to_json())
+    b.finish()
+}
+
+priv fn projected_interaction_identity_value(p: ProjectedInteraction) -> std.json.Value {
+    let b = std.json.object()
+    b.push("alias", std.json.Value.Str { value: p.alias.clone() })
+    b.push("interaction", std.json.Value.Str { value: p.interaction_id.as_str() })
+    b.push("contract", std.json.Value.Str { value: p.expected_contract_digest.as_str() })
+    b.push("arity", std.json.Value.Str { value: p.input_arity.as_str() })
+    b.push("modes", std.json.Value.Str { value: p.modes.identity_str() })
+    b.finish()
+}
+
+priv fn compute_projection_digest(
+    program: Program,
+    interactions: Vec<ProjectedInteraction>,
+) -> ProjectionDigest fails { ProjectError } {
+    let items = Vec.with_capacity<std.json.Value>(interactions.len())
+    for i in 0u64..interactions.len() {
+        items.push(projected_interaction_identity_value(interactions[i]))
+    }
+    let identity = std.json.object()
+    identity.push("program", std.json.Value.Str { value: program.digest_str() })
+    identity.push("interactions", std.json.Value.List { items: items.items })
+    let raw = try { hash_json_digest(PROJECTION_DOMAIN, identity.finish())? } catch {
+        _ => fail project_err(.ProgramError, "failed to hash projection identity")
+    }
+    try { ProjectionDigest.parse(raw)? } catch {
+        _ => fail project_err(.ProgramError, "invalid projection digest")
+    }
+}
+
+/// Durable, unrealized desired interaction surface (wire-compatible with Rust & TS).
+pub struct ProjectionManifest {
+    priv projection_digest: ProjectionDigest,
+    priv program: Program,
+    priv interactions: Vec<ProjectedInteraction>,
+}
+
+pub fn ProjectionManifest.projection_digest(m: ProjectionManifest) -> ProjectionDigest {
+    m.projection_digest.clone()
+}
+
+pub fn ProjectionManifest.projection_digest_str(m: ProjectionManifest) -> str {
+    m.projection_digest.as_str()
+}
+
+pub fn ProjectionManifest.program(m: ProjectionManifest) -> Program { m.program.clone() }
+
+pub fn ProjectionManifest.interactions(m: ProjectionManifest) -> Vec<ProjectedInteraction> {
+    m.interactions.clone()
+}
+
+pub fn ProjectionManifest.interaction(m: ProjectionManifest, alias: str) -> Option<ProjectedInteraction> {
+    for i in 0u64..m.interactions.len() {
+        if m.interactions[i].alias == alias {
+            return .Some(m.interactions[i].clone())
+        }
+    }
+    .None
+}
+
+/// Serializes to exact Boundary v1 `ProjectionManifest` JSON consumed by JS/MCP/CLI clients.
+pub fn ProjectionManifest.to_json(m: ProjectionManifest) -> std.json.Value {
+    let items = Vec.with_capacity<std.json.Value>(m.interactions.len())
+    for i in 0u64..m.interactions.len() {
+        items.push(m.interactions[i].to_json())
+    }
+    let b = std.json.object()
+    b.push("version", std.json.Value.from_u64(1u64))
+    b.push("projectionDigest", std.json.Value.Str { value: m.projection_digest.as_str() })
+    b.push("program", m.program.to_json())
+    b.push("interactions", std.json.Value.List { items: items.items })
+    b.finish()
+}
+
+/// Durable unrealized projection plus handle lookup and projection algebra.
+pub struct Projection {
+    priv manifest: ProjectionManifest,
+}
+
+pub fn Projection.manifest(p: Projection) -> ProjectionManifest { p.manifest.clone() }
+pub fn Projection.digest(p: Projection) -> ProjectionDigest { p.manifest.projection_digest() }
+pub fn Projection.digest_str(p: Projection) -> str { p.manifest.projection_digest_str() }
+
+priv fn build_projection_from_parts(
+    entries: Vec<ProjectedInteraction>,
+    descriptors: Vec<InteractionDescriptor>,
+) -> Projection fails { ProjectError } {
+    let sorted_entries = entries.clone()
+    sorted_entries.sort_by_key { e: ProjectedInteraction => e.alias.clone() }
+    let pb = Program.builder()
+    for i in 0u64..descriptors.len() {
+        pb = try { pb.add(descriptors[i])? } catch {
+            e => fail project_err(.ProgramError, e.message)
+        }
+    }
+    let program = try { pb.finish()? } catch {
+        e => fail project_err(.ProgramError, e.message)
+    }
+    let digest = compute_projection_digest(program, sorted_entries)?
+    Projection {
+        manifest: ProjectionManifest {
+            projection_digest: move digest,
+            program: move program,
+            interactions: move sorted_entries,
+        },
+    }
+}
+
+/// Constructs one durable `Projection` without inspecting an installation.
+pub fn project(selections: Vec<ProjectionSelection>) -> Projection fails { ProjectError } {
+    let seen_aliases = Set.new<str>()
+    let seen_ids = Vec.new<CompiledInteraction>()
+    let entries = Vec.with_capacity<ProjectedInteraction>(selections.len())
+    let descriptors = Vec.with_capacity<InteractionDescriptor>(selections.len())
+
+    for i in 0u64..selections.len() {
+        let sel = selections[i]
+        if !seen_aliases.insert(sel.alias.clone()) {
+            fail project_err(.DuplicateAlias, "duplicate projection alias `${sel.alias}`")
+        }
+        let id_str = sel.interaction.interaction_id_str()
+        for j in 0u64..seen_ids.len() {
+            if seen_ids[j].interaction_id_str() == id_str {
+                if seen_ids[j].contract_digest_str() != sel.interaction.contract_digest_str() ||
+                   seen_ids[j].input_arity() != sel.interaction.input_arity() {
+                    fail project_err(.ContractMismatch, "conflicting contracts for interaction `${id_str}`")
+                }
+                fail project_err(.DuplicateInteraction, "interaction `${id_str}` selected more than once")
+            }
+        }
+        seen_ids.push(sel.interaction.clone())
+        descriptors.push(sel.interaction.descriptor())
+        entries.push(ProjectedInteraction {
+            alias: sel.alias.clone(),
+            interaction_id: sel.interaction.interaction_id(),
+            expected_contract_digest: sel.interaction.contract_digest(),
+            input_arity: sel.interaction.input_arity(),
+            modes: sel.modes,
+        })
+    }
+    build_projection_from_parts(entries, descriptors)?
+}
+
+priv fn resolve_projection_key(entries: Vec<ProjectedInteraction>, key: str) -> Option<ProjectedInteraction> {
+    for i in 0u64..entries.len() {
+        if entries[i].alias == key { return .Some(entries[i].clone()) }
+    }
+    for i in 0u64..entries.len() {
+        if entries[i].interaction_id.as_str() == key { return .Some(entries[i].clone()) }
+    }
+    .None
+}
+
+/// Returns a projection containing only the requested aliases or interaction IDs.
+pub fn Projection.pick(p: Projection, keys: Vec<str>) -> Projection fails { ProjectError } {
+    let selected = Set.new<str>()
+    for i in 0u64..keys.len() {
+        let .Some(entry) = resolve_projection_key(p.manifest.interactions, keys[i]) else {
+            fail project_err(.UnknownSelection, "unknown projection selection `${keys[i]}`")
+        }
+        if !selected.insert(entry.alias.clone()) {
+            fail project_err(.DuplicateSelection, "duplicate projection selection `${keys[i]}`")
+        }
+    }
+    let kept = Vec.new<ProjectedInteraction>()
+    let descs = Vec.new<InteractionDescriptor>()
+    for i in 0u64..p.manifest.interactions.len() {
+        let entry = p.manifest.interactions[i]
+        if selected.contains(entry.alias) {
+            let .Some(desc) = p.manifest.program.interaction(entry.interaction_id.as_str()) else {
+                fail project_err(.ContractMismatch, "missing descriptor for `${entry.interaction_id.as_str()}`")
+            }
+            kept.push(entry.clone())
+            descs.push(move desc)
+        }
+    }
+    build_projection_from_parts(kept, descs)?
+}
+
+/// Returns a projection with the requested aliases or interaction IDs removed.
+pub fn Projection.omit(p: Projection, keys: Vec<str>) -> Projection fails { ProjectError } {
+    let omitted = Set.new<str>()
+    for i in 0u64..keys.len() {
+        let .Some(entry) = resolve_projection_key(p.manifest.interactions, keys[i]) else {
+            fail project_err(.UnknownSelection, "unknown projection selection `${keys[i]}`")
+        }
+        if !omitted.insert(entry.alias.clone()) {
+            fail project_err(.DuplicateSelection, "duplicate projection selection `${keys[i]}`")
+        }
+    }
+    let kept = Vec.new<ProjectedInteraction>()
+    let descs = Vec.new<InteractionDescriptor>()
+    for i in 0u64..p.manifest.interactions.len() {
+        let entry = p.manifest.interactions[i]
+        if !omitted.contains(entry.alias) {
+            let .Some(desc) = p.manifest.program.interaction(entry.interaction_id.as_str()) else {
+                fail project_err(.ContractMismatch, "missing descriptor for `${entry.interaction_id.as_str()}`")
+            }
+            kept.push(entry.clone())
+            descs.push(move desc)
+        }
+    }
+    build_projection_from_parts(kept, descs)?
+}
+
+priv fn same_projected_identity(a: ProjectedInteraction, b: ProjectedInteraction) -> bool {
+    a.interaction_id == b.interaction_id &&
+    a.expected_contract_digest == b.expected_contract_digest &&
+    a.input_arity == b.input_arity
+}
+
+/// Returns the union of two projections, merging mode sets for identical aliases.
+pub fn Projection.union(left: Projection, right: Projection) -> Projection fails { ProjectError } {
+    let entries = Vec.new<ProjectedInteraction>()
+    let descs = Vec.new<InteractionDescriptor>()
+
+    for i in 0u64..left.manifest.interactions.len() {
+        let e = left.manifest.interactions[i]
+        let .Some(d) = left.manifest.program.interaction(e.interaction_id.as_str()) else {
+            fail project_err(.ContractMismatch, "missing descriptor")
+        }
+        entries.push(e.clone())
+        descs.push(move d)
+    }
+
+    for i in 0u64..right.manifest.interactions.len() {
+        let e = right.manifest.interactions[i]
+        let found_alias = for j in 0u64..entries.len() {
+            if entries[j].alias == e.alias {
+                if !same_projected_identity(entries[j], e) {
+                    fail project_err(.ConflictingAlias, "conflicting alias `${e.alias}`")
+                }
+                entries[j].modes = entries[j].modes.union(e.modes)
+                break true
+            }
+        } else { false }
+        if found_alias { continue }
+        for j in 0u64..entries.len() {
+            if entries[j].interaction_id == e.interaction_id {
+                if entries[j].expected_contract_digest != e.expected_contract_digest {
+                    fail project_err(.ContractMismatch, "conflicting contracts for `${e.interaction_id.as_str()}`")
+                }
+                fail project_err(.DuplicateInteraction, "interaction `${e.interaction_id.as_str()}` selected under two aliases")
+            }
+        }
+        let .Some(d) = right.manifest.program.interaction(e.interaction_id.as_str()) else {
+            fail project_err(.ContractMismatch, "missing descriptor")
+        }
+        entries.push(e.clone())
+        descs.push(move d)
+    }
+
+    build_projection_from_parts(entries, descs)?
+}
+
+/// Returns entries shared by alias across two projections, retaining only shared modes.
+pub fn Projection.intersect(left: Projection, right: Projection) -> Projection fails { ProjectError } {
+    let entries = Vec.new<ProjectedInteraction>()
+    let descs = Vec.new<InteractionDescriptor>()
+    for i in 0u64..left.manifest.interactions.len() {
+        let le = left.manifest.interactions[i]
+        let .Some(re) = right.manifest.interaction(le.alias) else { continue }
+        if !same_projected_identity(le, re) {
+            fail project_err(.ConflictingAlias, "conflicting alias `${le.alias}`")
+        }
+        let .Some(shared_modes) = le.modes.intersect(re.modes) else { continue }
+        let .Some(d) = left.manifest.program.interaction(le.interaction_id.as_str()) else {
+            fail project_err(.ContractMismatch, "missing descriptor")
+        }
+        let merged = le.clone()
+        merged.modes = shared_modes
+        entries.push(move merged)
+        descs.push(move d)
+    }
+    build_projection_from_parts(entries, descs)?
+}
+
+// ---------------------------------------------------------------------------
+// ProjectionHandle & TypedHandle
+// ---------------------------------------------------------------------------
+
+@derive(std.Eq, Copy)
+pub enum ProjectionHandleError {
+    NotSelected,
+    ContractMismatch,
+}
+
+/// Owned capability handle pinned to one exact selected interaction in a `Projection`.
+pub struct ProjectionHandle {
+    pub projection_digest: ProjectionDigest,
+    pub alias: str,
+    pub interaction_id: InteractionId,
+    pub contract_digest: ContractDigest,
+    pub input_arity: InputArity,
+    pub modes: ProjectionModes,
+}
+
+/// Typed capability handle pairing a `ProjectionHandle` with input/output Blood types `I` and `O`.
+pub struct TypedHandle<I, O> {
+    pub handle: ProjectionHandle,
+    priv _input: Option<I>,
+    priv _output: Option<O>,
+}
+
+/// Resolve a selected alias against the exact compiled interaction.
+pub fn Projection.handle(
+    p: Projection,
+    alias: str,
+    interaction: CompiledInteraction,
+) -> ProjectionHandle fails { ProjectionHandleError } {
+    let .Some(selected) = p.manifest.interaction(alias) else {
+        fail ProjectionHandleError.NotSelected
+    }
+    if selected.interaction_id != interaction.interaction_id() ||
+       selected.expected_contract_digest != interaction.contract_digest() ||
+       selected.input_arity != interaction.input_arity() {
+        fail ProjectionHandleError.ContractMismatch
+    }
+    ProjectionHandle {
+        projection_digest: p.manifest.projection_digest(),
+        alias: selected.alias.clone(),
+        interaction_id: selected.interaction_id.clone(),
+        contract_digest: selected.expected_contract_digest.clone(),
+        input_arity: selected.input_arity,
+        modes: selected.modes,
+    }
+}
+
+/// Resolve a typed capability handle pinned to input type `I` and output type `O`.
+pub fn Projection.typed_handle<I, O>(
+    p: Projection,
+    alias: str,
+    interaction: CompiledInteraction,
+) -> TypedHandle<I, O> fails { ProjectionHandleError } {
+    let h = p.handle(alias, interaction)?
+    TypedHandle<I, O> { handle: move h, _input: .None, _output: .None }
+}

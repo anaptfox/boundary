@@ -1,0 +1,240 @@
+namespace boundary
+
+/// A single aggregate keeps every phase under the same immutable proposal
+/// and target. Store privately and CAS the whole row, including tombstones.
+/// The journal is trusted for authority. A digest is not authentication.
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+pub struct ControlEntry {
+    pub proposal: ControlProposal,
+    pub proposal_digest: str,
+    pub revision: u64,
+    pub phase: str,
+    pub approved_by: str,
+    pub granted_by: str,
+    pub grant_id: str,
+    pub expires_at: u64,
+    pub attempt_id: str,
+    pub executed_by: str,
+    pub owner: str,
+    pub fence: u64,
+    pub lease_until: u64,
+    pub receipt_id: str,
+    pub settled_at: u64,
+    pub output: std.json.Value,
+    pub reason: str,
+}
+
+/// The host supplies fresh decisions from trusted context, never from wire
+/// metadata. A missing positive root check must give active_root = false.
+pub struct ControlAuthority {
+    pub actor: str,
+    pub active_root: bool,
+    pub allowed: bool,
+}
+
+fn ControlRequest.authorize(r: ControlRequest, auth: ControlAuthority) fails { ControlError } {
+    if r.revocation_key is .Some(_) && !auth.active_root { fail ControlError.Revoked }
+    if !auth.allowed || std.text.trim(auth.actor) == "" { fail ControlError.Denied }
+}
+
+/// For a vacant key slot, call after side-effect-free planning and schema
+/// validation. Check plan preconditions before invoking a plan hook when possible.
+pub fn propose_control(move proposal: ControlProposal, auth: ControlAuthority, precondition_ok: bool)
+    -> ControlEntry fails { ControlError } {
+    proposal.request.validate()?
+    if proposal.request.requested_by != auth.actor { fail ControlError.Denied }
+    if !precondition_ok { fail ControlError.PreconditionFailed }
+    let digest = proposal.digest()?
+    proposal.request.authorize(auth)?
+    ControlEntry {
+        proposal: move proposal, proposal_digest: digest, revision: 1, phase: "proposed",
+        approved_by: "", granted_by: "", grant_id: "", expires_at: 0,
+        attempt_id: "", executed_by: "", owner: "", fence: 0, lease_until: 0,
+        receipt_id: "", settled_at: 0, output: .Null, reason: "",
+    }
+}
+
+fn ControlEntry.verify(row: ControlEntry) fails { ControlError } {
+    if row.proposal.digest()? != row.proposal_digest || row.revision == 0 ||
+       row.revision >= 9007199254740991 || row.fence > row.revision { fail ControlError.InvalidRecord }
+    let proposed = row.phase == "proposed"
+    let approved = row.phase == "approved"
+    let granted = row.phase == "granted"
+    let attempted = !proposed && !approved && !granted
+    if proposed != (row.approved_by == "") || (proposed || approved) != (row.grant_id == "") ||
+       (row.grant_id == "") != (row.granted_by == "") || (row.grant_id == "") != (row.expires_at == 0) ||
+       attempted != (row.attempt_id != "") || attempted != (row.owner != "") ||
+       attempted != (row.executed_by != "") || attempted != (row.fence > 0) ||
+       attempted != (row.lease_until > 0) || (row.phase == "completed") != (row.receipt_id != "") ||
+       (row.phase == "not-applied") != (row.reason != "") { fail ControlError.InvalidRecord }
+    if attempted && row.phase != "started" && row.phase != "uncertain" && row.phase != "recovering" &&
+       row.phase != "completed" && row.phase != "not-applied" { fail ControlError.InvalidRecord }
+}
+
+pub fn ControlEntry.public_proposal(row: ControlEntry) -> std.json.Value fails { ControlError } {
+    row.verify()?
+    row.proposal.body(.Some(row.proposal_digest.clone()))?
+}
+
+/// Call on a hit in the journal's unique (requester, interaction, key)
+/// index before planning. Re-evaluate request policy on the stored proposal.
+pub fn ControlEntry.replay_request(row: ControlEntry, request: ControlRequest, auth: ControlAuthority)
+    -> std.json.Value fails { ControlError } {
+    row.verify()?
+    request.validate()?
+    if request.requested_by != auth.actor { fail ControlError.Denied }
+    if row.phase == "not-applied" { fail ControlError.IdempotencyFenced }
+    if request.idempotency_key is .None ||
+       control_canonical(control_json(std.json.encode(row.proposal.request))?)? !=
+       control_canonical(control_json(std.json.encode(request))?)? { fail ControlError.IdempotencyConflict }
+    row.proposal.request.authorize(auth)?
+    row.public_proposal()?
+}
+
+pub fn ControlEntry.approve(mut row: ControlEntry, digest: str, auth: ControlAuthority) fails { ControlError } {
+    row.verify()?
+    if row.phase != "proposed" || digest != row.proposal_digest { fail ControlError.OutOfOrder }
+    row.proposal.request.authorize(auth)?
+    row.approved_by = auth.actor.clone()
+    row.phase = "approved"
+    row.revision += 1u64
+}
+
+pub fn ControlEntry.grant(mut row: ControlEntry, digest: str, auth: ControlAuthority, id: str, expires: u64)
+    fails { ControlError } {
+    row.verify()?
+    if row.phase != "approved" || digest != row.proposal_digest { fail ControlError.OutOfOrder }
+    row.proposal.request.authorize(auth)?
+    if std.text.trim(id) == "" || expires == 0 { fail ControlError.InvalidRecord }
+    row.granted_by = auth.actor.clone()
+    row.grant_id = id.clone()
+    row.expires_at = expires
+    row.phase = "granted"
+    row.revision += 1u64
+}
+
+@derive(Copy)
+pub struct ControlPreflight { pub precondition_ok: bool, pub policy_ok: bool }
+
+@derive(Copy)
+pub struct ControlVerification { pub valid_output: bool, pub verified: bool }
+
+pub struct ControlLease {
+    pub owner: str,
+    pub now: u64,
+    pub until: u64,
+}
+
+priv fn ControlEntry.lease(mut row: ControlEntry, lease: ControlLease) fails { ControlError } {
+    if std.text.trim(lease.owner) == "" || lease.until <= lease.now { fail ControlError.StaleLease }
+    row.owner = lease.owner.clone()
+    row.lease_until = lease.until
+    row.fence += 1u64
+    row.revision += 1u64
+}
+
+pub fn ControlEntry.status(row: ControlEntry) -> str fails { ControlError } {
+    row.verify()?
+    if row.phase == "started" || row.phase == "recovering" { return "uncertain" }
+    row.phase.clone()
+}
+
+fn ControlEntry.target(row: ControlEntry, current: ControlTarget) fails { ControlError } {
+    row.verify()?
+    if std.json.encode(row.proposal.request.target) != std.json.encode(current) { fail ControlError.InvalidTarget }
+}
+
+/// Only true authorizes the host to CAS a new attempt. False means replay
+/// status() without invoking apply, even on expiry or root revocation.
+pub fn ControlEntry.start(mut row: ControlEntry, current: ControlTarget, grant_id: str,
+    auth: ControlAuthority, checks: ControlPreflight, attempt_id: str, lease: ControlLease)
+    -> bool fails { ControlError } {
+    row.target(current)?
+    if grant_id == "" || row.grant_id != grant_id { fail ControlError.Denied }
+    if row.attempt_id != "" { return false }
+    if lease.now >= row.expires_at { fail ControlError.Expired }
+    row.proposal.request.authorize(auth)?
+    if !checks.precondition_ok { fail ControlError.PreconditionFailed }
+    if !checks.policy_ok { fail ControlError.PreflightFailed }
+    if std.text.trim(attempt_id) == "" { fail ControlError.InvalidRecord }
+    row.lease(lease)?
+    row.attempt_id = attempt_id.clone()
+    row.executed_by = auth.actor.clone()
+    row.phase = "started"
+    true
+}
+
+priv fn ControlEntry.held(row: ControlEntry, owner: str, fence: u64, now: u64) -> bool {
+    row.owner == owner && row.fence == fence && row.lease_until > now &&
+    (row.phase == "started" || row.phase == "recovering" || row.phase == "uncertain")
+}
+
+pub fn ControlEntry.renew(mut row: ControlEntry, fence: u64, lease: ControlLease) fails { ControlError } {
+    row.verify()?
+    if !row.held(lease.owner, fence, lease.now) || lease.until <= row.lease_until { fail ControlError.StaleLease }
+    row.lease(lease)?
+}
+
+priv fn ControlEntry.reject_effect(mut row: ControlEntry, now: u64, reason: str) {
+    row.phase = "not-applied"
+    row.reason = reason.clone()
+    row.settled_at = now
+    row.revision += 1u64
+}
+
+/// Only the creator of the just-committed attempt calls this once, under
+/// the host effect fence. Re-read the durable row and root inside that fence.
+pub fn ControlEntry.before_apply(mut row: ControlEntry, owner: str, fence: u64, now: u64, active_root: bool)
+    -> bool fails { ControlError } {
+    row.verify()?
+    if row.phase != "started" || !row.held(owner, fence, now) { return false }
+    if row.proposal.request.revocation_key is .Some(_) && !active_root {
+        row.reject_effect(now, "authority revoked before apply")
+        return false
+    }
+    // Consume the permission before dispatch. A failure from here on is
+    // uncertain even if the host loses the response to this journal write.
+    row.phase = "uncertain"
+    row.revision += 1u64
+    true
+}
+
+/// Recovery never obtains apply permission. Only the winner of this CAS
+/// may inspect authoritative evidence, with a new monotonically higher fence.
+pub fn ControlEntry.claim(mut row: ControlEntry, current: ControlTarget, attempt_id: str,
+    auth: ControlAuthority, lease: ControlLease) -> bool fails { ControlError } {
+    row.target(current)?
+    if attempt_id == "" || row.attempt_id != attempt_id || !auth.allowed ||
+       std.text.trim(auth.actor) == "" { fail ControlError.Denied }
+    if row.phase == "completed" || row.phase == "not-applied" || lease.now < row.lease_until { return false }
+    row.lease(lease)?
+    row.phase = "recovering"
+    true
+}
+
+/// Only a positive observation for this exact attempt may prove absence.
+/// Matching (or differing) current target values alone are insufficient.
+pub fn ControlEntry.not_applied(mut row: ControlEntry, owner: str, fence: u64, now: u64, reason: str)
+    fails { ControlError } {
+    row.verify()?
+    if row.phase != "recovering" || !row.held(owner, fence, now) { fail ControlError.StaleLease }
+    if std.text.trim(reason) == "" { fail ControlError.InvalidRecord }
+    row.reject_effect(now, reason)
+}
+
+/// A failed output validation or verification leaves uncertainty. Only
+/// report completion after the journal durably commits this revision.
+pub fn ControlEntry.complete(mut row: ControlEntry, owner: str, fence: u64, now: u64,
+    receipt_id: str, output: std.json.Value, checks: ControlVerification) -> bool fails { ControlError } {
+    row.verify()?
+    if (row.phase != "uncertain" && row.phase != "recovering") || row.owner != owner ||
+       row.fence != fence || row.lease_until <= now { fail ControlError.StaleLease }
+    if !checks.valid_output || !checks.verified || std.text.trim(receipt_id) == "" { return false }
+    row.receipt_id = receipt_id.clone()
+    row.output = output.clone()
+    row.phase = "completed"
+    row.settled_at = now
+    row.revision += 1u64
+    true
+}

@@ -1,0 +1,80 @@
+namespace model
+
+struct Trial {
+    kind: str,
+    applied: u8 = 0,
+    proposed: u8 = 0,
+}
+
+struct Actor {
+    schedule: u64,
+    controller: view boundary.Revoker,
+    applied: std.cell.Cell<u8>,
+    proposed: std.cell.Cell<u8>,
+}
+
+fn parent(_p: boundary.Pins, _v: std.json.Value, actor: Actor) -> bool {
+    if actor.schedule == 4 { let _ = actor.controller.revoke() }
+    actor.schedule != 1
+}
+
+fn child(_p: boundary.Pins, _v: std.json.Value, actor: Actor) -> bool {
+    if actor.schedule == 5 { let _ = actor.controller.revoke() }
+    actor.schedule != 2
+}
+
+fn apply(v: std.json.Value, actor: Actor) -> boundary.Execution {
+    actor.applied.set(actor.applied.get() + 1u8)
+    .Value { value: v.clone() }
+}
+
+fn preview(v: std.json.Value, actor: Actor) -> boundary.Execution {
+    actor.proposed.set(actor.proposed.get() + 1u8)
+    .Value { value: v.clone() }
+}
+
+fn project(program: boundary.Program, mask: u64) -> boundary.Projection fails { boundary.IdentityError } {
+    let modes = if mask == 1 { boundary.Modes.Direct } else if mask == 2 { boundary.Modes.Request } else { boundary.Modes.Both }
+    boundary.project_interactions(program, [boundary.Selection { alias: "save", id: "model.save", modes }])?
+}
+
+fn trial(p: u64, c: u64, m: u64, schedule: u64) -> Trial
+    fails { std.json.Bad, boundary.IdentityError, boundary.Unrealized } {
+    let contract = std.json.Value.parse(r#"{"version":1,"id":"model.save","inputSchema":{"type":"string"},"outputSchema":{"type":"string"},"reads":[],"changes":["documents"]}"#)?
+    let digest = boundary.contract_digest(contract)?
+    let program = boundary.compile_interactions([boundary.Definition { contract }])?
+    let handlers: Vec<boundary.Realization<Actor>> = [
+        boundary.Realization<Actor> { id: "model.save", mode: .Direct, realization_id: "model:direct", run: apply },
+        boundary.Realization<Actor> { id: "model.save", mode: .Request, realization_id: "model:proposal", run: preview,
+            preview_schema: std.json.Value.parse(r#"{"type":"string"}"#)?, control_digest: digest },
+    ]
+    let i = boundary.install_interactions<Actor>(program, "model:test", handlers)?
+    defer i.close()
+    let root = project(program, p)?
+    let subset = project(program, c)?
+    let b = boundary.bind_projection<Actor>(root, i, parent)?
+    defer b.close()
+    let restricted = try { b.restrict(subset, child)? } catch {
+        boundary.Unrealized { issues, .. } => {
+            if issues.len() != 1 || issues[0].reason != "mode-not-selected" { return Trial { kind: "bad-refusal" } }
+            return Trial { kind: "unrealized" }
+        },
+        _ => ?,
+    }
+    defer restricted.close()
+    let controller = i.controller()
+    defer controller.close()
+    let actor = Actor { schedule, controller, applied: std.cell.Cell.new<u8>(0), proposed: std.cell.Cell.new<u8>(0) }
+    if schedule == 3 { let _ = b.revoke() }
+    let input = std.json.Value.Str { value: "ok" }
+    let result = if m == 1 { restricted.call("save", input, actor) } else { restricted.request("save", input, actor) }
+    let kind = match result {
+        .Returned { .. } => "returned",
+        .Proposed { .. } => "proposed",
+        .Denied => "denied",
+        .Fault { cause, .. } => if cause == "invalid-invocation" { "unselected" } else { cause.clone() },
+        _ => "unexpected",
+    }
+    if result.certainty() != (if kind == "returned" { "completed" } else { "not-started" }) { return Trial { kind: "bad-certainty" } }
+    Trial { kind, applied: actor.applied.get(), proposed: actor.proposed.get() }
+}

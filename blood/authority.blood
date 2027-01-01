@@ -1,0 +1,133 @@
+namespace boundary
+
+pub struct AuthorityDiff {
+    pub verdict: str, pub caller_breaking: bool,
+    pub dimensions: std.json.Value, pub reasons: Vec<str>,
+}
+
+priv fn severity(verdict: str) -> u64 {
+    match verdict {
+        "unchanged" => 0, "narrowed" => 1, "breaking" => 2, "indeterminate" => 3,
+        "widened" => 4, "footprint-expanded" => 5, _ => 6,
+    }
+}
+
+fn authority_reason(mut reasons: Vec<str>, reason: str) {
+    if !reasons.contains(reason) { reasons.push(reason.clone()) }
+}
+
+priv fn result(dimensions: std.json.Value, breaking: bool, reasons: Vec<str>, renamed: bool) -> AuthorityDiff {
+    let verdict = if renamed { "breaking" } else { "unchanged" }
+    if dimensions is .Object { values, .. } {
+        for i in 0u64..values.len() {
+            let dimension = values[i].as_str() ?? ""
+            if severity(dimension) > severity(verdict) { verdict = dimension.clone() }
+        }
+    }
+    let sorted = reasons.clone()
+    sorted.sort()
+    AuthorityDiff { verdict, caller_breaking: breaking, dimensions: dimensions.clone(), reasons: move sorted }
+}
+
+priv fn excess(before: Vec<str>, after: Vec<str>) -> Vec<str> {
+    let diff = Vec.new<str>()
+    for name in after {
+        let covered = false
+        for old in before { if footprint_subsumes(old, name) { covered = true; break } }
+        if !covered { diff.push(name.clone()) }
+    }
+    diff
+}
+
+fn has_template(names: Vec<str>) -> bool {
+    for name in names { if name.contains("{") { return true } }
+    false
+}
+
+priv fn trait_verdict(before: std.json.Value, after: std.json.Value) -> str {
+    let added = false
+    for key in ["idempotencyKey", "compensates"] {
+        if wire_text(before, key) == wire_text(after, key) { continue }
+        if wire_has(before, key) { return "breaking" }
+        added = true
+    }
+    if added { "narrowed" } else { "unchanged" }
+}
+
+/// Evaluate each dimension independently. Widening and caller compatibility
+/// are distinct decisions. This report never authorizes an upgrade.
+pub fn classify_contract_diff(before: std.json.Value, after: std.json.Value) -> AuthorityDiff fails { IdentityError } {
+    let _ = canonical_json(before)?
+    let _ = canonical_json(after)?
+    let old_id = contract_id(before, false)?
+    let new_id = contract_id(after, false)?
+    let dims = std.json.object()
+    let reasons = Vec.new<str>()
+    dims.push("modes", host_str("unchanged"))
+    for key in ["input", "output", "error"] {
+        let field = "${key}Schema"
+        let verdict = schema_verdict(wire_value(before, field), wire_value(after, field), key == "input", mut reasons)
+        dims.push(key, host_str(verdict))
+    }
+    for key in ["reads", "changes"] {
+        let a = schema_names(wire_value(before, key))
+        let b = schema_names(wire_value(after, key))
+        let added = excess(a, b)
+        let removed = excess(b, a)
+        if has_template(added) && has_template(removed) { authority_reason(mut reasons, "template-swapped") }
+        dims.push(key, host_str(if added.len() > 0 { "footprint-expanded" } else if removed.len() > 0 { "narrowed" } else { "unchanged" }))
+    }
+    dims.push("traits", host_str(trait_verdict(before, after)))
+    result(dims.finish(), !compatible_contract(before, after), reasons, old_id != new_id)
+}
+
+pub fn classify_modes_diff(before: Option<Modes>, after: Option<Modes>) -> AuthorityDiff {
+    let direct = before == .Some(Modes.Direct) || before == .Some(Modes.Both)
+    let next_direct = after == .Some(Modes.Direct) || after == .Some(Modes.Both)
+    let request = before == .Some(Modes.Request) || before == .Some(Modes.Both)
+    let next_request = after == .Some(Modes.Request) || after == .Some(Modes.Both)
+    let lost = (direct && !next_direct) || (request && !next_request)
+    let verdict = if before == after { "unchanged" } else if before is .None { "widened" }
+        else if !direct && next_direct { "mode-escalated" } else if lost { "narrowed" } else { "widened" }
+    let dims = std.json.object()
+    dims.push("modes", host_str(verdict))
+    result(dims.finish(), lost, [], false)
+}
+
+priv fn selection(p: Projection, id: str) -> Option<Selected> {
+    for s in p.selected { if s.op.id == id { return .Some(s.clone()) } }
+    .None
+}
+
+/// Aggregate the highest severity per dimension across all selected interactions.
+pub fn classify_projection_diff(before: Projection, after: Projection) -> AuthorityDiff fails { IdentityError } {
+    let ids = Vec.new<str>()
+    for s in before.selected { ids.push(s.op.id.clone()) }
+    for s in after.selected { if !ids.contains(s.op.id) { ids.push(s.op.id.clone()) } }
+    let dims = std.json.object().finish()
+    let breaking = false
+    let renamed = false
+    let reasons = Vec.new<str>()
+    for id in ids {
+        let a = selection(before, id)
+        let b = selection(after, id)
+        let old: Option<Modes> = if a is .Some(s) { .Some(s.modes) } else { .None }
+        let next: Option<Modes> = if b is .Some(s) { .Some(s.modes) } else { .None }
+        let diff = classify_modes_diff(old, next)
+        breaking = breaking || diff.caller_breaking
+        if a is .Some(x) && b is .Some(y) {
+            renamed = renamed || x.alias != y.alias || x.op.arity != y.op.arity
+            let contract = classify_contract_diff(x.op.contract, y.op.contract)?
+            breaking = breaking || contract.caller_breaking
+            for reason in contract.reasons { authority_reason(mut reasons, reason) }
+            diff.dimensions = artifact_field(contract.dimensions, "modes", host_str(diff.verdict))
+        }
+        for key in ["modes", "input", "output", "error", "reads", "changes", "traits"] {
+            let current = wire_value(dims, key).as_str() ?? "unchanged"
+            let change = wire_value(diff.dimensions, key).as_str() ?? "unchanged"
+            let higher = if severity(change) > severity(current) { change.clone() } else { current.clone() }
+            dims = artifact_field(dims, key, host_str(higher))
+        }
+    }
+    result(dims, breaking || renamed, reasons, renamed)
+}

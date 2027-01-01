@@ -1,0 +1,154 @@
+namespace boundary
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Invoice { prices: Vec<Vec<u16>>, quantity: u8, credit: i32, ratio: f64 }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Total { cents: u64 }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Offline { retry: u16 }
+priv enum Inventory { Empty, Shortage { available: u32 } }
+
+@derive(Boundary)
+priv service Orders {
+    fn total(input: Invoice) -> Total fails { Inventory, Offline }
+    fn shape(input: [i16; 2]) -> bool
+}
+
+priv fn order_effects() -> Vec<OperationEffects> {
+    [
+        OperationEffects { name: "total", id: "orders.total", reads: ["orders"], changes: [],
+            errors: [
+                FailureCode { name: "Inventory.Shortage", code: "shortage" },
+                FailureCode { name: "Offline", code: "offline" },
+                FailureCode { name: "Inventory.Empty", code: "empty" },
+            ],
+        },
+        OperationEffects { name: "shape", id: "orders.shape", reads: [], changes: [] },
+    ]
+}
+
+test "reflected operation derives bounded numbers, nested arrays and explicit failure details" {
+    let program = compile_service(Orders.boundary(), order_effects())?
+    let contract = program.manifest().get("interactions")?.at(1)?.get("contract")?
+    let input = contract.get("inputSchema")?
+    assert accepts_value(input, std.json.Value.parse(r#"{"prices":[[50,65535]],"quantity":255,"credit":-2,"ratio":0.5}"#)?)
+    assert !accepts_value(input, std.json.Value.parse(r#"{"prices":[[65536]],"quantity":255,"credit":-2,"ratio":0.5}"#)?)
+    assert !accepts_value(input, std.json.Value.parse(r#"{"prices":[],"quantity":256,"credit":0,"ratio":0}"#)?)
+    let output = contract.get("outputSchema")?
+    assert accepts_value(output, std.json.Value.parse(r#"{"cents":9007199254740991}"#)?)
+    assert !accepts_value(output, std.json.Value.parse(r#"{"cents":9007199254740992}"#)?)
+    let errors = contract.get("errorSchema")?
+    assert accepts_value(errors, std.json.Value.parse(r#"{"code":"shortage","details":{"available":5}}"#)?)
+    assert accepts_value(errors, std.json.Value.parse(r#"{"code":"offline","details":{"retry":20}}"#)?)
+    assert accepts_value(errors, std.json.Value.parse(r#"{"code":"empty","details":{}}"#)?)
+    assert !accepts_value(errors, std.json.Value.parse(r#"{"code":"offline","details":{"available":5}}"#)?)
+    let pair = program.manifest().get("interactions")?.at(0)?.get("contract")?.get("inputSchema")?
+    assert accepts_value(pair, std.json.Value.parse("[-32768,32767]")?)
+    assert !accepts_value(pair, std.json.Value.parse("[-32768]")?)
+}
+
+test "authoring requires complete distinct public error mappings" {
+    let effects = order_effects()
+    effects[0].errors[0].code = "other.code"
+    assert try { let _ = compile_service(Orders.boundary(), effects)?; false } catch { e => e == IdentityError.InvalidContract }
+    effects[0].errors[0].code = "offline"
+    assert try { let _ = compile_service(Orders.boundary(), effects)?; false } catch { e => e == IdentityError.InvalidContract }
+    effects[0].errors[0].code = "valid"
+    effects[0].errors[0].name = "Missing"
+    assert try { let _ = compile_service(Orders.boundary(), effects)?; false } catch { e => e == IdentityError.InvalidContract }
+    effects[0].errors = []
+    assert try { let _ = compile_service(Orders.boundary(), effects)?; false } catch { e => e == IdentityError.InvalidContract }
+}
+
+priv layer Store: Orders {
+    fn total(input: Invoice) -> Total fails { Inventory, Offline } {
+        if input.quantity == 0 { fail Offline { retry: 20 } }
+        if input.quantity > 5 { fail Inventory.Shortage { available: 5 } }
+        if input.prices.len() == 0 { fail Inventory.Empty }
+        Total { cents: input.quantity.to_u64() * 100u64 }
+    }
+    fn shape(input: [i16; 2]) -> bool { input[0] == input[1] }
+}
+
+priv fn order_handler(input: std.json.Value, _owner: bool) -> Execution {
+    let invoice = try { std.json.decode<Invoice>(input.encode())? } catch { std.json.Bad { .. } => { return .Failed } }
+    provide { Store } {
+        try {
+            let total = Orders.total(invoice)?
+            .Value { value: std.json.Value.parse(std.json.encode(total))? }
+        } catch {
+            Offline { retry } => {
+                let details = std.json.object()
+                details.push("retry", host_num(retry.to_u64()))
+                .Declared { error: typed_failure("offline", details.finish()) }
+            },
+            Inventory.Shortage { available } => {
+                let details = std.json.object()
+                details.push("available", host_num(available.to_u64()))
+                .Declared { error: typed_failure("shortage", details.finish()) }
+            },
+            Inventory.Empty => .Declared { error: typed_failure("empty", std.json.object().finish()) },
+            std.json.Bad { .. } => .Failed,
+        }
+    }
+}
+
+priv fn typed_failure(code: str, details: std.json.Value) -> std.json.Value {
+    let error = std.json.object()
+    error.push("code", host_str(code))
+    error.push("details", details)
+    error.finish()
+}
+
+priv fn order_preview(_input: std.json.Value, _owner: bool) -> Execution {
+    .Value { value: host_str("proposal") }
+}
+
+priv fn authorize_order(pins: Pins, _input: std.json.Value, owner: bool) -> bool {
+    owner || pins.mode == "request"
+}
+
+test "typed local caller validates contract, preview identity, native service failures and stale handles" {
+    let program = compile_service(Orders.boundary(), order_effects())?
+    let digest = program.interaction_digest("orders.total")?
+    let control = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    let projection = project_interactions(program, [Selection { alias: "total", id: "orders.total", modes: .Both }])?
+    let preview = std.json.Value.parse(r#"{"type":"string"}"#)?
+    let handlers: Vec<Realization<bool>> = [
+        Realization<bool> { id: "orders.total", mode: .Direct, realization_id: "checkout:total", run: order_handler },
+        Realization<bool> {
+            id: "orders.total", mode: .Request, realization_id: "checkout:preview", run: order_preview,
+            preview_schema: preview, control_digest: control.clone(),
+        },
+    ]
+    let i = install_interactions<bool>(program, "checkout:current", handlers)?
+    defer i.close()
+    let b = bind_projection<bool>(projection, i, authorize_order)?
+    defer b.close()
+    let handle = typed_direct<Invoice, Total, bool>(b, "total", digest)?
+    let preview_handle = typed_request<Invoice, str, bool>(b, "total", digest, control)?
+    let input = Invoice { prices: [[100u16]], quantity: 2, credit: 0, ratio: 1.0 }
+    assert handle.invoke(b, input, true) is .Returned(total) && total.cents == 200
+    assert handle.invoke(b, input, false) is .Denied
+    assert preview_handle.invoke(b, input, false) is .Proposed(previewed) && previewed == "proposal"
+    input.quantity = 0
+    let failure = handle.invoke(b, input, true)
+    assert failure.certainty() == "completed"
+    assert failure.details<Total, Offline>("offline")?.retry == 20
+    assert try { let _ = failure.details<Total, Offline>("shortage")?; false } catch { e => e == ProtocolError.InvalidOutcome }
+    input.quantity = 6
+    assert handle.invoke(b, input, true) is .Declared { code, .. } && code == "shortage"
+    assert try { let _ = typed_direct<Invoice, Total, bool>(b, "total", "wrong")?; false }
+        catch { e => e == ProtocolError.StaleContract }
+    assert try { let _ = typed_request<Invoice, str, bool>(b, "total", digest, "wrong")?; false }
+        catch { e => e == ProtocolError.StaleRealization }
+    let next = install_interactions<bool>(program, "checkout:next", handlers)?
+    defer next.close()
+    let replacement = rebind_projection<bool>(b, next, authorize_order)?
+    defer replacement.close()
+    assert handle.invoke(replacement, input, true) is .Fault { cause, .. } && cause == "invalid-invocation"
+    assert handle.invoke(b, input, true) is .Fault { cause, .. } && cause == "revoked"
+}

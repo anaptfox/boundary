@@ -1,0 +1,6 @@
+namespace boundary
+
+fn schema_pattern(pattern: str, text: str, check_only: bool) -> bool {
+    let .Some(p) = (try CompiledPattern.compile(pattern)).ok() else { return false }
+    check_only || p.is_match(text)
+}

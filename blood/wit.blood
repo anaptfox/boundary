@@ -1,0 +1,112 @@
+namespace boundary
+
+/// Naming options for the synchronous canonical JSON guest profile.
+pub struct WitOptions {
+    pub package_name: str = "boundary:guest",
+    pub version: str = "1.0.0",
+    pub world: str = "guest",
+    pub imports_interface: str = "footprints",
+}
+
+/// Derive an ASCII WIT name without silently repairing leading digits,
+/// reserved words or punctuation outside the Boundary identifier alphabet.
+pub fn wit_identifier(source: str) -> Option<str> {
+    let name: str = ""
+    let start = true
+    let split = false
+    for i in 0u64..source.len {
+        let c = source.byte(i)
+        if c == '.' || c == '-' || c == '~' || c == '_' { start = true; split = false; continue }
+        if !std.text.is_ascii_alnum(c) { return .None }
+        let upper = c >= 'A' && c <= 'Z'
+        if start || (upper && split) {
+            if c >= '0' && c <= '9' { return .None }
+            if name.len > 0 { name.push("-") }
+        }
+        let lower = std.text.ascii_lower(c)
+        if lower < 128 { name.push_byte(lower) }
+        split = !upper
+        start = false
+    }
+    let reserved: Vec<str> = [
+        "as", "bool", "borrow", "char", "constructor", "enum", "export", "f32", "f64", "flags", "from",
+        "func", "future", "import", "include", "interface", "list", "option", "own", "package", "record",
+        "resource", "result", "s16", "s32", "s64", "s8", "static", "stream", "string", "tuple", "type",
+        "u16", "u32", "u64", "u8", "use", "variant", "with", "world",
+    ]
+    if name.len == 0 || reserved.contains(name) { return .None }
+    .Some(name)
+}
+
+priv fn valid_wit_options(options: WitOptions) -> bool {
+    let package_parts = options.package_name.split(":")
+    let version = options.version.split(".")
+    if package_parts.len() != 2 || version.len() != 3 { return false }
+    for part in version {
+        if part.len == 0 || (part.len > 1 && part.byte(0) == '0') { return false }
+        for i in 0u64..part.len { if part.byte(i) < '0' || part.byte(i) > '9' { return false } }
+    }
+    for part in [package_parts[0].clone(), package_parts[1].clone(), options.world.clone(), options.imports_interface.clone()] {
+        if wit_identifier(part) != .Some(part.clone()) { return false }
+    }
+    true
+}
+
+struct WitEntry { source: str, name: str }
+
+priv fn collision(entries: Vec<WitEntry>, effects: bool) -> Option<std.json.Value> {
+    let ordered = entries.clone()
+    ordered.sort_by_key(|e: WitEntry| -> str { e.name.clone() })
+    for i in 1u64..ordered.len() {
+        let name = ordered[i].name.clone()
+        if name != ordered[i - 1u64].name { continue }
+        let sources = Vec.new<str>()
+        for entry in ordered { if entry.name == name { sources.push(entry.source.clone()) } }
+        sources.sort()
+        let obj = std.json.object()
+        obj.push("status", host_str(if effects { "footprint-collision" } else { "collision" }))
+        obj.push("witName", host_str(name))
+        obj.push(if effects { "footprints" } else { "interactionIds" }, artifact_strings(sources))
+        return .Some(obj.finish())
+    }
+    .None
+}
+
+/// Produce the reviewed WIT projection or an explicit refusal. A projected
+/// footprint declares a possible import. It grants no host access.
+pub fn project_wit(program: Program, options: WitOptions) -> std.json.Value fails { IdentityError } {
+    if !valid_wit_options(options) { fail IdentityError.InvalidContract }
+    let exports = Vec.new<WitEntry>()
+    let imports = Vec.new<WitEntry>()
+    let seen = Vec.new<str>()
+    let bad = Vec.new<str>()
+    for op in program.operations {
+        if wit_identifier(op.id) is .Some(name) {
+            exports.push(WitEntry { source: op.id.clone(), name: name.clone() })
+        } else { bad.push(op.id.clone()) }
+        for key in ["reads", "changes"] {
+            for effect in schema_names(wire_value(op.contract, key)) {
+                if seen.contains(effect) { continue }
+                let .Some(name) = wit_identifier(effect) else {
+                    let obj = std.json.object()
+                    obj.push("status", host_str("footprint"))
+                    obj.push("footprint", host_str(effect))
+                    return obj.finish()
+                }
+                seen.push(effect.clone())
+                imports.push(WitEntry { source: effect.clone(), name: name.clone() })
+            }
+        }
+    }
+    if bad.len() > 0 {
+        let obj = std.json.object()
+        obj.push("status", host_str("unspellable"))
+        obj.push("interactionIds", artifact_strings(bad))
+        return obj.finish()
+    }
+    if collision(imports, true) is .Some(error) { return error.clone() }
+    if collision(exports, false) is .Some(error) { return error.clone() }
+    imports.sort_by_key(|e: WitEntry| -> str { e.source.clone() })
+    exports.sort_by_key(|e: WitEntry| -> str { e.name.clone() })
+    render_wit(program, options, imports, exports)?
+}

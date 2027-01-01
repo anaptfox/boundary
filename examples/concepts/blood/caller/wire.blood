@@ -4,19 +4,9 @@ namespace actions
 @std.Json(deny_unknown_fields)
 struct Command { method: str, input: std.json.Value }
 
-@derive(std.Json)
-@std.Json(deny_unknown_fields, rename_all: "camelCase")
-struct LivePins {
-    control: str,
-    binding_digest: str,
-    installation_id: str,
-    realization_id: str,
-    actual_contract_digest: str,
-}
-
 fn line() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
     // Strict turn taking. The bridge writes one line only after our previous output.
-    let r = std.io.StdinLineReader.new(std.io.Options.bounded(65536u64))
+    let r = std.io.StdinLineReader.new(std.io.Options.bounded(262144u64))
     let .Some(s) = r.next_line()? else { fail std.sys.io(.Invalid, "eof") }
     s
 }
@@ -32,18 +22,17 @@ pub struct Uncertain {}
 fn exchange<T: std.Json>(id: str, digest: str, input: std.json.Value) -> boundary.Reply<ResultKind<T>>
     needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, Uncertain } {
     send(id)?
-    let p = std.json.decode<LivePins>(line()?)?
-    if p.control != expected_control() || p.actual_contract_digest != digest { fail std.sys.io(.Invalid, "stale-contract") }
-    let pins = boundary.Pins {
-        version: 1, binding_digest: p.binding_digest.clone(), installation_id: p.installation_id.clone(),
-        interaction_id: id.clone(), mode: selected_mode(), expected_contract_digest: digest.clone(),
-        actual_contract_digest: p.actual_contract_digest.clone(), realization_id: p.realization_id.clone(),
+    let manifest = try { boundary.checked_manifest(line()?)? } catch {
+        _ => fail std.sys.io(.Invalid, "invalid-manifest")
+    }
+    let pins = try { boundary.manifest_pins(manifest, id, selected_mode(), digest, expected_control())? } catch {
+        _ => fail std.sys.io(.Invalid, "stale-contract")
     }
     let inv = try { boundary.invocation(pins, input)? } catch {
         boundary.InvalidPins {} => fail std.sys.io(.Invalid, "invalid-pins")
     }
     try {
-        transmit<T>(inv)?
+        transmit<T>(manifest, inv)?
     } catch {
         _ => {
             std.sys.Stdio.eprintln("certainty=unknown")
@@ -52,18 +41,14 @@ fn exchange<T: std.Json>(id: str, digest: str, input: std.json.Value) -> boundar
     }
 }
 
-fn transmit<T: std.Json>(inv: boundary.Invocation) -> boundary.Reply<ResultKind<T>>
+fn transmit<T: std.Json>(manifest: boundary.CheckedManifest, inv: boundary.Invocation) -> boundary.Reply<ResultKind<T>>
     needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad } {
     send(std.json.encode(inv))?
     let wire = line()?
-    let reply = std.json.decode<boundary.Reply<ResultKind<T>>>(wire)?
-    if !boundary.correlates(inv, reply) { fail std.sys.io(.Invalid, "wrong-reply") }
-    // Option maps both a missing field and explicit null to None. Only omission is legal.
-    // Blood v0.0.19 std/json/value_tests.blood:397-405 and std/json/cursor.blood:906-917.
-    if reply.result is .Fault { issues: .None, .. } {
-        let .Some(result) = std.json.Cursor.new(wire).get_field("result")? else { fail std.sys.io(.Invalid, "missing-result") }
-        if result.get_field("issues")? is .Some(_) { fail std.sys.io(.Invalid, "null-issues") }
+    let _ = try { boundary.checked_response(manifest, inv, wire)? } catch {
+        _ => fail std.sys.io(.Invalid, "invalid-outcome")
     }
+    let reply = std.json.decode<boundary.Reply<ResultKind<T>>>(wire)?
     if !valid_result(reply) { fail std.sys.io(.Invalid, "illegal-result") }
     reply
 }

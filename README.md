@@ -12,7 +12,7 @@ With Boundary, you choose what each one gets, and every call is checked before
 your code runs.
 
 Write your host in [TypeScript](./docs/guides/concise-authoring.md),
-[Rust](./docs/reference/rust.md#start-here) or [Blood](./docs/guides/blood.md).
+[Blood](./docs/guides/blood.md) or [Rust](./docs/reference/rust.md#start-here).
 All three run in process. Blood support is experimental because the
 [pinned compiler is still pre-alpha](./docs/guides/blood.md).
 
@@ -77,8 +77,8 @@ cd boundary
 | Language | What you need | Run an example |
 | --- | --- | --- |
 | [TypeScript](./docs/guides/concise-authoring.md) | [Node](./.node-version) and pnpm. Run `pnpm install --frozen-lockfile` first. | `pnpm exec tsx examples/snippets/typescript/deploy-app.ts` |
-| [Rust](./docs/reference/rust.md#start-here) | [Rust toolchain](./rust-toolchain.toml) | `cargo run -p boundary-todo-example` |
 | [Blood](./docs/guides/blood.md) (experimental) | [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) | `blood run deploy.main` |
+| [Rust](./docs/reference/rust.md#start-here) | [Rust toolchain](./rust-toolchain.toml) | `cargo run -p boundary-todo-example` |
 
 The [Blood version](./examples/snippets/blood/deploy.blood) gives the agent
 permission to request a promotion. Only the owner can make it happen. It uses
@@ -145,12 +145,12 @@ The TypeScript core has no required npm dependencies. Import only the parts you 
 
 ## How it's tested
 
-TypeScript, Rust and Blood implement Boundary independently. The
+TypeScript, Blood and Rust implement Boundary independently. The
 [shared test cases](./docs/reference/rust.md#shared-evidence) cover specific
 rules. [Blood tests](./docs/guides/blood.md#test-the-integration) check native
-bindings, contract identities and fault handling. They also run one compiled
-caller against TypeScript and Rust hosts and a TypeScript client against a
-Blood host. [Coverage differs by language](./docs/concepts/current-status.md).
+bindings, compatibility, checked Handoff and crash recovery. A native Blood
+service handles calls from TypeScript, Blood and Rust. A packed Wasm guest
+checks the same 72 contracts as the native package. [Coverage differs by language](./docs/concepts/current-status.md).
 
 The core rules also have [Lean proofs](./math/README.md). They prove the model
 of each rule. Selected cases are checked against TypeScript and Rust. They

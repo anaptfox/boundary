@@ -1,7 +1,6 @@
 namespace boundary_core
 
 // Test executable for reviewed, normalized v1 inputs. It has no host authority.
-// The number subset covers safe integers and a narrow scientific notation case.
 // Reject unsupported values instead of silently assigning a different identity.
 
 fn lookup(v: std.json.Value, key: str) -> std.json.Value {
@@ -35,6 +34,25 @@ fn run(job: std.json.Value) -> str fails { boundary.IdentityError } {
     if op == "settle" { return settle(v) }
     if op == "fault" {
         return std.json.encode(boundary.legal_fault(field(v, "mode"), field(v, "cause"), field(v, "certainty")))
+    }
+    if op == "checked-compat" {
+        return std.json.encode(boundary.compatible_contract(lookup(v, "expected"), lookup(v, "offered")))
+    }
+    if op == "issue" {
+        let .Some(issue) = boundary.schema_issue(lookup(v, "schema"), lookup(v, "input"))? else { return "null" }
+        let out = std.json.object()
+        out.push("schemaPath", .Str { value: issue.schema_path })
+        out.push("rule", .Str { value: issue.rule })
+        return std.json.encode(out.finish())
+    }
+    if op == "schema" { return std.json.encode(boundary.valid_schema(v)) }
+    if op == "value" { return std.json.encode(boundary.accepts_value(lookup(v, "schema"), lookup(v, "value"))) }
+    if op == "footprint" { return std.json.encode(boundary.valid_footprint(text(v))) }
+    if op == "subsumes" {
+        return std.json.encode(boundary.footprint_subsumes(field(v, "expected"), field(v, "offered")))
+    }
+    if op == "resolve" {
+        return std.json.encode(boundary.resolve_footprints(strings(lookup(v, "templates")), lookup(v, "input"))?)
     }
     if op == "compat" { return compatible(lookup(v, "expected"), lookup(v, "offered")) }
     if op == "canon" { return boundary.canonical_json(v)? }

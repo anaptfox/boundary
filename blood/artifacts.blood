@@ -1,0 +1,67 @@
+namespace boundary
+
+fn artifact_strings(names: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for name in names { items.push(host_str(name)) }
+    .List { items }
+}
+
+fn artifact_field(body: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let obj = std.json.object()
+    if body is .Object { keys, values } {
+        for i in 0u64..keys.len() { if keys[i] != key { obj.push(keys[i], values[i].clone()) } }
+    }
+    obj.push(key, value)
+    obj.finish()
+}
+
+fn artifact_seal(domain: str, body: std.json.Value, field: str) -> std.json.Value fails { IdentityError } {
+    artifact_field(body, field, host_str(artifact_digest(domain, body)?))
+}
+
+fn artifact_modes(modes: Modes) -> Vec<str> {
+    let result = Vec.new<str>()
+    if modes.includes(.Direct) { result.push("direct") }
+    if modes.includes(.Request) { result.push("request") }
+    result
+}
+
+/// Only the title and description can be supplied by a presenter. Execution
+/// facts and schemas always come from the selected program.
+pub fn present_projection(p: Projection, overrides: std.json.Value) -> std.json.Value fails { IdentityError } {
+    let _ = canonical_json(overrides)?
+    if !overrides.is_object() { fail IdentityError.InvalidContract }
+    let used = 0u64
+    let items = std.buf.new<std.json.Value>()
+    for s in p.selected {
+        let opts = wire_value(overrides, s.alias)
+        if wire_has(overrides, s.alias) {
+            used += 1
+            if !wire_shape(opts, [], ["title", "description"]) { fail IdentityError.InvalidContract }
+            for key in ["title", "description"] {
+                if wire_has(opts, key) && !wire_value(opts, key).is_str() { fail IdentityError.InvalidContract }
+            }
+        }
+        let row = std.json.object()
+        row.push("alias", host_str(s.alias))
+        row.push("interactionId", host_str(s.op.id))
+        row.push("contractDigest", host_str(s.op.digest))
+        row.push("inputArity", host_num(s.op.arity))
+        row.push("modes", artifact_strings(artifact_modes(s.modes)))
+        row.push("title", host_str(wire_value(opts, "title").as_str() ?? s.alias))
+        row.push("description", host_str(wire_text(opts, "description")))
+        let c = s.op.contract
+        for key in ["inputSchema", "reads", "changes"] { row.push(key, wire_value(c, key)) }
+        if s.modes.includes(.Direct) {
+            row.push("directOutputSchema", wire_value(c, "outputSchema"))
+            if wire_has(c, "errorSchema") { row.push("errorSchema", wire_value(c, "errorSchema")) }
+        }
+        items.push(row.finish())
+    }
+    if used != overrides.len() { fail IdentityError.InvalidContract }
+    let body = std.json.object()
+    body.push("version", host_num(1))
+    body.push("projectionDigest", host_str(p.digest()))
+    body.push("interactions", .List { items })
+    artifact_seal("boundary.projection-presentation/v1", body.finish(), "presentationDigest")?
+}
